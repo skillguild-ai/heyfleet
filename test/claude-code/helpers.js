@@ -281,6 +281,23 @@ export function postToolInput(session, { cwd = '/', tool_name = 'Bash', tool_inp
 export const toolHint = (bot, n) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: hintText(bot, n) } });
 
+// The PostToolUseFailure input Claude Code gives a hook after a tool that
+// started and failed: tool_name and tool_input as for PostToolUse, `error`
+// instead of tool_response (Claude Code's hook documentation, read
+// 2026-12-29). No session_id when `session` is undefined.
+export function failedToolInput(session, { cwd = '/', tool_name = 'Bash', tool_input = { command: 'npm test' }, error = 'Command failed with exit code 1', is_interrupt = false } = {}) {
+  const input = { hook_event_name: 'PostToolUseFailure', cwd, tool_name, tool_input, error, is_interrupt, duration_ms: 1200, transcript_path: '/nowhere/transcript.jsonl' };
+  if (session !== undefined) input.session_id = session;
+  return input;
+}
+// What the hook prints after a failed tool when it tells.
+export const failureHint = (bot, n) =>
+  JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: hintText(bot, n) } });
+
+// A subagent's tool call: the parent's session_id, with agent_id and
+// agent_type (Claude Code's hook documentation, read 2026-12-29).
+export const inSubagent = (input, agent_id = 'agent-7f3a', agent_type = 'Explore') => ({ ...input, agent_id, agent_type });
+
 // ------------------------------------------------------------ chat identity
 
 // Only whoami with a bot sets a chat's identity; the tool

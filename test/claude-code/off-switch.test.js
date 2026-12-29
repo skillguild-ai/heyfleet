@@ -23,7 +23,7 @@ import {
   plugin, makeHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS,
   promptInput, stopInput, toolInput, snapshot, assertNoWal, withLockedStore,
   fakeGoogle, mcpStreams, mcpClient, certs, TOKENS, QUIET_MAILROOM,
-  within, timed, runBin, storeFile, preToolInput, postToolInput, whoamiAs,
+  within, timed, runBin, storeFile, preToolInput, postToolInput, failedToolInput, whoamiAs,
 } from './helpers.js';
 
 const T = { timeout: 20_000 };
@@ -153,6 +153,15 @@ for (const [name, variant] of OFF_ENVS) {
     const out = await untouched(ctx, () => toolHook({ env: envOf(ctx.home, variant), home: ctx.home, input: postToolInput('chat-1') }));
     assert.equal(out, '');
   });
+
+  // The same hook after a tool that failed (PostToolUseFailure, 2026-12-29).
+  test(`off (${name}): toolHook after a failed tool prints nothing and creates nothing under home`, T, async (t) => {
+    const { toolHook } = await plugin();
+    assert.equal(typeof toolHook, 'function', 'plugin.js exports toolHook');
+    const ctx = await offHome(t);
+    const out = await untouched(ctx, () => toolHook({ env: envOf(ctx.home, variant), home: ctx.home, input: failedToolInput('chat-1') }));
+    assert.equal(out, '');
+  });
 }
 
 // ============================================================ off, with a chat that holds an identity
@@ -242,6 +251,14 @@ for (const [name, variant] of OFF_ENVS) {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
       within(runBin(t, 'tool', { env: childEnv(ctx.home, variant), input: postToolInput('chat-1', { cwd: ctx.home }) }).done, 5000, 'scripts/tool.js'),
+    );
+    assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
+  });
+
+  test(`off (${name}): scripts/tool.js after a failed tool prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
+    const ctx = await offHome(t);
+    const r = await untouched(ctx, () =>
+      within(runBin(t, 'tool', { env: childEnv(ctx.home, variant), input: failedToolInput('chat-1', { cwd: ctx.home }) }).done, 5000, 'scripts/tool.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });

@@ -154,9 +154,11 @@ test('mod.js: SERVER_NAME is plugin:<the name in plugin.json>:<the server key in
 
 // The classic hooks of hooks/hooks.json as main has them before step 9
 // (2026-12-25); they stay as they are beside the mod. The PostToolUse hook after
-// each tool call came later (2026-12-29: the reminder for a chat in a turn).
+// each tool call, and the PostToolUseFailure hook after each tool that failed,
+// came later (2026-12-29: the reminder for a chat in a turn).
 const MAIN_HOOKS = {
   PostToolUse: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/tool.js"', timeout: 10 }] }],
+  PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/tool.js"', timeout: 10 }] }],
   UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/prompt.js"', timeout: 10 }] }],
   SessionStart: [{
     matcher: 'resume',

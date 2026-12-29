@@ -40,11 +40,13 @@ test('manifest: .mcp.json has one stdio server named heyfleet: node ${CLAUDE_PLU
 // The PostToolUse hook after each tool call runs scripts/tool.js, with no
 // matcher, not async, time limit 10 s (2026-12-29: the reminder for a chat in a
 // turn; spec "A Claude Code chat in a turn gets its reminder after a tool
-// call", design decision 4 of handle-a-reminder-at-the-next-step).
-test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart, two PreToolUse hooks and one PostToolUse hook (scripts/tool.js, no matcher, not async, timeout 10)', () => {
+// call", design decision 4 of handle-a-reminder-at-the-next-step). A
+// PostToolUseFailure hook, the same, runs it after a tool that failed
+// (2026-12-29, the review of the pull request).
+test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart, two PreToolUse hooks, one PostToolUse hook and one PostToolUseFailure hook (each scripts/tool.js, no matcher, not async, timeout 10)', () => {
   const json = readJson(PLUGIN_DIR, 'hooks', 'hooks.json');
   const hooks = json.hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   assert.ok(!JSON.stringify(json).includes('bind.js'), 'nothing runs scripts/bind.js');
   const only = (event) => {
     assert.equal(hooks[event].length, 1, `${event}: one group`);
@@ -91,6 +93,10 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
   const post = only('PostToolUse');
   assert.equal('matcher' in post.group, false, 'PostToolUse: no matcher, so it runs after every tool call');
   assert.deepEqual(post.hook, { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/tool.js"', timeout: 10 }, 'PostToolUse: scripts/tool.js, not async, timeout 10');
+
+  const failed = only('PostToolUseFailure');
+  assert.equal('matcher' in failed.group, false, 'PostToolUseFailure: no matcher, so it runs after every tool that failed');
+  assert.deepEqual(failed.hook, { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/tool.js"', timeout: 10 }, 'PostToolUseFailure: scripts/tool.js, not async, timeout 10');
 });
 
 test('manifest: the six scripts/ entry points and lib/plugin.js exist', () => {

