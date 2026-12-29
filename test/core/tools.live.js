@@ -349,7 +349,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     const replyTo = `${a.address}/kq-a/home`;
     const sent = await A.call('send', { from: 'kq-a', to: `${b.address}/kq`, body: BODY, reply_to: replyTo });
     const sentText = sent.content.map((c) => c.text).join('');
-    const match = /^published; Codex tries to wake the receiving chat now, or after its running turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\.\nid: ([0-9a-f]{32})$/.exec(sentText);
+    const match = /^published; Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\.\nid: ([0-9a-f]{32})$/.exec(sentText);
     assert.ok(match, `send result: ${sentText}`);
     assert.equal(sent.isError, false);
     const [, messageId] = match;

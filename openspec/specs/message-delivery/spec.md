@@ -286,7 +286,7 @@ For a notice sent with `fyi: true` it SHALL NOT have such a line. It SHALL NOT p
 #### Scenario: Send to Codex
 
 - **WHEN** a Claude Code agent sends a notice to a name on Codex
-- **THEN** `send` SHALL return "published; Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox", followed by the line on whether the sender is told when nobody reads it
+- **THEN** `send` SHALL return "published; Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox", followed by the line on whether the sender is told when nobody reads it
 
 #### Scenario: Send to Copilot
 
@@ -975,3 +975,98 @@ Both sides SHALL keep and show the other side's version in `log` (summary line a
 
 - **WHEN** a waiting job of 7,500 bytes made of 441 quoted lines arrives with the longest addresses, a 320-character account, a failed Google login, 9,999 waiting messages, 9,999 open jobs, and a full 24-character sender version (`9999.9999.9999-alpha.999`) plus `(unverified)`
 - **THEN** both the `inbox` answer (with words fallback and with `show_choice`) and the Orca mail rendering SHALL stay under 10,240 bytes in UTF-8 while keeping `"jobs from this friend"` and the panel option in the words fallback (with the choice page carrying the panel explanation when `show_choice` is used), the user decision prompt tied to a yes in words for manual `inbox start`, the job id, the warning against contrary claims, and the instruction to wait
+
+### Requirement: A reminder for a chat in a turn comes at its next step
+
+A reminder for a chat that is in a turn SHALL come in at that chat's next step: after the action that runs now, and before the chat goes on. The running turn SHALL NOT be stopped for it. When the turn has no next step, the reminder SHALL start a new turn right when the running one ends. An idle chat SHALL be reminded at once, as "Every notice wakes its chat" says. This SHALL be one rule in Claude Code, Codex, Orca, Antigravity and GitHub Copilot, each in its own way, as harness-plugins says: Codex and Claude Code add the reminder to the running turn with a hook after a tool call; Orca delivers the notice by its own way to steer a busy chat, which is Orca mail, as today; GitHub Copilot moves its line into the running turn, as today; Antigravity's line came in as a step of the running turn while the chat waited on a tool, as today (maintainer, 2026-12-28).
+
+A new notice SHALL get its reminder at once, also while an earlier notice of that chat waits for its retry. In GitHub Copilot and Codex, where the 5-minute retry exists today, a notice that is still unread 5 minutes after its first reminder SHALL get one more, by the retry; Claude Code, Antigravity and Orca SHALL keep no retry (maintainer, 2026-12-28; the scope: AI, as it reads the maintainer's point). The notices of a chat SHALL share one retry: it SHALL be due 5 minutes after the earliest first reminder among the chat's unread notices that still owe one; a new notice SHALL never move it later; when it comes, it SHALL count as the second reminder of every unread notice of the chat whose first reminder came before it; and the next first reminder after that SHALL set the next due time (maintainer, 2026-12-28; the due time: AI). Each notice SHALL get at most two reminders in a chat, and none after it is read. A chat SHALL never get a string of reminders. In Codex at most one line of ours SHALL wait in a chat's queue at a time, as "Codex plugin in the Codex app" says. A line that waits cannot change its text: it SHALL count for every unread notice of that chat, because the turn that it starts reads the whole inbox. While a line of ours waits, a new notice SHALL be covered by that line, and in a running turn told at the next step by the hook; no second line SHALL be queued, also when the retry comes due. In GitHub Copilot, Heyfleet SHALL read the app's answer to the move of our line into the running turn, and a line of ours SHALL count as waiting from its send until the check of the queue shows that our line is not in it, as in an idle chat where the send started a turn at once, or the move is confirmed, the chat reads its inbox, or the shared retry is due; while it waits, no new line SHALL be sent. The move itself SHALL stay as today, and nothing SHALL be kept for this beyond the rows of a wake (AI). A reminder that comes in a running turn SHALL count as that notice's reminder there, first or second, as harness-plugins says for each app. `announce-an-unread-wake-again` builds the reminder at once, the shared retry and the one waiting line; this change adds the reminder in a running turn.
+
+A reminder SHALL wait behind the whole running turn only where the app gives no other way:
+
+- in Claude Code and Codex, a step with no tool call, such as the answer at the end of a turn: no hook runs there, so the reminder comes after the turn, by the waiter armed at Stop (Claude Code) or by the queued line (Codex);
+- in Codex, a chat whose hooks do not run, for example because the user has not trusted them again after an update, and a turn that the user stopped, after which the app does not start a queued line by itself (Codex's own test; not seen live);
+- in Claude Code, a chat whose process the app stopped, which waits for the reopener or the user;
+- in GitHub Copilot, a line that the app does not move into the running turn, as today;
+- in Codex, a chat that the app has not loaded, which waits for the opener, as today.
+
+In Antigravity, a line sent while the chat's model wrote an answer and called no tool did not stop that model call: it came in as a step when the call ended, before the next model call, and the same turn went on with it, also where the turn would have had no next step without it (seen 2026-12-28). A 30 s command that Antigravity moved to the background after 10 s (`WaitMsBeforeAsync` 10000) did not hold the line either: it came in after the model call that ran meanwhile, in the same way (seen 2026-12-28). In Orca, the notice goes as Orca mail, as today, and Orca takes it into the running turn: in a Claude bot chat, mail that came while a command ran came in when the command ended, before the next model call, and the same turn went on with it, in the Home Chat and in a named chat; mail that came while the model wrote its last answer and called no tool did not stop that model call, and started a new turn right when that turn ended (seen 2026-12-28 on Orca 1.4.326: with Heyfleet 0.8.0's own mail in the Home Chat, and with an Orca test mail of fixed text in the Home Chat and in a named chat).
+
+Nothing of this requirement SHALL change the order of notices: `inbox` SHALL give them as "One message at a time" says, by the time at which the sender made each notice, then by its id, one notice for each call. A reminder carries no notice text, so when it comes changes nothing of that order. In Orca the mails for a chat SHALL go one at a time, in that same order, as today. A reminder MAY come before a message that the user queued in that chat.
+
+In a rare case a reminder can come late, but the message is not lost: it stays in the inbox, and the next reminder counts it (maintainer, 2026-12-28). In GitHub Copilot, when the queue or the answer of the move cannot be read, a new notice's reminder can wait for that line or for the retry (AI).
+
+#### Scenario: Copilot, a chat in a turn
+
+- **WHEN** a notice arrives for a GitHub Copilot chat that is in a turn, and the turn goes on with a tool
+- **THEN** the line SHALL be moved into the running turn, as today, and the turn SHALL go on with it (seen 2026-12-22)
+
+#### Scenario: Antigravity, a chat that waits on a tool
+
+- **WHEN** a notice arrives for an Antigravity chat whose turn waits on a tool call
+- **THEN** the line SHALL come in as a step when the tool step ends, before the next model call, and the chat SHALL answer it in that turn (seen 2026-12-19, and again 2026-12-28 on Antigravity 2.43.1 with Heyfleet 0.8.0, with the user's setting Send Immediately)
+
+#### Scenario: Antigravity, a model call with no tool
+
+- **WHEN** a notice arrives for an Antigravity chat while its model writes an answer and calls no tool
+- **THEN** the model call SHALL NOT be stopped, the line SHALL come in as a step when that call ends, before the next model call, in the same turn, and the turn SHALL go on (seen 2026-12-28 on Antigravity 2.43.1 with Heyfleet 0.8.0, with the user's setting Send Immediately; in that run the chat called `inbox` and answered in that turn)
+
+#### Scenario: Codex, a tool call in a running turn
+
+- **WHEN** a notice is stored for a Codex chat that is in a turn, and a tool call ends after that
+- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (seen with a throwaway plugin on 2026-12-28: a probe text, not the fixed hint, came into the running turn as a developer message after a tool call, before the next model call; seen with the plugin's test build on 2026-12-29: the hook added the fixed hint as a developer message after the 30 s tool call, the model called `inbox` by itself in that turn, and the prompt hook stopped the queued line before the model ran)
+
+#### Scenario: Claude Code, a tool call in a running turn
+
+- **WHEN** a notice is stored for a Claude Code chat that is in a turn, and a tool call ends after that
+- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (seen 2026-12-29 with a throwaway plugin: a waiter from the turn before claimed a notice stored during a 30 s command, and Claude Code took its wake into the same turn when the command ended; a hook's text came in the next model request after a tool call; the plugin's own hook, with no waiter alive, seen 2026-12-29 with the plugin's test build: its hint came in the next model request after a 30 s command in the first turn of a new chat)
+
+#### Scenario: Orca, a bot chat in a turn
+
+- **WHEN** a notice arrives for an Orca bot chat that is in a turn
+- **THEN** the notice SHALL come into the running turn at its next step, without stopping it (seen 2026-12-28 on Orca 1.4.326 with Heyfleet 0.8.0, in a Claude bot chat, as Orca mail while a command ran)
+
+#### Scenario: A turn with no next step
+
+- **WHEN** a notice arrives for a Claude Code or Codex chat while it writes its last answer, with no further tool call
+- **THEN** the reminder SHALL come right after that turn: in Claude Code by the waiter armed at Stop, in Codex by the queued line
+
+#### Scenario: A new notice is not held for the retry
+
+- **WHEN** notice A got its first reminder in a Copilot or Codex chat at minute 0, no read followed, and notice B comes at minute 2
+- **THEN** B SHALL get its first reminder at once, and the chat's retry SHALL come at minute 5, as the second reminder of A and of B
+
+#### Scenario: One retry for the chat, never late
+
+- **WHEN** notices A, B, C and D get their first reminders in a Copilot or Codex chat at minutes 0, 4, 8 and 12, and nobody reads
+- **THEN** the retry SHALL come at minute 5, for A and B, and at minute 13, for C and D; no notice SHALL get its second reminder later than 5 minutes after its first, and none SHALL get a third
+
+#### Scenario: A new notice while a line waits
+
+- **WHEN** a line of ours waits in a Codex chat's queue behind a running turn, and notice B comes for that chat
+- **THEN** no second line SHALL be queued; the hook SHALL tell B at the next tool call, and when no tool call is left, the waiting line SHALL cover B when it starts, because its turn reads the whole inbox
+
+#### Scenario: No string of reminders
+
+- **WHEN** a line of ours waits in a Codex chat's queue, or a Copilot line of ours counts as waiting because its move was not confirmed, and ten more notices come for that chat
+- **THEN** no second line SHALL be queued or sent, and the waiting line SHALL count for every unread notice of that chat
+
+#### Scenario: An idle Copilot chat
+
+- **WHEN** a Copilot line of ours starts a turn at once in an idle chat, so that the check of the queue does not find it there, nothing reads the inbox, and notice B comes at minute 2
+- **THEN** that line SHALL no longer count as waiting, and B SHALL get its own line at once
+
+#### Scenario: No retry in the other apps
+
+- **WHEN** a notice for a Claude Code, Antigravity or Orca chat is still unread 5 minutes after its first reminder
+- **THEN** it SHALL get no retry, and it SHALL stay unread for `inbox` and be counted by the next reminder of that chat
+
+#### Scenario: Nothing after the read
+
+- **WHEN** a chat reads a notice after its first reminder
+- **THEN** that notice SHALL get no further reminder there
+
+#### Scenario: A reminder that comes earlier changes no order
+
+- **WHEN** notices A and B wait for a chat in a turn, and a reminder that counts B comes into the turn before a line queued for A has started
+- **THEN** `inbox` SHALL give A and B in the same order as it would with no reminder at all

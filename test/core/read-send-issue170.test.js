@@ -16,7 +16,7 @@ const T = { timeout: 30_000 };
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 const VER_KNOWN = `receiver version: Heyfleet ${PKG_VERSION} (unverified, as far as Heyfleet knows)`;
 const VER_NONE = 'receiver version: no valid version received';
-const CODEX = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
+const CODEX = "Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
 const TOLD = (chat) => `If nobody reads it within 30 minutes, Heyfleet tells ${chat} here.`;
 const TOLD_AT_END = (chat) => `If nobody reads it before it expires, Heyfleet tells ${chat} here.`;

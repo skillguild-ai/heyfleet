@@ -42,7 +42,7 @@ const END = NOW + 10 * MINUTE; // of a notice of SHORT, written at NOW
 
 // ------------------------------------------------------------ the texts
 
-const CODEX = "published; Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
+const CODEX = "published; Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const OVER = 'published; it has expired since then and is no longer delivered';
 const TOLD = (chat) => `If nobody reads it within 30 minutes, Heyfleet tells ${chat} here.`;
 const TOLD_AT_END = (chat) => `If nobody reads it before it expires, Heyfleet tells ${chat} here.`;
