@@ -35,5 +35,5 @@
 
 ## 10. Texts, documents and the archive
 
-- [ ] 10.1 The answer of `send` for Codex, and for Claude Code and Orca once each was seen live (both say today that the chat is woken after its running turn), the table in the five skills, the READMEs and `docs/design.md` say for each app what Heyfleet tries for a chat in a turn, only as far as it was seen, and the one sentence on rare cases.
+- [x] 10.1 The answer of `send` for Codex, and for Claude Code and Orca once each was seen live (both say today that the chat is woken after its running turn), the table in the five skills, the READMEs and `docs/design.md` say for each app what Heyfleet tries for a chat in a turn, only as far as it was seen, and the one sentence on rare cases.
 - [ ] 10.2 Run `npm test` and `npm run spec:validate`; one review round; archive the change as the last commit.

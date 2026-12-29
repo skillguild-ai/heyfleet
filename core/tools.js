@@ -84,9 +84,9 @@ const FYI = 'For your information: the sender expects nothing back, so do not an
 // the receiving chat, so no text promises a turn.
 const NEXT_TURN = "If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const TOLD = {
-  'claude-code': `Claude Code tries to wake the receiving chat now, or at the latest after its running turn. ${NEXT_TURN}`,
-  codex: `Codex tries to wake the receiving chat now, or after its running turn. ${NEXT_TURN}`,
-  orca: "Orca tries to deliver it to the receiving chat as Orca mail now, or after its running turn. If that fails, the notice stays unread for the bot's inbox action",
+  'claude-code': `Claude Code tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. ${NEXT_TURN}`,
+  codex: `Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. ${NEXT_TURN}`,
+  orca: "Orca tries to deliver it to the receiving chat as Orca mail now, also inside a running turn. If that fails, the notice stays unread for the bot's inbox action",
   antigravity: `Antigravity tries to wake the receiving chat now, also inside a running turn. ${NEXT_TURN}`,
   copilot: "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox",
 };

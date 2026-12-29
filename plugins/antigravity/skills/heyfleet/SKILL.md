@@ -28,7 +28,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 ## Sending
 
 - Send plain text, at most 7,500 bytes (about 7,500 English letters or 2,500 Chinese characters), or 500 characters when the version on the other side takes no more, which `send` then says: for example "tests pass, see the pull request", or "which branch holds the fix?". A longer text is not sent; put it where both sides can open it and send the link.
-- `to` is a full address: `person/machine/harness/name`, optionally `/chat`. Without a chat name the notice goes to that name's `home` chat.
+- `to` is a full address: `person/machine/harness/name`, optionally `/chat` (defaults to `home`).
 - From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and the `reply_to` that your user gives you.
 - Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer.
@@ -37,13 +37,13 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|
-| Claude Code | a turn starts | at the latest after that turn | at the chat's next turn |
-| Codex | a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used | after a tool call, or after that turn | a turn starts once the app is open with a chat that has Heyfleet; if that fails, at the chat's next turn |
-| Orca | a turn starts, as Orca mail | after that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
-| Antigravity | a turn starts | inside that turn | a turn starts once the app is open; if that fails, at the chat's next turn |
-| GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs its Heyfleet plugin, else once someone writes in any Copilot chat; if that fails, at the chat's next session start |
+| Claude Code | a turn starts | after a tool call, or after that turn | at its next turn |
+| Codex | a turn starts; if not loaded, after about 30 seconds, or 5 minutes after last use | after a tool call, or after that turn | a turn starts once the app is open with a Heyfleet chat; if that fails, at its next turn |
+| Orca | a turn starts, as Orca mail | inside that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
+| Antigravity | a turn starts | inside that turn | a turn starts once the app is open; if that fails, at its next turn |
+| GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs its Heyfleet plugin, else on a message in any Copilot chat; if that fails, at its next session start |
 
-`inbox` has every unread notice, hint or not. A notice waits there for 7 days, unless you gave it a shorter `lifetime`.
+`inbox` has every unread notice, hint or not, for 7 days (or a shorter `lifetime`). In a rare case a reminder can come late, but the message is not lost: it stays in the inbox, and the next reminder counts it.
 
 ## Receiving
 
