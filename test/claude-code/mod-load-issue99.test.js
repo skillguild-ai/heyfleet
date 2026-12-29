@@ -25,9 +25,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
 import { PLUGIN_DIR, scratch } from './helpers.js';
-import { claudeEnv } from './claude-env.js';
+import { spawnClaude, spawnSyncClaude } from './claude-env.js';
 
 const MOD_FILE = path.join(PLUGIN_DIR, 'hooks', 'mod.js');
 const VALIDATE_MS = 60_000;
@@ -35,8 +34,8 @@ const VALIDATE_MS = 60_000;
 // What `claude --version` gives: 'missing' only when the program is not on
 // PATH (ENOENT); 'ok' when it runs and exits 0; otherwise 'broken', with what
 // it gave, so that an installed claude that fails is a failure, not a skip.
-function claudeVersion(env) {
-  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000, env });
+function claudeVersion(dir) {
+  const r = spawnSyncClaude(dir, ['--version'], { encoding: 'utf8', timeout: 20_000 });
   if (r.error && r.error.code === 'ENOENT') return { state: 'missing' };
   if (!r.error && r.status === 0) return { state: 'ok' };
   const gave = [
@@ -48,16 +47,16 @@ function claudeVersion(env) {
   return { state: 'broken', gave };
 }
 
-function run(cmd, args, ms, env) {
+function runClaude(dir, args, ms) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+    const child = spawnClaude(dir, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      reject(new Error(`${cmd} ${args.join(' ')} took more than ${ms} ms`));
+      reject(new Error(`claude ${args.join(' ')} took more than ${ms} ms`));
     }, ms);
     child.on('error', (e) => {
       clearTimeout(timer);
@@ -87,14 +86,14 @@ function messagesOf(report) {
 test('claude plugin validate accepts the hooks module mod.js', { timeout: VALIDATE_MS + 30_000 }, async (t) => {
   // Both starts of claude get the clean environment of claude-env.js, so that
   // this run sends no usage data and uses none of the caller's settings.
-  const env = claudeEnv(scratch(t, 'validate-').dir);
-  const version = claudeVersion(env);
+  const dir = scratch(t, 'validate-').dir;
+  const version = claudeVersion(dir);
   if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the engine scan cannot run here');
     return;
   }
   assert.equal(version.state, 'ok', `claude is on PATH but claude --version failed: ${version.gave}`);
-  const { code, out, err } = await run('claude', ['plugin', 'validate', '--json', PLUGIN_DIR], VALIDATE_MS, env);
+  const { code, out, err } = await runClaude(dir, ['plugin', 'validate', '--json', PLUGIN_DIR], VALIDATE_MS);
   let report;
   try {
     report = JSON.parse(out);
