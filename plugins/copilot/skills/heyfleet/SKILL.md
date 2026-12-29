@@ -50,7 +50,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 |---|---|---|---|
 | Claude Code | a turn starts | after a tool call, or after that turn | at its next turn |
 | Codex | a turn starts; if not loaded, after about 30 seconds, or 5 minutes after last use | after a tool call, or after that turn | a turn starts once the app is open with a Heyfleet chat; if that fails, at its next turn |
-| Orca | a turn starts, as Orca mail | inside that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
+| Orca | a turn starts, as Orca mail | after a tool call, or after that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
 | Antigravity | a turn starts | inside that turn | a turn starts once the app is open; if that fails, at its next turn |
 | GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs its Heyfleet plugin, else on a message in any Copilot chat; if that fails, at its next session start |
 

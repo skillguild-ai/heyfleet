@@ -83,7 +83,7 @@ Since 2026-12-19: each harness runs a fleet of its own; a bot has one persistent
 |---|---|
 | Claude Code | Claude Code tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox |
 | Codex | Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox |
-| Orca | Orca tries to deliver it to the receiving chat as Orca mail now, also inside a running turn. If that fails, the notice stays unread for the bot's inbox action |
+| Orca | Orca tries to deliver it to the receiving chat as Orca mail now; for a chat in a turn it tries to deliver it after its next tool call, or else after that turn. If that fails, the notice stays unread for the bot's inbox action |
 | Antigravity | Antigravity tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox |
 | Copilot | Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox |
 
