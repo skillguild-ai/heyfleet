@@ -23,8 +23,9 @@
 // mailroom process kept in the store for the app's log are written to this
 // process's standard error, once each, and deleted (untold.js). No desktop
 // notification.
-// Off: an MCP server with no tools, which opens nothing
-// and writes nothing.
+// Off: an MCP server with no tools, which opens nothing and writes nothing,
+// except one line to its standard error when it is off only because its
+// parent could not be looked up (main).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,9 +58,7 @@ const REFUSED = {
   'app-server': "its app-server is not the app's own codex app-server",
   'app-server-gone': 'its app-server ended before it started',
 };
-const UNKNOWN_PARENT =
-  'Codex plugin off in this chat: its parent process could not be looked up, so it cannot tell the Codex app ' +
-  'from the command line; this chat has no Heyfleet tools and starts no mailroom; quit the app and open it again';
+const UNKNOWN_PARENT = 'codex tool server: its parent process could not be looked up, so this tool server offers no Heyfleet tools';
 
 export async function startCodexToolServer({
   home = os.homedir(),
@@ -316,7 +315,8 @@ export async function main(deps = {}) {
   const on = toolServerOn({ env, parentExecutable: parent });
   // Off only because its parent could not be looked up (ps or /proc gave no
   // answer): it cannot tell the Codex app from the command line, so it stays
-  // off, but says so once in the app's log (2026-12-29; it was silent).
+  // off, and says so once on its standard error, as a plain diagnostic
+  // (2026-12-29; it was silent).
   if (!on && parent === null && !underOrca(env)) {
     try {
       stderr.write(`heyfleet: ${UNKNOWN_PARENT}\n`);

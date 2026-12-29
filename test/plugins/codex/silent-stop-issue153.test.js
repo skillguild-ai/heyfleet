@@ -7,8 +7,10 @@
 // that may not list processes is off with no word to anyone (2026-12-29):
 // - "the look-up of its parent failed": with no Orca variable and a parent
 //   that could not be looked up (deps.parentExecutable null), it lists no
-//   tools and writes exactly one line to its standard error, starting with
-//   `heyfleet: ` and saying that it could not be looked up;
+//   tools and writes to its standard error exactly the one line
+//   LOOKUP_FAILED_LINE below, and nothing else: a plain diagnostic that gives
+//   the user no advice, such as to quit the app or to open it again (decided
+//   2026-12-29);
 // - "inside Orca": an ORCA_ variable keeps it off with no such line, also
 //   when the look-up of its parent failed too, and also with the app's codex;
 // - "a codex outside the app": a parent such as /usr/local/bin/codex keeps it
@@ -33,6 +35,7 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { APP_CODEX, listTree } from './helpers.js';
 
 const TIMEOUT = { timeout: 30_000 };
+const LOOKUP_FAILED_LINE = 'heyfleet: codex tool server: its parent process could not be looked up, so this tool server offers no Heyfleet tools\n';
 
 // Runs main(deps) on a scratch home with the given env and parent, asks for
 // its tools, ends its input and waits for main to return. Gives the tools, all
@@ -53,10 +56,11 @@ async function runMain(t, { env, parentExecutable }) {
   return { tools: listed.result?.tools, reply: listed, errors, created: listTree(home) };
 }
 
-test('parent look-up failed (parentExecutable null), no Orca variable: no tools, and exactly one line on stderr that starts with "heyfleet: " and says it could not be looked up', TIMEOUT, async (t) => {
+test('parent look-up failed (parentExecutable null), no Orca variable: no tools, and stderr is exactly the one diagnostic line, with no restart advice', TIMEOUT, async (t) => {
   const run = await runMain(t, { env: {}, parentExecutable: null });
   assert.deepEqual(run.tools, [], `no tools (reply: ${JSON.stringify(run.reply)})`);
-  assert.match(run.errors, /^heyfleet: [^\n]*could not be looked up[^\n]*\n$/, `one line on stderr, as asked (stderr was: ${JSON.stringify(run.errors)})`);
+  assert.equal(run.errors, LOOKUP_FAILED_LINE, 'stderr is exactly the one diagnostic line');
+  assert.doesNotMatch(run.errors, /quit|open it again|restart/i, `no advice to quit, restart or open the app again (stderr was: ${JSON.stringify(run.errors)})`);
   assert.deepEqual(run.created, [], 'nothing created under the home');
 });
 

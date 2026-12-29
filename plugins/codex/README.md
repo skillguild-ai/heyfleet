@@ -110,11 +110,11 @@ Layout as the Codex app accepts it:
   every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
-  the lease. When it stops by itself, after a crash or a kill, only a tool server that still runs takes over: within a minute it takes the
+  the lease. When it stops by itself, after a crash or a kill, or when a renewal finds another token in its row, only a tool server that still runs takes over: within a minute it takes the
   mailroom, within two minutes it starts a new process and gives it the lease. When no tool server runs any more,
   because every chat with the plugin has unloaded, nothing tries again until one loads; notices wait in Google, up
   to 7 days, and a later launch need not show that there was a gap. When the tool server cannot look up its parent process,
-  the plugin lists no tools, starts no process, and writes one line about it to the app's log. Delivery comes back once a chat with the
+  that tool server lists no tools, starts no process, and writes one diagnostic line to its standard error; this was seen only where process look-ups are denied, as in a sandbox, not in real use. Delivery comes back once a chat with the
   plugin loads a tool server that can look up its parent. It listens on no network port, and its own output goes nowhere:
   the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
   store as `codex-untold:` rows (kind and time of each outcome only), and the next tool server that runs writes them to
