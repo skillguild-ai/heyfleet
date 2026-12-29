@@ -13,6 +13,10 @@
 - Archive the change as the last commit, once the review is answered. `validate --all` checks the main specs and open changes, not the archive.
 - A repair that makes the code do what the spec already says needs no change folder.
 
+## Tests
+
+- Tests drive time themselves, with an injected or fake clock or with explicit events. No sleep, no real timeout and no race against a fixed time decides a result. A safety limit on how long a test may run is fine, and a run stopped by that limit has no result.
+
 ## Commands and copies
 
 - Run `npm test` for unit tests and `npm run spec:validate` to check the specs.

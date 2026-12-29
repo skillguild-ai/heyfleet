@@ -6,6 +6,12 @@
 // Never invokes the real `codex` binary: uses fake executable scripts under a
 // scratch `ChatGPT.app/Contents/Resources/codex-cli/` folder or an injected
 // spawn stand-in.
+//
+// No real time decides a result here (rule of 2026-12-28). A test that is not
+// about the kill deadline gives the real child one far beyond the test's own
+// limit, so it never fires first. A test about the deadline starts the real
+// child with no timer and fires the deadline itself once the fake codex says
+// it is ready. The fixtures stay alive until they are killed, with no timer.
 
 process.env.TZ = 'UTC';
 
@@ -15,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { spawnSync } from 'node:child_process';
+import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import * as setupMod from '../../core/setup.js';
 import { main } from '../../core/cli.js';
 import { createTools } from '../../core/tools.js';
@@ -32,13 +38,21 @@ import {
   deepText,
   sink,
 } from './helpers/setup-fakes.js';
-import { scratch, repoRoot, waitFor } from './helpers/procs.js';
+import { scratch, repoRoot } from './helpers/procs.js';
 import { A, B, NOW, DAY, ACCOUNT_A, certs, hex, setup as setupStore } from './helpers/messages.js';
 import { befriendOn } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 
 const T = { timeout: 30_000 };
+// A kill deadline that only a stalled child reaches: the test's own limit
+// stops the test first, and such a run has no result.
+const NO_DEADLINE_MS = 10 * T.timeout;
+// The line a fake codex in a hang mode writes on stdout once it is set up (its
+// signal handler is on, its grandchild's pid is written, and in
+// 'trust-on-sigterm' it holds a hooks/list request). Not JSON, so
+// checkCodexHooks skips it.
+const READY_LINE = 'fake-codex ready';
 const OTHER_HARNESSES = ['claude-code', 'orca', 'antigravity', 'copilot'];
 const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
@@ -88,12 +102,15 @@ import { spawn } from 'node:child_process';
 const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(cfgFile)}, 'utf8'));
 const log = (entry) => fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(entry) + '\\n');
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const ready = () => process.stdout.write(${JSON.stringify(READY_LINE)} + '\\n');
 
 if (cfg.stderrNoise) process.stderr.write(cfg.stderrNoise + '\\n');
 log({ type: 'start', argv: process.argv.slice(2), cwd: process.cwd() });
 
-if (cfg.grandchildSleepMs) {
-  const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + Number(cfg.grandchildSleepMs) + ')'], {
+if (cfg.grandchild) {
+  // Holds the inherited stdout until the test kills it: it blocks in
+  // Atomics.wait, which no timer ends.
+  const gc = spawn(process.execPath, ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'], {
     detached: true,
     stdio: ['ignore', 'inherit', 'ignore'],
   });
@@ -111,7 +128,9 @@ if (cfg.brokenJson !== undefined) {
   process.on('SIGTERM', () => {
     log({ type: 'sigterm-ignored' });
   });
-  setInterval(() => {}, 1000);
+  // Stays alive on its open stdin, never answers, until it is killed.
+  process.stdin.resume();
+  ready();
 } else if (cfg.hang === 'trust-on-sigterm') {
   let listId = null;
   let lastCwd = process.cwd();
@@ -132,10 +151,11 @@ if (cfg.brokenJson !== undefined) {
     } else if (msg.method === 'hooks/list') {
       listId = msg.id;
       lastCwd = msg.params?.cwds?.[0] ?? process.cwd();
-      // Deliberately hang without answering hooks/list until killed.
+      // Deliberately hang without answering hooks/list until killed; the
+      // open stdin keeps the process alive.
+      ready();
     }
   });
-  setInterval(() => {}, 1000);
 } else {
   let sawInitialize = false;
   let sawInitialized = false;
@@ -290,6 +310,49 @@ function makeFakeSpawn({ hooks = TRUSTED_HOOKS, rawResult, initError, listError,
   return { spawn, calls, received };
 }
 
+// Starts the real child the way checkCodexHooks asks, but with no timer: the
+// test fires the kill deadline itself with fire(), which does what Node's
+// spawn `timeout` does when its time is up, child.kill(killSignal). `ready`
+// resolves when the fake codex writes READY_LINE on stdout.
+function firedDeadlineSpawn() {
+  const calls = [];
+  let markReady;
+  const ready = new Promise((resolve) => {
+    markReady = resolve;
+  });
+  const spawn = (file, args, options) => {
+    const untimed = { ...options };
+    delete untimed.timeout;
+    const child = spawnChild(file, args, untimed);
+    calls.push({ file, args, options, child });
+    let seen = '';
+    child.stdout.on('data', (chunk) => {
+      seen += chunk;
+      if (seen.includes(READY_LINE)) markReady();
+    });
+    return child;
+  };
+  const fire = () => {
+    const { child, options } = calls[0];
+    child.kill(options.killSignal);
+  };
+  return { spawn, calls, ready, fire };
+}
+
+// Waits until the fake codex is set up. The check must still be waiting then:
+// the child has not answered, and its deadline has not fired.
+function untilReady(deadline, pending, label) {
+  return Promise.race([
+    deadline.ready,
+    pending.then((early) => {
+      throw new Error(`${label}: resolved before its deadline fired: ${JSON.stringify(early)}`);
+    }),
+  ]);
+}
+
+// doctor and the CLI with a kill deadline that never fires first.
+const codexDeps = (w, extra = {}) => w.deps({ codexTimeoutMs: NO_DEADLINE_MS, ...extra });
+
 async function setUpCodex(t, extra = {}) {
   const w = world(t);
   const r = await setupMod.setup({ harness: 'codex', ...w.deps(), ...extra });
@@ -300,7 +363,7 @@ async function setUpCodex(t, extra = {}) {
 async function cli(w, argv, extra = {}) {
   const stdout = sink();
   const stderr = sink();
-  const code = await main(argv, { stdout, stderr, ...w.deps(extra) });
+  const code = await main(argv, { stdout, stderr, ...codexDeps(w, extra) });
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
 }
 
@@ -400,7 +463,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     const homeBefore = snapshot(w.home, { skipSqliteSidecars: true });
     const cwdBefore = snapshot(cwd);
 
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
     assert.equal(d.ok, true, JSON.stringify(d.problems));
     assert.deepEqual(d.problems, []);
     const h = check(d.harnesses[0], 'hooks');
@@ -451,7 +514,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     const rReal = await checkCodexHooks({
       codexPaths: [missingPath, nonExecPath, fake.file],
       cwd: w.home,
-      timeoutMs: 2000,
+      timeoutMs: NO_DEADLINE_MS,
     });
     assert.equal(rReal.ok, true);
     assert.equal(rReal.status, 'trusted');
@@ -544,12 +607,12 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
 
     for (const [label, hooks] of cases) {
       const fake = makeFakeCodex(w.s, `mod-${label.replace(/[^a-z0-9]/gi, '-')}`, { hooks });
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd, timeoutMs: 2000 });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd, timeoutMs: NO_DEADLINE_MS });
       assert.equal(r.ok, false, label);
       assert.equal(r.status, 'untrusted', label);
       assertUntrustedGuidance(r.text, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
       assert.equal(d.ok, false, label);
       assert.equal(d.harnesses[0].ok, false, label);
       const hc = check(d.harnesses[0], 'hooks');
@@ -576,12 +639,12 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
         { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
       ],
     });
-    const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+    const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
     assert.equal(r.ok, false);
     assert.equal(r.status, 'untrusted');
     assertUntrustedGuidance(r.text, 'untrusted');
 
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
     assert.equal(d.ok, false);
     assert.equal(check(d.harnesses[0], 'hooks')?.ok, false);
   });
@@ -608,12 +671,12 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
       ],
     ]) {
       const fake = makeFakeCodex(w.s, `dis-${label.replace(/\s+/g, '-')}`, { hooks });
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
       assert.equal(r.ok, false, label);
       assert.equal(r.status, 'untrusted', label);
       assertUntrustedGuidance(r.text, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
       assert.equal(d.ok, false, label);
       assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
     }
@@ -693,12 +756,12 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
 
     for (const [label, hooks] of badCases) {
       const fake = makeFakeCodex(w.s, `eval-${label.replace(/[^a-z0-9]/gi, '-')}`, { hooks });
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
       assert.equal(r.ok, false, label);
       assert.equal(r.status, 'untrusted', label);
       assertUntrustedGuidance(r.text, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
       assert.equal(d.ok, false, label);
       assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
       assertUntrustedGuidance(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
@@ -713,12 +776,12 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
       ['only unrelated plugin hooks', { hooks: [{ key: HOOK_OTHER, enabled: true, trustStatus: 'trusted' }] }],
     ]) {
       const fake = makeFakeCodex(w.s, `none-${label.replace(/\s+/g, '-')}`, cfg);
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
       assert.equal(r.ok, true, label);
       assert.equal(r.status, 'unknown', label);
       assertUnknownText(r.text, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
       assert.equal(d.ok, true, `${label}: ${JSON.stringify(d.problems)}`);
       assert.equal(check(d.harnesses[0], 'hooks')?.ok, true, label);
       assertUnknownText(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
@@ -729,7 +792,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     }
   });
 
-  test('no answer in time: SIGTERM-trapping real fake codex is killed with SIGKILL near timeoutMs, resolves unknown, and child is dead (ESRCH)', T, async (t) => {
+  test('no answer in time: SIGTERM-trapping real fake codex is killed with SIGKILL when its deadline fires, resolves unknown, and child is dead (ESRCH)', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const { w } = await setUpCodex(t);
     const timeoutMs = 300;
@@ -739,30 +802,38 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
       ['traps SIGTERM to spoof trusted and exit 0', { hang: 'trust-on-sigterm', trapHooks: TRUSTED_HOOKS }],
     ]) {
       const fake = makeFakeCodex(w.s, `hang-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
-      const started = Date.now();
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs });
-      const elapsed = Date.now() - started;
+      const deadline = firedDeadlineSpawn();
+      const pending = checkCodexHooks({ codexPaths: [fake.file], spawn: deadline.spawn, cwd: w.home, timeoutMs });
+
+      await untilReady(deadline, pending, label);
+      assert.equal(deadline.calls.length, 1, label);
+      assert.equal(deadline.calls[0].options.timeout, timeoutMs, `${label}: deadline is timeoutMs`);
+      assert.equal(deadline.calls[0].options.killSignal, 'SIGKILL', `${label}: deadline kills with SIGKILL`);
+      deadline.fire();
+      const r = await pending;
 
       assert.equal(r.ok, true, label);
       assert.equal(r.status, 'unknown', `${label}: timed-out child must resolve unknown, never trusted`);
       assertUnknownText(r.text, label);
-      assert.ok(elapsed < timeoutMs + 2500, `${label}: resolved near timeoutMs (${elapsed} ms)`);
+      assert.equal(deadline.calls[0].child.signalCode, 'SIGKILL', `${label}: child ended by SIGKILL`);
 
+      // checkCodexHooks waits for the child's exit, so it is gone already.
       const pid = fake.readPid();
       assert.ok(pid !== null, `${label}: child started and wrote its pid`);
-      await waitFor(() => {
-        try {
-          process.kill(pid, 0);
-          return false;
-        } catch (err) {
-          return err.code === 'ESRCH';
-        }
-      }, { timeoutMs: 2000, intervalMs: 20, what: `${label}: child pid ${pid} to be dead (ESRCH)` });
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${label}: child pid ${pid} is dead`);
     }
 
     // Through doctor with codexTimeoutMs: stays ok.
     const hangDoc = makeFakeCodex(w.s, 'hang-doctor', { hang: 'ignore-sigterm' });
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [hangDoc.file], codexTimeoutMs: timeoutMs }) });
+    const deadline = firedDeadlineSpawn();
+    const pendingDoctor = setupMod.doctor({
+      harness: 'codex',
+      ...w.deps({ codexPaths: [hangDoc.file], codexSpawn: deadline.spawn, codexTimeoutMs: timeoutMs }),
+    });
+    await untilReady(deadline, pendingDoctor, 'doctor');
+    assert.equal(deadline.calls[0].options.timeout, timeoutMs, 'doctor passes codexTimeoutMs as the deadline');
+    deadline.fire();
+    const d = await pendingDoctor;
     assert.equal(d.ok, true, JSON.stringify(d.problems));
     assert.equal(check(d.harnesses[0], 'hooks')?.ok, true);
     assertUnknownText(check(d.harnesses[0], 'hooks')?.text, 'doctor timeout');
@@ -776,10 +847,32 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     fs.writeFileSync(
       runner,
       `
+import fs from 'node:fs';
+import { spawn as spawnChild } from 'node:child_process';
 import { main } from ${JSON.stringify(cliUrl)};
 
 const cfg = JSON.parse(process.argv[2]);
 const id = cfg.id;
+
+// The real child with no timer, as in firedDeadlineSpawn: with cfg.fireOnReady
+// the deadline fires once the fake codex is set up, else never.
+let asked = null;
+const codexSpawn = (file, args, options) => {
+  asked = { timeout: options.timeout, killSignal: options.killSignal };
+  const untimed = { ...options };
+  delete untimed.timeout;
+  const child = spawnChild(file, args, untimed);
+  let seen = '';
+  let fired = false;
+  child.stdout.on('data', (chunk) => {
+    seen += chunk;
+    if (cfg.fireOnReady && !fired && seen.includes(${JSON.stringify(READY_LINE)})) {
+      fired = true;
+      child.kill(options.killSignal);
+    }
+  });
+  return child;
+};
 const makePubSub = ({ project }) => ({
   async getSubscription(name) {
     if (name === 'inbox-' + id) {
@@ -818,20 +911,29 @@ const code = await main(['doctor', '--harness', 'codex'], {
   username: 'owner',
   hostname: 'mac-mini.local',
   codexPaths: [cfg.codexFile],
+  codexSpawn,
   codexTimeoutMs: cfg.codexTimeoutMs,
 });
+fs.writeFileSync(cfg.askedFile, JSON.stringify(asked));
 process.exitCode = code;
 `,
     );
 
+    // What is under test is a real wait: the CLI must exit by itself while
+    // the grandchild still holds its stdout. The grandchild never ends by
+    // itself, so a CLI that waited for it would run until CLI_LIMIT_MS stops
+    // it. No other time decides: the deadline fires on the fake's ready line
+    // (after the grandchild's pid is written), or never.
+    const CLI_LIMIT_MS = 15_000;
     const scenarios = [
-      ['trusted answer while grandchild holds stdout', { hooks: TRUSTED_HOOKS, grandchildSleepMs: 6000 }, 2000, TRUSTED_TEXT],
-      ['timeout while grandchild holds stdout', { hang: 'ignore-sigterm', grandchildSleepMs: 6000 }, 400, UNKNOWN_TEXT],
+      ['trusted answer while grandchild holds stdout', { hooks: TRUSTED_HOOKS, grandchild: true }, false, TRUSTED_TEXT],
+      ['timeout while grandchild holds stdout', { hang: 'ignore-sigterm', grandchild: true }, true, UNKNOWN_TEXT],
     ];
+    const codexTimeoutMs = 400;
 
-    for (const [label, fakeCfg, codexTimeoutMs, expectedText] of scenarios) {
+    for (const [label, fakeCfg, fireOnReady, expectedText] of scenarios) {
       const fake = makeFakeCodex(w.s, `gc-${label.replace(/[^a-z0-9]/gi, '-')}`, fakeCfg);
-      const started = Date.now();
+      const askedFile = path.join(fake.dir, 'asked.json');
       const proc = spawnSync(
         process.execPath,
         [
@@ -842,11 +944,12 @@ process.exitCode = code;
             env: w.env,
             codexFile: fake.file,
             codexTimeoutMs,
+            fireOnReady,
+            askedFile,
           }),
         ],
-        { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
+        { cwd: repoRoot, encoding: 'utf8', timeout: CLI_LIMIT_MS },
       );
-      const elapsed = Date.now() - started;
 
       const gcPid = fake.readGrandchildPid();
       let gcStillAlive = false;
@@ -864,10 +967,15 @@ process.exitCode = code;
         }
       }
 
+      assert.equal(proc.error?.code, undefined, `${label}: Node CLI did not exit by itself while the grandchild held its stdout (stopped after ${CLI_LIMIT_MS} ms)`);
       assert.equal(proc.status, 0, `${label}: stdout=${proc.stdout}\nstderr=${proc.stderr}`);
       assert.equal(lastLine(proc.stdout), 'ok', `${label}: ${proc.stdout}`);
       assert.ok(proc.stdout.includes(expectedText), `${label}: expected ${expectedText} in ${proc.stdout}`);
-      assert.ok(elapsed < 3000, `${label}: Node CLI waited for grandchild (${elapsed} ms)`);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(askedFile, 'utf8')),
+        { timeout: codexTimeoutMs, killSignal: 'SIGKILL' },
+        `${label}: doctor asked for the codexTimeoutMs deadline with SIGKILL`,
+      );
       assert.ok(gcPid !== null, `${label}: grandchild started and recorded its pid`);
       assert.equal(gcStillAlive, true, `${label}: grandchild was still alive holding stdout when Node CLI exited`);
     }
@@ -889,7 +997,7 @@ process.exitCode = code;
 
     for (const [label, cfg] of scriptCases) {
       const fake = makeFakeCodex(w.s, `bad-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
       assert.equal(r.ok, true, label);
       assert.equal(r.status, 'unknown', label);
       assertUnknownText(r.text, label);
@@ -901,7 +1009,7 @@ process.exitCode = code;
     const badInterp = path.join(badInterpDir, 'codex');
     fs.writeFileSync(badInterp, `#!${path.join(w.s.dir, 'no-such-interpreter')}\n`);
     fs.chmodSync(badInterp, 0o755);
-    const rBad = await checkCodexHooks({ codexPaths: [badInterp], cwd: w.home, timeoutMs: 2000 });
+    const rBad = await checkCodexHooks({ codexPaths: [badInterp], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
     assert.equal(rBad.ok, true, 'bad interpreter');
     assert.equal(rBad.status, 'unknown', 'bad interpreter');
     assertUnknownText(rBad.text, 'bad interpreter');
@@ -920,7 +1028,7 @@ process.exitCode = code;
     assertUnknownText(rErr.text, 'spawn error');
     assert.ok(!rErr.text.includes('SECRET-SPAWN-ERR'), 'spawn error detail must not leak');
 
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [badInterp] }) });
+    const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [badInterp] }) });
     assert.equal(d.ok, true, JSON.stringify(d.problems));
     assert.equal(check(d.harnesses[0], 'hooks')?.ok, true);
   });
@@ -934,7 +1042,7 @@ process.exitCode = code;
       ['hooks/list error', { listError: { code: -32603, message: RPC_ERROR_SENTINEL } }],
     ]) {
       const fake = makeFakeCodex(w.s, `rpc-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
-      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 }));
+      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS }));
       assert.equal(cap.error, undefined, `${label}: ${cap.error}`);
       assert.equal(cap.result.ok, true, label);
       assert.equal(cap.result.status, 'unknown', label);
@@ -942,7 +1050,7 @@ process.exitCode = code;
       assert.ok(!cap.result.text.includes(RPC_ERROR_SENTINEL), `${label}: text leaked RPC error`);
       assert.ok(!cap.written.includes(RPC_ERROR_SENTINEL), `${label}: stdout/stderr leaked RPC error`);
 
-      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) }));
+      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) }));
       assert.equal(docCap.error, undefined);
       assert.equal(docCap.result.ok, true, label);
       assert.ok(!deepText(docCap.result).includes(RPC_ERROR_SENTINEL), `${label}: doctor result leaked RPC error`);
@@ -984,7 +1092,7 @@ process.exitCode = code;
     await setupMod.setup({ harness: 'claude-code', ...w.deps() });
     await setupMod.setup({ harness: 'codex', ...w.deps() });
     const fake = makeFakeCodex(w.s, 'mixed-trusted', { hooks: TRUSTED_HOOKS });
-    const d = await setupMod.doctor(w.deps({ codexPaths: [fake.file] }));
+    const d = await setupMod.doctor(codexDeps(w, { codexPaths: [fake.file] }));
     assert.equal(d.ok, true, JSON.stringify(d.problems));
     const claude = d.harnesses.find((x) => x.harness === 'claude-code');
     const codex = d.harnesses.find((x) => x.harness === 'codex');
@@ -1016,7 +1124,7 @@ process.exitCode = code;
       const fake = makeFakeCodex(w.s, `stderr-${label.replace(/\s+/g, '-')}`, cfg);
 
       // 1. Direct call with JS output capture.
-      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 }));
+      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS }));
       assert.equal(cap.error, undefined, label);
       assert.ok(!deepText(cap.result).includes(STDERR_SENTINEL), `${label}: result leaked child stderr`);
       assert.ok(!cap.written.includes(STDERR_SENTINEL), `${label}: captured output leaked child stderr`);
@@ -1029,7 +1137,7 @@ process.exitCode = code;
           '--input-type=module',
           '-e',
           `import { checkCodexHooks } from ${JSON.stringify(setupUrl)};
-           const r = await checkCodexHooks({ codexPaths: [${JSON.stringify(fake.file)}], cwd: ${JSON.stringify(w.home)}, timeoutMs: 2000 });
+           const r = await checkCodexHooks({ codexPaths: [${JSON.stringify(fake.file)}], cwd: ${JSON.stringify(w.home)}, timeoutMs: ${NO_DEADLINE_MS} });
            process.stdout.write(JSON.stringify(r));`,
         ],
         { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
@@ -1039,7 +1147,7 @@ process.exitCode = code;
       assert.ok(!probe.stderr.includes(STDERR_SENTINEL), `${label}: OS stderr leaked child stderr (is stdio[2] ignored?)`);
 
       // 3. Through doctor and CLI.
-      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) }));
+      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) }));
       assert.equal(docCap.error, undefined, label);
       assert.ok(!deepText(docCap.result).includes(STDERR_SENTINEL), `${label}: doctor result leaked child stderr`);
       assert.ok(!docCap.written.includes(STDERR_SENTINEL), `${label}: doctor output leaked child stderr`);
