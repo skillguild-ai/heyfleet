@@ -611,33 +611,166 @@ test('a closer look that finds another process (another start time, another exec
   }
 });
 
-test('failed closer looks: one or two in a row do not end it, three in a row end it with app-server-gone', TIMEOUT, async (t) => {
+// ------------------------------------------------ looks that ps cannot answer
+//
+// Requirement: openspec/specs/harness-plugins/spec.md "Codex plugin in the
+// Codex app": the process "lives as long as the app's `codex app-server` that
+// it belongs to" and "SHALL end by itself, and release the lease, once that
+// `codex app-server` has ended". A look that ps cannot answer says nothing of
+// whether it ended, so it never ends the process, however many come in a row
+// (2026-12-29: three such looks in a row ended it, and once every tool server
+// had unloaded nothing started it again). Signal 0 that says gone, or a look
+// that answers with another process, still ends it, also after failed looks.
+// Written from the issue and the public interface, before the code.
+//
+// No real timer decides these: startCodexMailroom's `every` seam is replaced,
+// so the test holds the watch (registered with watchEveryMs) and the renewal
+// (registered with renewMs) and calls them by hand; lookCloserMs 0 makes each
+// watch look up the process. "It has not ended" is checked by what the handle
+// does afterwards: a stop() then gives 'stopped', which it cannot once
+// something else ended it, and its timers were not cancelled.
+
+const WATCH_MS = 1001; // watchEveryMs, told apart from renewMs by its value
+const RENEW_MS = 1002;
+const FAILED_LOOKS = [
+  ['a look that gives null', () => null],
+  ['a look that throws', () => { throw new Error('ps: cannot be run'); }],
+];
+
+// An `every` that runs nothing by itself: one(ms) gives the one function
+// registered with ms ({ fn, cancelled }).
+function handTimers() {
+  const timers = [];
+  const every = (ms, fn) => {
+    const timer = { ms, fn, cancelled: false };
+    timers.push(timer);
+    return () => {
+      timer.cancelled = true;
+    };
+  };
+  const one = (ms) => {
+    const found = timers.filter((timer) => timer.ms === ms);
+    assert.equal(found.length, 1, `one function registered every ${ms} ms (registered: ${timers.map((timer) => timer.ms)})`);
+    return found[0];
+  };
+  return { every, one };
+}
+
+// Starts the process on the world with hand timers; gives the handle, its
+// token, the watch and the renewal, once its mailroom is active.
+async function startByHand(w, what, options = {}) {
+  const h = handTimers();
+  const token = claimMailroomProcess(w.ctx.store);
+  const handle = await w.start({ every: h.every, watchEveryMs: WATCH_MS, renewMs: RENEW_MS, lookCloserMs: 0, ...options, token });
+  assert.equal(handle.running, true, `${what}: running`);
+  await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: `${what}: the mailroom to be active` });
+  return { handle, token, watch: h.one(WATCH_MS), renew: h.one(RENEW_MS) };
+}
+
+// Calls the watch n times; after each, it has not been cancelled.
+function watchTimes(run, n, what) {
+  for (let i = 1; i <= n; i += 1) {
+    run.watch.fn();
+    assert.equal(run.watch.cancelled, false, `${what}: not ended after watch ${i} of ${n} (its watch was cancelled)`);
+    assert.equal(run.renew.cancelled, false, `${what}: not ended after watch ${i} of ${n} (its renewal was cancelled)`);
+  }
+}
+
+// It still runs as before: mailroom active, lease held by it, its own row; and
+// a stop() now ends it with 'stopped', which proves that nothing ended it before.
+async function stillRunsThenStops(w, run, what) {
+  assert.equal(run.handle.mailroom.state, 'active', `${what}: the mailroom is still active`);
+  assert.equal(run.handle.mailroom.lease.held, true, `${what}: the lease is still held by its mailroom`);
+  assert.notEqual(holderOf(w.ctx.store), null, `${what}: the store names a lease holder`);
+  assert.equal(readMailroomProcess(w.ctx.store)?.token, run.token, `${what}: its row is still there, with its token`);
+  run.handle.stop();
+  assert.equal(await within(run.handle.ended, 10_000, `${what}: ended after stop()`), 'stopped', `${what}: stop() ends it, so nothing ended it before`);
+  assert.equal(holderOf(w.ctx.store), null, `${what}: the lease released at the stop`);
+  assert.equal(rawRow(w.ctx.store), null, `${what}: its row deleted at the stop`);
+}
+
+test('ten failed looks in a row (null, or a look that throws) do not end it: mailroom active, lease and row kept, renewals go on, and stop() then gives stopped', TIMEOUT, async (t) => {
   const w = await world(t);
   try {
-    // Start, then two failed looks, then good ones: it keeps running.
-    const two = looks([APP_LOOK, null, null]);
-    const kept = await w.start({ lookUp: two.lookUp });
-    assert.equal(kept.running, true);
-    await waitFor(() => two.calls.length >= 7, { timeoutMs: SOON, what: 'more looks after the two failed ones' });
-    assert.equal(await settlesWithin(kept.ended, 100), false, 'two failed looks do not end it');
-    assert.equal(kept.running, true);
-    await within(kept.stop(), 10_000, 'stop');
+    for (const [what, failed] of FAILED_LOOKS) {
+      let now = Date.now();
+      const l = looks([APP_LOOK], failed);
+      const run = await startByHand(w, what, { lookUp: l.lookUp, clock: () => now });
+      watchTimes(run, 10, what);
+      assert.ok(l.calls.length >= 11, `${what}: each of the 10 watches looked (${l.calls.length - 1} looks after the start)`);
+      now += 5000;
+      run.renew.fn();
+      assert.deepEqual(readMailroomProcess(w.ctx.store), { token: run.token, at: now }, `${what}: the renewal still writes its row`);
+      await stillRunsThenStops(w, run, what);
+    }
+  } finally {
+    await w.stopAll();
+  }
+});
 
-    // A failure, a good look, two failures, a good look...: never three in a row.
-    const broken = looks([APP_LOOK, null, APP_LOOK, null, null, APP_LOOK, null, APP_LOOK]);
-    const apart = await w.start({ lookUp: broken.lookUp });
-    await waitFor(() => broken.calls.length >= 10, { timeoutMs: SOON, what: 'looks past the failures' });
-    assert.equal(await settlesWithin(apart.ended, 100), false, 'failures that are not three in a row do not end it');
-    await within(apart.stop(), 10_000, 'stop');
+test('failed looks, then alive false: it ends with app-server-gone, lease released, row deleted (also while looks still fail)', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    for (const [what, failed] of FAILED_LOOKS) {
+      for (const [when, afterwards] of [['a look that answers again', APP_LOOK], ['looks that still fail', failed]]) {
+        const name = `${what}, then alive false with ${when}`;
+        let up = true;
+        let fail = true;
+        const run = await startByHand(w, name, {
+          lookUp: looks([APP_LOOK], () => (fail ? failed() : typeof afterwards === 'function' ? afterwards() : afterwards)).lookUp,
+          alive: () => up,
+        });
+        watchTimes(run, 5, name);
+        up = false;
+        fail = false;
+        run.watch.fn();
+        assert.equal(await within(run.handle.ended, SOON, `${name}: ended`), 'app-server-gone', name);
+        assert.equal(run.handle.mailroom.state, 'stopped', `${name}: the mailroom stopped`);
+        assert.equal(holderOf(w.ctx.store), null, `${name}: the lease released`);
+        assert.equal(rawRow(w.ctx.store), null, `${name}: its row deleted`);
+      }
+    }
+  } finally {
+    await w.stopAll();
+  }
+});
 
-    // Start, then three failed looks: ended at the third.
-    const three = looks([APP_LOOK, null, null, null]);
-    const gone = await w.start({ lookUp: three.lookUp });
-    assert.equal(gone.running, true);
-    assert.equal(await within(gone.ended, SOON, 'ended'), 'app-server-gone');
-    assert.ok(three.calls.length >= 4, `ended after the third failed look: ${three.calls.length} looks`);
-    assert.equal(holderOf(w.ctx.store), null, 'the lease released');
-    assert.equal(rawRow(w.ctx.store), null, 'its row deleted');
+test('failed looks, then a look that answers with another process (another start time, another executable, no app-server): it ends with app-server-gone', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    for (const [what, later] of [
+      ['another start time (a reused pid)', { ...APP_LOOK, startedAt: 'Sun Dec 27 11:30:00 2026' }],
+      ['another bundled codex', { ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' }],
+      ['the same codex, not as app-server', { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }],
+    ]) {
+      const name = `failed looks, then ${what}`;
+      let answers = false;
+      const run = await startByHand(w, name, { lookUp: looks([APP_LOOK], () => (answers ? later : null)).lookUp });
+      watchTimes(run, 5, name);
+      answers = true;
+      run.watch.fn();
+      assert.equal(await within(run.handle.ended, SOON, `${name}: ended`), 'app-server-gone', name);
+      assert.equal(holderOf(w.ctx.store), null, `${name}: the lease released`);
+      assert.equal(rawRow(w.ctx.store), null, `${name}: its row deleted`);
+    }
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test('failed looks, then good looks, then failed looks again: it keeps running, and stop() then gives stopped', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    for (const [what, failed] of FAILED_LOOKS) {
+      let good = false;
+      const run = await startByHand(w, what, { lookUp: looks([APP_LOOK], () => (good ? APP_LOOK : failed())).lookUp });
+      watchTimes(run, 5, `${what}: 5 failed looks`);
+      good = true;
+      watchTimes(run, 5, `${what}: 5 good looks after them`);
+      good = false;
+      watchTimes(run, 5, `${what}: 5 failed looks again`);
+      await stillRunsThenStops(w, run, what);
+    }
   } finally {
     await w.stopAll();
   }

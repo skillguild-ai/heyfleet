@@ -35,8 +35,9 @@
 //   own codex. The tool servers stay standbys under the same lease.
 // - It ends when <pid> is gone (a look every 2 s with signal 0, and every 30 s
 //   the executable, the arguments and the start time from ps, which must be
-//   those of the start, so a reused pid does not keep it running; three looks
-//   in a row that ps cannot answer end it too), and on SIGTERM, SIGINT or SIGHUP: the waker stops first (a
+//   those of the start, so a reused pid does not keep it running; a look that
+//   ps cannot answer ends nothing and is tried again at the next closer look,
+//   since 2026-12-29), and on SIGTERM, SIGINT or SIGHUP: the waker stops first (a
 //   `codex queue` in flight is killed, an uncertain outcome), then the
 //   mailroom, which releases the lease; then the row is deleted, if it is
 //   still its own, and the store is closed.
@@ -74,7 +75,6 @@ export const PROCESS_STALE_MS = 45_000;
 const OLD_TOKEN_ENV = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
 const HANDSHAKE_WAIT_MS = 10_000;
 const WATCH_EVERY_MS = 2000;
-const LOOKS_MISSED = 3; // looks in a row that ps cannot answer, before it ends
 const LOOK_CLOSER_MS = 30_000;
 const STOP_WAIT_MS = 5000;
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -326,20 +326,17 @@ export async function startCodexMailroom({
 
   // Real elapsed time, as core's intervals: `clock` is for the row's times.
   let lookedAt = performance.now();
-  let missed = 0;
   // Every watchEveryMs whether it runs; every lookCloserMs also that it is
-  // still the one seen at the start (a failed look is tried at the next watch).
+  // still the one seen at the start. A look that ps cannot answer ends
+  // nothing: signal 0 still says the app-server runs, and the next closer
+  // look tries again. Until 2026-12-29 three such looks in a row ended the
+  // process, and with no chat loaded nothing started it again for hours.
   const stillThere = () => {
     if (!alive(appServerPid)) return false;
-    if (missed === 0 && performance.now() - lookedAt < lookCloserMs) return true;
-    const look = quietly(() => lookUp(appServerPid)) ?? null;
-    if (look === null) {
-      missed += 1;
-      return missed < LOOKS_MISSED;
-    }
-    missed = 0;
+    if (performance.now() - lookedAt < lookCloserMs) return true;
     lookedAt = performance.now();
-    return sameProcess(seen, look);
+    const look = quietly(() => lookUp(appServerPid)) ?? null;
+    return look === null || sameProcess(seen, look);
   };
   let reason = null;
   let finished;

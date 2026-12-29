@@ -23,13 +23,14 @@
 // mailroom process kept in the store for the app's log are written to this
 // process's standard error, once each, and deleted (untold.js). No desktop
 // notification.
-// Off: an MCP server with no tools, which opens nothing
-// and writes nothing.
+// Off: an MCP server with no tools, which opens nothing and writes nothing,
+// except one line to its standard error when it is off only because its
+// parent could not be looked up (main).
 
 import fs from 'node:fs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { toolServerOn, parentExecutable as executableOf } from './gate.js';
+import { toolServerOn, underOrca, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, inboxRead } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
@@ -57,6 +58,7 @@ const REFUSED = {
   'app-server': "its app-server is not the app's own codex app-server",
   'app-server-gone': 'its app-server ended before it started',
 };
+const UNKNOWN_PARENT = 'codex tool server: its parent process could not be looked up, so this tool server offers no Heyfleet tools';
 
 export async function startCodexToolServer({
   home = os.homedir(),
@@ -305,10 +307,23 @@ export async function startCodexToolServer({
 export async function main(deps = {}) {
   const env = deps.env ?? process.env;
   const home = deps.home ?? os.homedir();
-  const parent = deps.parentExecutable ?? executableOf(process.ppid);
+  // A given null stands for a look-up that failed.
+  const parent = Object.hasOwn(deps, 'parentExecutable') ? deps.parentExecutable : executableOf(process.ppid);
   const input = deps.input ?? process.stdin;
   const output = deps.output ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
   const on = toolServerOn({ env, parentExecutable: parent });
+  // Off only because its parent could not be looked up (ps or /proc gave no
+  // answer): it cannot tell the Codex app from the command line, so it stays
+  // off, and says so once on its standard error, as a plain diagnostic
+  // (2026-12-29; it was silent).
+  if (!on && parent === null && !underOrca(env)) {
+    try {
+      stderr.write(`heyfleet: ${UNKNOWN_PARENT}\n`);
+    } catch {
+      // nothing else to tell it to
+    }
+  }
   let makePubSub = null;
   let tokens = null;
   let certs = null;
