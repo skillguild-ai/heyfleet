@@ -142,6 +142,8 @@ If Orca asks for approval, run the command that it shows. Then copy the skill to
 cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/
 ```
 
+Then start again each Orca chat that uses Heyfleet, or quit Orca and open it again. A chat whose Heyfleet tools started before the update keeps the old version until then.
+
 Do not use `orca plugin restart local.heyfleet`: it stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under **Settings > Plugins**, or quit Orca and open it again.
 
 ## Remove
