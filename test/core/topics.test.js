@@ -54,7 +54,7 @@ import {
   snapshot,
   sink,
 } from './helpers/setup-fakes.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch, waitFor } from './helpers/procs.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 import { A, B, NOW, ACCOUNT_A, certs, setup as setupStore } from './helpers/messages.js';
@@ -681,12 +681,22 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
       assert.equal(seeks, 1, 'no second seek on repeat run');
     }
 
-    // Case B: PUT creates subscription then times out -> next run sees existing subscription and still seeks
+    // Case B: PUT creates subscription then times out -> next run sees existing subscription and still seeks.
+    // The test decides when the create times out: it fires the create's timeout signal once the
+    // fake server has the PUT. Every other request runs on the client's normal timeout, which
+    // never fires here. The server then ends the PUT's connection, so a client that ignored
+    // the timeout signal fails with another code instead of hanging.
     {
       const { store } = setupStore(t, { prefix: 'topics-timeout-', acquire: false });
       storeCard(store, readCard(cardOf(B)));
       let exists = false;
       let seeks = 0;
+      let createTimeout = null;
+      const timeoutSignal = (ms, op) => {
+        if (op !== 'createSubscription') return AbortSignal.timeout(ms);
+        createTimeout = new AbortController();
+        return createTimeout.signal;
+      };
       const endpoint = await startServer((req, res) => {
         if (req.method === 'GET' && req.url.endsWith('/subscriptions/dir-x')) {
           if (!exists) return sendJson(res, 404, { error: { code: 404 } });
@@ -694,7 +704,9 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         }
         if (req.method === 'PUT' && req.url.endsWith('/subscriptions/dir-x')) {
           exists = true;
-          return; // hang until client timeout
+          createTimeout?.abort(new DOMException('create timed out', 'TimeoutError'));
+          res.socket.destroy();
+          return;
         }
         if (req.method === 'POST' && req.url.endsWith('/subscriptions/dir-x:seek')) {
           seeks += 1;
@@ -707,7 +719,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         account: OWNER,
         tokens: fakeTokens,
         endpoint,
-        timeoutMs: 80,
+        timeoutSignal,
         attempts: 1,
         sleep: async () => {},
       });
@@ -722,7 +734,10 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
           now: NOW,
           sleep: async () => {},
         }),
-        (e) => e.code === 'TIMEOUT',
+        (e) => {
+          assert.equal(e.code, 'TIMEOUT', `create fails as timed out: ${e.message}`);
+          return true;
+        },
       );
       assert.equal(seeks, 0, 'timed out before seek');
 
@@ -1522,7 +1537,13 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         to: 'owner/mac-b/codex/kq',
         body: 'must not route to project A',
       });
-      await sleep(120);
+      // The standby loop reads config.json again on each round and tells onError again. Two more
+      // rounds after the send give the mailroom its chance to call Pub/Sub; a call ends the wait at once.
+      const roundsMark = errors.length;
+      await waitFor(() => pubsubA.calls.length > callsAfterSuspend || errors.length >= roundsMark + 2, {
+        timeoutMs: 3000,
+        what: 'two standby rounds after the send, or a Pub/Sub call',
+      });
       assert.equal(pubsubA.publishes.filter((p) => p.topic === 'team-b' || p.topic === 'people-b').length, 0);
       assert.equal(pubsubA.calls.length, callsAfterSuspend, 'no further Pub/Sub calls after project change');
       assert.ok(errors.some((e) => /restart/i.test(e.message)), JSON.stringify(errors.map((e) => e.message)));
@@ -1587,6 +1608,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     const pubsub = google.client('live-custom');
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 10_000 });
+    const errors = [];
     const server = await startToolServer({
       harness: 'codex',
       home: me.home,
@@ -1595,8 +1617,10 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       pubsub,
       tokens: TOKENS,
       certs,
-      submitTimeoutMs: 150,
-      mailroom: FAST,
+      // The send after the repair waits for the mailroom to publish; this deadline is far beyond
+      // the test's own limit, so the mailroom's work decides that answer, never the clock.
+      submitTimeoutMs: 600_000,
+      mailroom: { ...FAST, onError: (e) => errors.push(e) },
     });
     try {
       await client.initialize();
@@ -1622,7 +1646,13 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
           to: 'owner/mac-b/codex/kq',
           body: 'must not publish while config invalid',
         });
-        await sleep(120);
+        // The standby loop reads config.json again on each round and tells onError again. Two more
+        // rounds after the send give the mailroom its chance to call Pub/Sub; a call ends the wait at once.
+        const roundsMark = errors.length;
+        await waitFor(() => pubsub.calls.length > callCount || errors.length >= roundsMark + 2, {
+          timeoutMs: 3000,
+          what: `two standby rounds after the send, or a Pub/Sub call, while config is ${badContent.trim()}`,
+        });
         assert.equal(pubsub.calls.length, callCount, `zero Pub/Sub calls while config is ${badContent.trim()}`);
         assert.deepEqual(
           pubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC),
@@ -1669,7 +1699,10 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
           pullEntered();
           return await new Promise((resolve) => { releasePull = resolve; });
         }
-        await sleep(50);
+        // Every other pull is an empty long poll that ends when the active run ends.
+        const signal = opts?.signal;
+        if (!signal) throw new Error(`fake pull of ${sub} needs opts.signal`);
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
         return [];
       },
       async acknowledge(sub, ackIds, opts) {
@@ -1716,15 +1749,16 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const peerCardMsg = cardOf(B);
       releasePull([{ ackId: 'late-ack-1', messageId: 'late-1', data: peerCardMsg.data, attributes: peerCardMsg.attributes }]);
       await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 3000, what: 'old mailroom entered standby' });
-      await sleep(80);
-
-      assert.equal(getCard(storeCheck, { id: B.id }), null, 'late pull committed nothing to store');
-      assert.deepEqual(acks, [], 'late pull acknowledged nothing');
     } finally {
       releasePull?.([]);
       rival.release();
       input.end();
       await within(server.closed, 5000, 'held-pull server closed');
     }
+
+    // server.closed: the mailroom has stopped, with all its loops and card refreshes ended,
+    // so whatever it did with the late batch is done.
+    assert.equal(getCard(storeCheck, { id: B.id }), null, 'late pull committed nothing to store');
+    assert.deepEqual(acks, [], 'late pull acknowledged nothing');
   });
 });
