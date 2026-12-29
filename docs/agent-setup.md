@@ -115,9 +115,9 @@ Run only the install commands there. Stop where the page tells the user to open 
 
 Ask your user to open the chosen apps that are closed now. If you run inside an app that you changed, its turn is last: see [Where you run](#where-you-run).
 
-**Codex:** the ChatGPT app must have been restarted after the plugin came in. If you run inside it, do this after the restart. Before you ask for the trust, say what it means: the two Heyfleet hooks let Codex use the tools whoami, send and inbox without asking each time, and without them a Codex chat cannot receive notices. If your user agrees, they open **Settings > Hooks** in the ChatGPT app, switch both Heyfleet hooks on, and trust both.
+**Codex:** the ChatGPT app must have been restarted after the plugin came in. If you run inside it, do this after the restart. Before you ask for the trust, say what it means: the three Heyfleet hooks let Codex use the tools whoami, send and inbox without asking each time, and remind a running turn after a tool call; without them a Codex chat cannot receive notices. If your user agrees, they open **Settings > Hooks** in the ChatGPT app, switch all three Heyfleet hooks on, and trust all three.
 
-**Check:** `heyfleet doctor` ends with `ok`, and Codex shows `hooks: trusted (2 hooks)`. Until both hooks are on and trusted, `1 problem` is right. With `hooks: not known`, ask your user to look in **Settings > Hooks**.
+**Check:** `heyfleet doctor` ends with `ok`, and Codex shows `hooks: trusted (3 hooks)`. Until all three hooks are on and trusted, `1 problem` is right. With `hooks: not known`, ask your user to look in **Settings > Hooks**.
 
 ## 8. Give the chats their names
 

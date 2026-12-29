@@ -92,7 +92,7 @@ export const BUNDLED_CODEX_PATHS = Object.freeze([
 ]);
 const CODEX_HOOK_PREFIX = 'heyfleet@heyfleet:';
 const CODEX_HOOKS_TIMEOUT_MS = 5000;
-const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two Heyfleet hooks';
+const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust all three Heyfleet hooks';
 const CODEX_HOOKS_UNKNOWN = Object.freeze({ ok: true, status: 'unknown', text: 'not known' });
 
 function evalCodexHooks(data) {
@@ -108,13 +108,14 @@ function evalCodexHooks(data) {
   const ok =
     hooks.some((h) => h.key.includes(':pre_tool_use:')) &&
     hooks.some((h) => h.key.includes(':user_prompt_submit:')) &&
+    hooks.some((h) => h.key.includes(':post_tool_use:')) &&
     hooks.every((h) => h.enabled === true && h.trustStatus === 'trusted');
   return ok
-    ? { ok: true, status: 'trusted', text: 'trusted (2 hooks)' }
+    ? { ok: true, status: 'trusted', text: 'trusted (3 hooks)' }
     : { ok: false, status: 'untrusted', text: CODEX_HOOKS_BAD };
 }
 
-// Asks the bundled Codex CLI (`codex app-server`) over stdio whether both
+// Asks the bundled Codex CLI (`codex app-server`) over stdio whether all three
 // heyfleet hooks are enabled and trusted. Read-only, no shell, SIGKILL timeout.
 export async function checkCodexHooks({ codexPaths = BUNDLED_CODEX_PATHS, spawn = spawnChild, cwd = os.homedir(), env = process.env, timeoutMs = CODEX_HOOKS_TIMEOUT_MS } = {}) {
   const program = Array.isArray(codexPaths) ? codexPaths.find((p) => typeof p === 'string' && executable(p, process.platform)) : null;

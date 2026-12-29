@@ -129,7 +129,7 @@ async function realOutput(t) {
   await say(['connect'], 0);
   await say(['connect'], 0);
   await say(['doctor'], 0); // no Codex here: the hooks are not known
-  const hooks = ['pre_tool_use', 'user_prompt_submit'].map((name) => ({ key: `heyfleet@heyfleet:hooks/hooks.json:${name}:0:0`, enabled: true, trustStatus: 'trusted' }));
+  const hooks = ['pre_tool_use', 'user_prompt_submit', 'post_tool_use'].map((name) => ({ key: `heyfleet@heyfleet:hooks/hooks.json:${name}:0:0`, enabled: true, trustStatus: 'trusted' }));
   const codex = path.join(h.s.dir, 'codex');
   fs.writeFileSync(codex, `#!/bin/sh\nread a; echo '{"id":1,"result":{}}'\nread b; read c; echo '${JSON.stringify({ id: 2, result: { data: [{ hooks }] } })}'\nread d\n`);
   fs.chmodSync(codex, 0o755);

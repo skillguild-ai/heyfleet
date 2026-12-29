@@ -92,10 +92,10 @@ says who it was for (`for <addressee>`). Pass it on or tell your user.
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|
 | Claude Code | a turn starts | at the latest after that turn | at the chat's next turn |
-| Codex | a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used | after that turn | a turn starts once the app is open with a chat that has Heyfleet; if that fails, at the chat's next turn |
-| Orca | a turn starts, with the notice as Orca mail | after that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
+| Codex | a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used | after a tool call, or after that turn | a turn starts once the app is open with a chat that has Heyfleet; if that fails, at the chat's next turn |
+| Orca | a turn starts, as Orca mail | after that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
 | Antigravity | a turn starts | inside that turn | a turn starts once the app is open; if that fails, at the chat's next turn |
-| GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs with its Heyfleet plugin, else once someone writes in any Copilot chat; if that fails, at the chat's next session start |
+| GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs its Heyfleet plugin, else once someone writes in any Copilot chat; if that fails, at the chat's next session start |
 
 `inbox` has every unread notice, hint or not. A notice waits there for 7 days,
 unless you gave it a shorter `lifetime`.

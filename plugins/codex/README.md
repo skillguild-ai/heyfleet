@@ -15,14 +15,14 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
    ```
 
    You should see ``Added plugin `heyfleet` ``.
-3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two Heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch both on and trust both.
+3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the three Heyfleet hooks, `UserPromptSubmit`, `PreToolUse` and `PostToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time, and add a short hint after a tool call when a notice arrives during a running turn. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch all three on and trust all three.
 4. Check it in the terminal:
 
    ```sh
    heyfleet doctor --harness codex
    ```
 
-   You should see `hooks: trusted (2 hooks)`, and `ok` as the last line. If you see `hooks: not known`, `doctor` could not check them: look in **Settings > Hooks** yourself.
+   You should see `hooks: trusted (3 hooks)`, and `ok` as the last line. If you see `hooks: not known`, `doctor` could not check them: look in **Settings > Hooks** yourself.
 
 ## Use
 
@@ -39,7 +39,7 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 - **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/claude-code/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
 - **Panel:** Ask the agent: "Open the Heyfleet panel." It draws it in the chat, and you can move it to the side. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name; a press on such a row opens that chat.
 
-Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works while the app is open. Once a chat with Heyfleet has been open in it, a small Heyfleet program keeps fetching notices in the background until you quit the app. So a chat still gets its notices after the app has unloaded it: the app does that with chats that have been off screen for 3 hours. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
+Every notice tries to start a turn in the chat; if the chat is already in a turn, the `PostToolUse` hook adds the hint after its next tool call, or the queued line starts after that turn if no tool call is left. You then see a message that begins with `heyfleet: 1 unread for shop`. This works while the app is open. Once a chat with Heyfleet has been open in it, a small Heyfleet program keeps fetching notices in the background until you quit the app. So a chat still gets its notices after the app has unloaded it: the app does that with chats that have been off screen for 3 hours. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -51,7 +51,7 @@ Every notice tries to start a turn in the chat, after the turn that runs if ther
    codex plugin add heyfleet@heyfleet
    ```
 
-3. Open the app and go to **Settings > Hooks**. See that the two hooks are on, and trust them again. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
+3. Open the app and go to **Settings > Hooks**. See that all three hooks are on, and trust them again. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
 
 ## Remove
 
@@ -79,7 +79,7 @@ Layout as the Codex app accepts it:
 
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
-- `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
+- `hooks/hooks.json`: the UserPromptSubmit hint hook (`scripts/hint.js`), the PreToolUse chat hook (`scripts/chat.js`), and the PostToolUse tool-hint hook (`scripts/tool-hint.js`).
 - `skills/heyfleet/SKILL.md`: when to use Heyfleet, chats with a name and chats with none, how to send, jobs and the setting of each friend, and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `heyfleet` of marketplace `heyfleet`.
@@ -178,8 +178,16 @@ Layout as the Codex app accepts it:
 - Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, a chat with an identity claims its current
   notices not yet announced there and gets `heyfleet: N unread for <name>` in the turn. A chat with no identity gets
   nothing. The time and the identity are read inside the claim's write transaction. The hook also tells the waker that
-  a queued line of ours has started. When such a line starts with nothing unread, the hook stops it (`decision:
-  "block"`) before the model runs. It never stops any other prompt.
+  a queued line of ours has started. When such a line starts with nothing unread, or when the PostToolUse hook already
+  showed every unread notice of that chat and no retry is due, the hook stops it (`decision: "block"`) before the model
+  runs. It never stops any other prompt.
+- Post-tool hint hook (`scripts/tool-hint.js`, PostToolUse with no matcher, 10 s limit): after each tool call in a
+  running turn, adds the fixed hint `heyfleet: N unread for <name>` as `additionalContext` once when a reminder is due
+  (an unread notice that no reminder showed yet, also while its line still waits in the queue, or the chat's 5-minute
+  retry once due), with no notice text. What it shows counts as shown in the chat's wake row (ids and times only), so
+  the retry counts from it and a waiting line that starts later with nothing left to show is stopped by the prompt hook.
+  It never stops, blocks or changes the tool call or its result, and adds nothing where the plugin is off, in a chat
+  with no name, or when the store is busy past its limit.
 - Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`).
 
 ### On only in the Codex app
@@ -215,4 +223,4 @@ After you quit the app, `doctor` shows the mailroom as not running after about a
 
 ### Trust after an update
 
-Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `heyfleet doctor --harness codex` checks whether both hooks are trusted.
+Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists all three hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused), and the PostToolUse hook does not run. `heyfleet doctor --harness codex` checks whether all three hooks are trusted.

@@ -129,29 +129,41 @@ function asLine(line) {
   if (typeof line?.token !== 'string' || !Array.isArray(line?.ids) || !line.ids.every((id) => typeof id === 'string')) return null;
   if (line.pending !== true && !Number.isFinite(line.at)) return null;
   if (line.text !== null && typeof line.text !== 'string') return null;
-  if (!Array.isArray(line.fresh)) {
-    const { fresh, ...rest } = line;
-    return rest;
+  const cleaned = { ...line };
+  if (cleaned.shown !== undefined && !Number.isFinite(cleaned.shown)) delete cleaned.shown;
+  if (!Array.isArray(cleaned.fresh)) {
+    delete cleaned.fresh;
+    return cleaned;
   }
-  return { ...line, fresh: line.fresh.filter((id) => typeof id === 'string') };
+  cleaned.fresh = cleaned.fresh.filter((id) => typeof id === 'string');
+  return cleaned;
 }
 
-// The line records of one chat, in the order they were queued; [] for none.
+// One chat's wake row: { lines, shown }, where `lines` are in queue order and
+// `shown` lists unread notice ids already shown by the PostToolUse hook.
 // A hold of 0.7.0 ({chat, at, waiting?, opened?}) is one line with no text and
 // no retry: while it waits, the opener may still open its chat once.
-function readLines(store, chat) {
+function readRow(store, chat) {
   const raw = store.getState(WAKE_KEY(chat));
-  if (!raw) return [];
+  if (!raw) return { lines: [], shown: [] };
   try {
     const row = JSON.parse(raw);
-    if (Array.isArray(row?.lines)) return row.lines.map(asLine).filter(Boolean);
-    if (typeof row?.chat !== 'string' || !Number.isFinite(row?.at)) return [];
-    if (row.waiting !== true) return [{ token: 'legacy', text: null, ids: [], at: row.at, started: row.at }];
-    return [{ token: 'legacy', text: null, ids: [], at: row.at, open: true, ...(Number.isFinite(row.opened) ? { opened: row.opened } : {}) }];
+    if (Array.isArray(row?.lines)) {
+      const shown = Array.isArray(row.shown) ? row.shown.filter((id) => typeof id === 'string') : [];
+      return { lines: row.lines.map(asLine).filter(Boolean), shown };
+    }
+    if (typeof row?.chat !== 'string' || !Number.isFinite(row?.at)) return { lines: [], shown: [] };
+    if (row.waiting !== true) return { lines: [{ token: 'legacy', text: null, ids: [], at: row.at, started: row.at }], shown: [] };
+    return {
+      lines: [{ token: 'legacy', text: null, ids: [], at: row.at, open: true, ...(Number.isFinite(row.opened) ? { opened: row.opened } : {}) }],
+      shown: [],
+    };
   } catch {
-    return [];
+    return { lines: [], shown: [] };
   }
 }
+
+const readLines = (store, chat) => readRow(store, chat).lines;
 
 // The line records of one chat, as copies.
 export function wakeRecords(store, chat) {
@@ -162,6 +174,7 @@ export function wakeRecords(store, chat) {
 // make a wait a day longer. One such change makes it at most three times as long.
 const within = (ms, at, since) => Math.abs(at - since) < ms;
 const started = (line) => Number.isFinite(line.started);
+const isRetryLine = (line) => typeof line?.text === 'string' && line.text.endsWith(' Again.');
 const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(now));
 
 // Whether a line that has not started counts as lost: an hour after its chat
@@ -169,19 +182,25 @@ const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(
 // opened for it any more; its retry, if it has one, still comes.
 const lineLost = (line, at) => !started(line) && line.pending !== true && !within(LINE_LOST_MS, at, line.opened ?? line.at);
 
-// Writes one chat's lines; with none, the row goes. A line with no notices of
-// its own left goes once it started or counts as lost; until then it is kept,
-// so that the hook can tell its start from that of a later line with the same
-// text, and so that the opener can open its chat. A row that would not change
-// is not written.
-function writeLines(store, chat, lines, at) {
+// A queued retry line ("Again.") whose retry has not yet been shown by the
+// PostToolUse hook, started, lost, or cancelled.
+const unshownRetry = (line, at) => isRetryLine(line) && !started(line) && !lineLost(line, at) && !Number.isFinite(line.shown);
+
+// Writes one chat's lines and hook-shown notice ids; with no lines left, the
+// row goes. A line with no notices of its own left goes once it started or
+// counts as lost; until then it is kept, so that the hook can tell its start
+// from that of a later line with the same text, and so that the opener can
+// open its chat. A row that would not change is not written.
+function writeRow(store, chat, { lines, shown = [] }, at) {
   const kept = lines.filter((line) => line.pending === true || line.ids.length > 0 || !(started(line) || lineLost(line, at)));
   const raw = store.getState(WAKE_KEY(chat));
   if (kept.length === 0) {
     if (raw != null) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
     return;
   }
-  const value = JSON.stringify({ chat, lines: kept });
+  const row = { chat, lines: kept };
+  if (shown.length > 0) row.shown = shown;
+  const value = JSON.stringify(row);
   if (value !== raw) store.setState(WAKE_KEY(chat), value);
 }
 
@@ -197,34 +216,133 @@ export function clearWake(store, chat) {
 // for the hook and the opener.
 export function inboxRead(store, chat, { now = Date.now() } = {}) {
   setActive(store, chat, now);
-  writeLines(store, chat, readLines(store, chat).map((line) => ({ ...line, ids: [] })), now);
+  const { lines, shown } = readRow(store, chat);
+  const next = lines.map((line) => ({
+    ...line,
+    ids: [],
+    ...(unshownRetry(line, now) ? { shown: now } : {}),
+  }));
+  writeRow(store, chat, { lines: next, shown }, now);
 }
 
 // A prompt starts in a chat (hint.js, in the claim's transaction); unread is
-// the chat's count of current notices. The start of a line of ours belongs to
-// the oldest line with exactly that text that has not started: Codex starts
-// queued messages one by one, in order (also a start that comes before the
-// queue returned). A Codex that gives no prompt text cannot say whose prompt
-// it is: the oldest queued line that has not started counts as started. The
-// lines queued before the one that starts have started too, unseen: each
-// counts as started at its queueing or opening, which leaves its retry's time
-// as it was. True: the prompt is a line of ours that nobody needs any more,
-// and the hook stops it.
-export function promptSeen(store, { chat, prompt, unread, now }) {
+// the chat's count of current notices, and unreadIds (when given) their ids.
+// The start of a line of ours belongs to the oldest line with exactly that
+// text that has not started: Codex starts queued messages one by one, in order
+// (also a start that comes before the queue returned). A Codex that gives no
+// prompt text cannot say whose prompt it is: the oldest queued line that has
+// not started counts as started. The lines queued before the one that starts
+// have started too, unseen: each counts as started at its queueing or opening,
+// which leaves its retry's time as it was. True: the prompt is a line of ours
+// with nothing left to show (nothing unread, or the PostToolUse hook already
+// showed every unread notice and no retry is due), and the hook stops it.
+export function promptSeen(store, { chat, prompt, unread, unreadIds, now }) {
   setActive(store, chat, now);
   const ours = isWakeMessage(prompt);
-  const lines = readLines(store, chat);
+  const { lines, shown } = readRow(store, chat);
   const index = typeof prompt === 'string'
     ? (ours ? lines.findIndex((line) => !started(line) && line.text === prompt) : -1)
     : lines.findIndex((line) => !started(line) && line.pending !== true);
+  const unreadSet = Array.isArray(unreadIds) ? new Set(unreadIds) : null;
+  const shownSet = new Set(shown);
+  const allShown = ours && unreadSet !== null && unreadSet.size > 0 && shown.length > 0 && unreadIds.every((id) => shownSet.has(id));
+  const retryFromStarted = allShown && lines.some((line) => started(line) && line.ids.some((id) => unreadSet.has(id)) && isDue(line, now));
+  const retryFromQueue = allShown && lines.some((line) => unshownRetry(line, now));
+  const retryDue = retryFromStarted || retryFromQueue;
+
+  let nextLines = lines;
+  let changed = false;
   if (index >= 0) {
+    nextLines = [...lines];
     for (let i = 0; i < index; i += 1) {
-      if (!started(lines[i]) && lines[i].pending !== true) lines[i] = { ...lines[i], started: dueSince(lines[i]) };
+      if (!started(nextLines[i]) && nextLines[i].pending !== true) nextLines[i] = { ...nextLines[i], started: dueSince(nextLines[i]) };
     }
-    lines[index] = { ...lines[index], started: now };
-    writeLines(store, chat, lines, now);
+    nextLines[index] = { ...nextLines[index], started: now };
+    changed = true;
   }
-  return ours && unread === 0;
+
+  let stop = ours && unread === 0;
+  if (!stop && allShown) {
+    if (!retryDue) {
+      stop = true;
+    } else {
+      // This line runs as the due retry: consume the retry so neither waker
+      // nor a waiting retry line repeats it.
+      nextLines = nextLines.map((line, i) => {
+        let updated = line;
+        if (started(updated) && updated.ids.length > 0 && i !== index) updated = { ...updated, ids: [] };
+        if (unshownRetry(updated, now)) updated = { ...updated, shown: now };
+        return updated;
+      });
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    const nextShown = unreadSet ? shown.filter((id) => unreadSet.has(id)) : shown;
+    writeRow(store, chat, { lines: nextLines, shown: nextShown }, now);
+  }
+  return stop;
+}
+
+// A tool call ended in a running turn (tool-hint.js, inside a write
+// transaction). Returns the fixed hint when a reminder is due (an unread
+// notice no reminder showed yet, also when its line still waits in the queue,
+// or the chat's 5-minute retry once due), else null. What it shows counts as
+// shown in the chat's wake row, with ids and times only.
+export function toolSeen(store, { chat, fallback, now }) {
+  const identity = chatIdentity(store, chat);
+  if (!identity) return null;
+  const all = listUnread(store, { chat, fallback: currentFallback(fallback), now });
+  if (all.length === 0) return null;
+  const unread = new Set(all.map((notice) => notice.messageId));
+  const { lines, shown } = readRow(store, chat);
+  const announced = new Set(
+    store.db.prepare('SELECT message_id FROM announced WHERE chat_id = ?').all(chat).map((row) => row.message_id),
+  );
+  const fresh = all.filter((notice) => !announced.has(notice.messageId)).map((notice) => notice.messageId);
+  const unshownFromLines = [];
+  for (const line of lines) {
+    if (started(line)) continue;
+    for (const id of line.ids) {
+      if (unread.has(id)) unshownFromLines.push(id);
+    }
+  }
+  const firstShownIds = [...new Set([...fresh, ...unshownFromLines])];
+  const retryFromStarted = lines.some((line) => started(line) && line.ids.some((id) => unread.has(id)) && isDue(line, now));
+  const retryFromQueue = lines.some((line) => unshownRetry(line, now));
+  const retryDue = retryFromStarted || retryFromQueue;
+  if (firstShownIds.length === 0 && !retryDue) return null;
+
+  const reserve = store.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
+  for (const id of fresh) reserve.run(id, chat);
+
+  const firstSet = new Set(firstShownIds);
+  const nextLines = lines.map((line) => {
+    let nextIds = line.ids.filter((id) => unread.has(id));
+    let nextFresh = line.fresh;
+    if (!started(line)) {
+      nextIds = nextIds.filter((id) => !firstSet.has(id));
+      if (line.pending === true && Array.isArray(nextFresh)) {
+        nextFresh = nextFresh.filter((id) => !firstSet.has(id));
+      }
+    } else if (retryDue) {
+      nextIds = [];
+    }
+    const markShown = retryDue && unshownRetry(line, now);
+    return {
+      ...line,
+      ids: nextIds,
+      ...(nextFresh !== undefined ? { fresh: nextFresh } : {}),
+      ...(markShown ? { shown: now } : {}),
+    };
+  });
+  if (firstShownIds.length > 0) {
+    nextLines.push({ token: randomBytes(8).toString('hex'), text: null, ids: firstShownIds, at: now, started: now });
+  }
+  const nextShown = [...new Set([...shown.filter((id) => unread.has(id)), ...all.map((notice) => notice.messageId)])];
+  writeRow(store, chat, { lines: nextLines, shown: nextShown }, now);
+  return hintText(identity.bot, all.length);
 }
 
 // When a line's retry counts from: the first start of that line that the
@@ -260,20 +378,21 @@ function sweep(db, { at, fallback }) {
   const name = () => (resolved ??= { value: currentFallback(fallback) }).value;
   for (const key of keysLike(db, WAKE_KEY(''))) {
     const chat = key.slice(WAKE_KEY('').length);
-    let lines = readLines(db, chat);
-    lines = lines.map((line) => (line.pending === true ? settled(line, { ids: [], at }) : line));
-    if (lines.some((line) => line.ids.length > 0)) {
+    let { lines, shown } = readRow(db, chat);
+    lines = lines.map((line) => (line.pending === true ? settled(line, { ids: [], at, markRetryShown: true }) : line));
+    if (lines.some((line) => line.ids.length > 0) || shown.length > 0) {
       const unread = new Set(listUnread(db, { chat, fallback: name(), now: at }).map((notice) => notice.messageId));
       lines = lines.map((line) => ({ ...line, ids: line.ids.filter((id) => unread.has(id)) }));
+      shown = shown.filter((id) => unread.has(id));
     }
-    writeLines(db, chat, lines, at);
+    writeRow(db, chat, { lines, shown }, at);
   }
 }
 
 // A line whose queue is over: no longer pending, with the given ids and time.
-function settled(line, { ids, at }) {
+function settled(line, { ids, at, markRetryShown = false }) {
   const { pending, fresh, ...rest } = line;
-  return { ...rest, ids, at };
+  return { ...rest, ids, at, ...(markRetryShown && isRetryLine(line) && !Number.isFinite(line.shown) ? { shown: at } : {}) };
 }
 
 // The chats that hold an identity, in a fixed order.
@@ -295,7 +414,8 @@ function select(db, chat, { now, clock, fallback, opens }) {
   const at = now ?? clock();
   const all = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
   const unread = new Set(all.map((notice) => notice.messageId));
-  const lines = readLines(db, chat);
+  const { lines, shown } = readRow(db, chat);
+  const nextShown = shown.filter((id) => unread.has(id));
   const waiting = lines.filter((line) => waits(line, at));
   const owing = lines.filter((line) => line.pending !== true && line.ids.some((id) => unread.has(id)));
   const retries = waiting.length === 0 && owing.some((line) => isDue(line, at)) ? owing : [];
@@ -319,7 +439,7 @@ function select(db, chat, { now, clock, fallback, opens }) {
     // A line of ours still waits there: the newest such line announces the
     // new notices too, and they owe their retry from it. No line is queued.
     const host = waiting.at(-1).token;
-    writeLines(db, chat, lines.map((line) => (line.token === host ? { ...line, ids: [...line.ids, ...causes] } : line)), at);
+    writeRow(db, chat, { lines: lines.map((line) => (line.token === host ? { ...line, ids: [...line.ids, ...causes] } : line)), shown: nextShown }, at);
     return null;
   }
   const retry = retries.length > 0;
@@ -328,7 +448,7 @@ function select(db, chat, { now, clock, fallback, opens }) {
   const carried = new Set(retries.map((line) => line.token));
   const next = lines.map((line) => (carried.has(line.token) ? { ...line, ids: [] } : line));
   next.push({ token, text, ids: causes, fresh: [...fresh], pending: true, ...(opens && isChatId(chat) ? { open: true } : {}) });
-  writeLines(db, chat, next, at);
+  writeRow(db, chat, { lines: next, shown: nextShown }, at);
   const messages = retry ? all.map((notice) => notice.messageId) : [...fresh];
   return { bot: identity.bot, text, fresh: [...fresh], token, messages };
 }
@@ -337,14 +457,26 @@ function select(db, chat, { now, clock, fallback, opens }) {
 // waits in the chat's queue, from the given time. Queued, it may retry if a
 // read did not cancel it; uncertain, it never does.
 function settle(db, chat, token, { at, retry }) {
-  writeLines(db, chat, readLines(db, chat).map((line) => (
-    line.token === token && line.pending === true ? settled(line, { ids: retry ? line.ids : [], at }) : line
-  )), at);
+  const { lines, shown } = readRow(db, chat);
+  writeRow(
+    db,
+    chat,
+    {
+      lines: lines.map((line) => (
+        line.token === token && line.pending === true ? settled(line, { ids: retry ? line.ids : [], at, markRetryShown: !retry }) : line
+      )),
+      shown,
+    },
+    at,
+  );
 }
 
 // The line of a queue that definitely failed: it is not in the chat's queue.
-function drop(db, chat, token, at) {
-  writeLines(db, chat, readLines(db, chat).filter((line) => line.token !== token), at);
+function drop(db, chat, token, fallbackFresh, at) {
+  const { lines, shown } = readRow(db, chat);
+  const pending = lines.find((line) => line.token === token);
+  release(db, chat, pending?.fresh ?? fallbackFresh);
+  writeRow(db, chat, { lines: lines.filter((line) => line.token !== token), shown }, at);
 }
 
 function release(db, chat, ids) {
@@ -426,8 +558,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, log 
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
-        release(db, chat, fresh);
-        drop(db, chat, token, at);
+        drop(db, chat, token, fresh, at);
       });
       if (!released) {
         lostInFlight(bot, chat, messages);
@@ -482,9 +613,18 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
     const picked = pick(db);
     if (picked) {
       const opened = now ?? clock();
-      writeLines(db, picked, readLines(db, picked).map((line) => (
-        line.open === true && line.pending !== true && !started(line) && line.opened === undefined && !lineLost(line, opened) ? { ...line, opened } : line
-      )), opened);
+      const { lines, shown } = readRow(db, picked);
+      writeRow(
+        db,
+        picked,
+        {
+          lines: lines.map((line) => (
+            line.open === true && line.pending !== true && !started(line) && line.opened === undefined && !lineLost(line, opened) ? { ...line, opened } : line
+          )),
+          shown,
+        },
+        opened,
+      );
       db.setState(OPENED_KEY, String(opened));
     }
     return picked;
