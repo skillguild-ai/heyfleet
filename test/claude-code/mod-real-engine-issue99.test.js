@@ -35,9 +35,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_DIR, repoRoot, scratch } from './helpers.js';
+import { claudeEnv, spawnClaude, spawnSyncClaude } from './claude-env.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { jobHome, waitingJobs } from '../plugins/choice-home.js';
 
@@ -49,31 +49,25 @@ const CONNECT_MS = 20_000;
 const CHOICE_MS = 20_000;
 const GROUP_MS = 8_000;
 
+// Claude Code as the desktop app starts it.
+const DESKTOP = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' };
+
 // What `claude --version` gives: 'missing' only when the program is not on
 // PATH (ENOENT); 'ok' when it runs and exits 0; otherwise 'broken'.
-function claudeVersion(env) {
-  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000, env });
+function claudeVersion(dir) {
+  const r = spawnSyncClaude(dir, ['--version'], { encoding: 'utf8', timeout: 20_000 }, DESKTOP);
   if (r.error && r.error.code === 'ENOENT') return { state: 'missing' };
   if (!r.error && r.status === 0) return { state: 'ok', version: r.stdout.trim() };
   return { state: 'broken', gave: `${r.error ? `error ${r.error.code || r.error.message}, ` : ''}exit status ${r.status}, stderr: ${(r.stderr || '').trim().slice(0, 2000)}` };
 }
 
-// The environment of the child: no ORCA_ variable, nothing of the Claude Code
-// session that runs the tests, no key; a scratch config folder and HOME; and
-// always no nonessential traffic (no telemetry, no update check), whatever
-// the parent has. Both starts of claude below, the version check and the
-// engine, get this environment.
+// The environment that both starts of claude below, the version check and the
+// engine, get from spawnSyncClaude and spawnClaude of claude-env.js: its clean
+// environment (no ORCA_ variable, nothing of the Claude Code session that runs
+// the tests, no key; a scratch config folder and HOME; always no nonessential
+// traffic), as the desktop app starts it. The set-up checks read it here.
 function childEnv(dir, parent = process.env) {
-  const env = {};
-  for (const [k, v] of Object.entries(parent)) {
-    if (k.startsWith('ORCA_') || k.startsWith('CLAUDE') || k.startsWith('ANTHROPIC_')) continue;
-    env[k] = v;
-  }
-  const config = path.join(dir, 'claude-config');
-  const home = path.join(dir, 'claude-home');
-  fs.mkdirSync(config, { recursive: true });
-  fs.mkdirSync(home, { recursive: true });
-  return { ...env, CLAUDE_CONFIG_DIR: config, HOME: home, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+  return { ...claudeEnv(dir, parent), ...DESKTOP };
 }
 
 // The tool server that the copy of the plugin starts: a real tool server of
@@ -120,12 +114,12 @@ function pluginCopy(dir, home) {
 
 // Claude Code in stream-json, as the desktop app starts it; its own process
 // group, so that the tool server it starts goes with it.
-function startClaude(dir, plugin, env) {
+function startClaude(dir, plugin) {
   const cwd = path.join(dir, 'cwd');
   fs.mkdirSync(cwd, { recursive: true });
   const debug = path.join(dir, 'debug.log');
   const args = ['--plugin-dir', plugin, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--debug-file', debug];
-  const child = spawn('claude', args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const child = spawnClaude(dir, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true }, DESKTOP);
   const responses = new Map(); // request_id -> response
   const waiters = new Set();
   let invalidations = 0;
@@ -286,7 +280,7 @@ async function withEngine(t, hookSpecs, fn) {
   assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('ANTHROPIC_') || (k.startsWith('CLAUDE') && !CHILD_CLAUDE_KEYS.includes(k))), [], 'set-up: the child gets no key and nothing of the parent Claude Code');
   assert.ok(!fs.existsSync(path.join(env.HOME, '.claude.json')) && fs.readdirSync(env.CLAUDE_CONFIG_DIR).length === 0, 'set-up: the scratch HOME and config folder start empty');
   const marker = hookSpecs.length > 0 ? writeHooks(dir, env.CLAUDE_CONFIG_DIR, hookSpecs) : null;
-  const version = claudeVersion(env);
+  const version = claudeVersion(dir);
   if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the real engine cannot run here');
     return;
@@ -295,7 +289,7 @@ async function withEngine(t, hookSpecs, fn) {
   const { ids: [id] } = await waitingJobs(h, HARNESS, 'codex', ['please run the tests']);
   const plugin = pluginCopy(dir, h.home);
 
-  const cc = startClaude(dir, plugin, env);
+  const cc = startClaude(dir, plugin);
   try {
     const init = await cc.request({ subtype: 'initialize' }, 20_000);
     assert.equal(init?.subtype, 'success', `claude answers initialize: ${JSON.stringify(init)?.slice(0, 500)}${why(cc)}`);
