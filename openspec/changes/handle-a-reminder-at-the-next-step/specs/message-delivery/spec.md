@@ -43,7 +43,7 @@ In a rare case a reminder can come late, but the message is not lost: it stays i
 #### Scenario: Claude Code, a tool call in a running turn
 
 - **WHEN** a notice is stored for a Claude Code chat that is in a turn, and a tool call ends after that
-- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (seen 2026-12-29 with a throwaway plugin: a waiter from the turn before claimed a notice stored during a 30 s command, and Claude Code took its wake into the same turn when the command ended; a hook's text came in the next model request after a tool call; the plugin's own hook, with no waiter alive, not yet seen)
+- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (seen 2026-12-29 with a throwaway plugin: a waiter from the turn before claimed a notice stored during a 30 s command, and Claude Code took its wake into the same turn when the command ended; a hook's text came in the next model request after a tool call; the plugin's own hook, with no waiter alive, seen 2026-12-29 with the plugin's test build: its hint came in the next model request after a 30 s command in the first turn of a new chat)
 
 #### Scenario: Orca, a bot chat in a turn
 
