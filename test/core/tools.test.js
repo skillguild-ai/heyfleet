@@ -164,7 +164,7 @@ const VER_KNOWN = `receiver version: Heyfleet ${PKG_VERSION} (unverified, as far
 const publishedText = (how, id, { fyi = false } = {}) => `published; ${how}\n${fyi ? '' : `${NOT_TOLD}\n`}${VER_KNOWN}\nid: ${id}`;
 const unknownText = (reason, id) => `outcome unknown: ${reason}; send again with retry "${id}" to resend it with the same id\n${VER_KNOWN}`;
 // docs/design.md "send result texts", Codex row.
-const CODEX_TOLD = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
+const CODEX_TOLD = "Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 
 // ------------------------------------------------------------ whoami
 // core/tools.js whoami; spec "A chat's identity, set once with whoami".
@@ -725,11 +725,11 @@ test('a row that send queues gives the same byte to a mailroom of 0.2.x, which r
   assert.deepEqual(got, cases.map(([over, byte]) => ({ over, new: byte, old: byte })));
 });
 
-// docs/design.md "send result texts" (2026-12-22), by the receiver's harness only.
+// docs/design.md "send result texts", by the receiver's harness only.
 const HOW = [
-  [CLAUDE, "Claude Code tries to wake the receiving chat now, or at the latest after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox"],
+  [CLAUDE, "Claude Code tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox"],
   [B, CODEX_TOLD],
-  [ORCA, "Orca tries to deliver it to the receiving chat as Orca mail now, or after its running turn. If that fails, the notice stays unread for the bot's inbox action"],
+  [ORCA, "Orca tries to deliver it to the receiving chat as Orca mail now, also inside a running turn. If that fails, the notice stays unread for the bot's inbox action"],
   [AGY, "Antigravity tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox"],
   [COPILOT, "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox"],
   [OTHER, 'the receiving app tries to wake that chat. If it cannot be woken, the notice stays unread for its inbox'],

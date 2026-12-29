@@ -63,7 +63,7 @@ const PROMPT_FALLBACK = 'Which name receives notices that match no one? [main] '
 const COPILOT_TOLD =
   "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox";
 const CODEX_TOLD =
-  "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
+  "Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 
 const COPILOT_PEER = peer(0x25, 'owner/mac-c/copilot');
 
