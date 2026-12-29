@@ -6,8 +6,8 @@
 
 ## 3. Antigravity: the live check
 
-- [ ] 3.1 Live check in a test chat on the user's own setting, without switching it: a notice during a model call with no tool, and a notice during the tool call that runs, with no tool after it.
-- [ ] 3.2 Write what was seen into the delta, in place of "not yet seen". No code, unless the check shows that a reminder waits behind a turn that had a next step; that goes back to the maintainer first.
+- [x] 3.1 Live check in a test chat on the user's own setting, without switching it: a notice during a model call with no tool, and a notice during the tool call that runs, with no tool after it.
+- [x] 3.2 Write what was seen into the delta, in place of "not yet seen". No code, unless the check shows that a reminder waits behind a turn that had a next step; that goes back to the maintainer first.
 
 ## 5. Orca: Orca's own way to steer a busy chat
 
