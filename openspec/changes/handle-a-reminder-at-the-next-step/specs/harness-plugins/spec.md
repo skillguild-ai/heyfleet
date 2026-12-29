@@ -59,12 +59,12 @@ The waiter armed at Stop SHALL stay, for an idle chat and for the end of a turn.
 
 ### Requirement: An Orca bot chat in a turn gets its notice at its next step
 
-When a notice for an Orca bot chat comes while that chat is in a turn, the Orca mailroom SHALL deliver it by a way of Orca's own that puts it into the running turn at the chat's next step, without stopping the turn: Orca mail that steers a busy chat, or `orca agent send` with `--now`. Which of the two does so, and how its text shows in the chat, is not yet seen; the way that was seen to do so SHALL be named here before it is built. It SHALL NOT use `--interrupt`, which stops the turn. A way SHALL NOT be used when Orca shows its text as the user's own message, when its target cannot be tied without doubt to the chat that the routing picks, when its receipt cannot be checked as surely as a mail's is today, or when the notice text would be on its command line. The text SHALL be the wrapped notice, as in any Orca mail, under 10,240 bytes in UTF-8, and SHALL reach Orca's command only as a file, as "Orca plugin is Orca's mailroom" says. The notices for one chat SHALL go by one way, one at a time, in the order that "One message at a time" gives, as today. An idle chat SHALL get the notice as Orca mail, as today, and everything else of "Orca plugin is Orca's mailroom" SHALL stay as it is.
+When a notice for an Orca bot chat comes while that chat is in a turn, the Orca mailroom SHALL deliver it by a way of Orca's own that puts it into the running turn at the chat's next step, without stopping the turn: Orca mail, as today. That is the way that was seen to do so (Orca 1.4.326 with Heyfleet 0.8.0, 2026-12-28, in a Claude bot chat): mail that came while a command ran came in when the command ended, before the next model call, and the same turn went on with it; mail that came while the model wrote its last answer and called no tool started a new turn right when that turn ended; Orca showed the mail with its sender and subject, not as the user's own message. `orca agent send --now` is not used: in the same check it moved the running command to the background at once, Orca showed its text as the user's own message, and it takes its text only on its command line. It SHALL NOT use `--interrupt`, which stops the turn. A way SHALL NOT be used when Orca shows its text as the user's own message, when its target cannot be tied without doubt to the chat that the routing picks, when its receipt cannot be checked as surely as a mail's is today, or when the notice text would be on its command line. The text SHALL be the wrapped notice, as in any Orca mail, under 10,240 bytes in UTF-8, and SHALL reach Orca's command only as a file, as "Orca plugin is Orca's mailroom" says. The notices for one chat SHALL go by one way, one at a time, in the order that "One message at a time" gives, as today. An idle chat SHALL get the notice as Orca mail, as today, and everything else of "Orca plugin is Orca's mailroom" SHALL stay as it is.
 
 #### Scenario: A bot chat in a turn
 
 - **WHEN** a notice for the Orca bot `kq` arrives while its Home Chat is in a turn, or for `kq/review` while the chat it maps to is in a turn
-- **THEN** the notice SHALL come into that turn at its next step, and the turn SHALL go on (not yet seen)
+- **THEN** the notice SHALL come into that turn at its next step, and the turn SHALL go on (seen 2026-12-28 on Orca 1.4.326 in a Claude bot chat, while a command ran: with Heyfleet 0.8.0's own mail in the Home Chat, and with an Orca test mail of fixed text in the Home Chat and in a named chat)
 
 #### Scenario: An idle bot chat
 
@@ -74,7 +74,7 @@ When a notice for an Orca bot chat comes while that chat is in a turn, the Orca 
 #### Scenario: The text does not pose as the user
 
 - **WHEN** a notice comes into a running turn of an Orca bot chat
-- **THEN** its text SHALL start with Heyfleet's own first line and say who sent it, and Orca SHALL NOT show it as the user's own message
+- **THEN** its text SHALL start with Heyfleet's own first line and say who sent it, and Orca SHALL NOT show it as the user's own message (seen 2026-12-28 on Orca 1.4.326 with Heyfleet 0.8.0: a mail with the subject "Heyfleet notice")
 
 ## MODIFIED Requirements
 
