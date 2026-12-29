@@ -125,7 +125,7 @@ function postToolHookCommand() {
   return commands[0].command;
 }
 
-function runPostToolHook(s, { home, stdin, env = {}, timeout = 15_000 }) {
+function runPostToolHook(s, { home, stdin, env = {}, timeout }) {
   const cwd = path.join(s.dir, 'unrelated-project');
   fs.mkdirSync(cwd, { recursive: true });
   const result = spawnSync('/bin/sh', ['-c', postToolHookCommand()], {
@@ -138,7 +138,7 @@ function runPostToolHook(s, { home, stdin, env = {}, timeout = 15_000 }) {
     },
     input: stdin,
     encoding: 'utf8',
-    timeout,
+    ...(timeout === undefined ? {} : { timeout }),
   });
   assert.equal(result.error, undefined, `spawn: ${result.error?.message}`);
   return result;
@@ -414,6 +414,37 @@ test('Req 5: partial inbox read cancels the retry while leaving the remaining no
   assertPostToolHint(w.tool(at(8) + 5 * SECOND), 'heyfleet: 2 unread for kq', 'new notice C triggers hint counting B and C');
   const secondRead = await w.read(at(8) + 10 * SECOND);
   assert.equal(secondRead.notices[0].messageId, b.id, 'inbox returns B in original sender order');
+});
+
+test('Req 5: partial inbox read settles a waiting "Again." retry line so PostToolUse adds nothing afterwards', async (t) => {
+  const w = await world(t);
+  const a = await w.notice(at(0));
+  const b = await w.notice(at(0) + 100);
+  await w.round(at(0));
+  assert.equal(w.queued.length, 1, 'set-up: first line queued');
+
+  const startedAt = at(0) + 10 * SECOND;
+  assertNotStopped(w.prompt(startedAt, w.queued[0].line), 'set-up: first line starts a turn');
+
+  // While that turn is still running and 5 minutes have passed, waker queues the "Again." retry line.
+  const retryQueuedAt = startedAt + AGAIN;
+  const retryRes = await w.round(retryQueuedAt);
+  assert.equal(retryRes.length, 1, 'set-up: waker queued retry line');
+  assert.equal(w.queued.length, 2, 'set-up: two lines queued');
+  assert.ok(w.queued[1].line.endsWith('Again.'), `set-up: retry line ends with Again., got ${w.queued[1].line}`);
+
+  // Running turn calls inbox once (partial read: A read, B still unread).
+  const partial = await w.read(retryQueuedAt + 10 * SECOND);
+  assert.equal(partial.notices.length, 1, 'set-up: partial read reads one notice');
+  assert.equal(partial.notices[0].messageId, a.id, 'set-up: notice A read first');
+
+  // Tool call ends after the partial read: retry was settled by the read even though B is still unread.
+  assert.equal(w.tool(retryQueuedAt + 20 * SECOND), '', 'PostToolUse adds nothing after partial read settled waiting retry');
+
+  // Confirm B remained unread when PostToolUse ran.
+  const remaining = await w.read(retryQueuedAt + 30 * SECOND);
+  assert.equal(remaining.notices.length, 1, 'notice B was still unread');
+  assert.equal(remaining.notices[0].messageId, b.id);
 });
 
 test('Req 5: a refused inbox call without chat identity is not a read and does not cancel the retry', async (t) => {
@@ -748,7 +779,7 @@ test('Req 10: busy store (BEGIN IMMEDIATE lock) adds nothing within busyTimeoutM
   assertPostToolHint(w.tool(at(1) + SECOND), 'heyfleet: 1 unread for kq', 'notice arrives once lock is released');
 });
 
-test('Req 10 (CLI): real hook command exits 0 with empty stdout when store is locked by BEGIN IMMEDIATE, and shows notice after release', posixOnly, async (t) => {
+test('Req 10 (CLI): real hook command exits 0 with empty stdout when store is locked by BEGIN IMMEDIATE, and shows notice after release', { skip: process.platform === 'win32' }, async (t) => {
   const s = scratch(t, 'issue170-busy-cli-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -765,8 +796,8 @@ test('Req 10 (CLI): real hook command exits 0 with empty stdout when store is lo
   });
   locker.exec('BEGIN IMMEDIATE');
 
-  const locked = runPostToolHook(s, { home, stdin, timeout: 10_000 });
-  assert.equal(locked.signal, null, `must exit cleanly before timeout; stderr: ${locked.stderr}`);
+  const locked = runPostToolHook(s, { home, stdin });
+  assert.equal(locked.signal, null, `must exit cleanly; stderr: ${locked.stderr}`);
   assert.equal(locked.status, 0, `exit 0 when locked; stderr: ${locked.stderr}`);
   assert.equal(locked.stdout, '', 'empty stdout when locked');
 

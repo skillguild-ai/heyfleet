@@ -38,7 +38,7 @@ In a rare case a reminder can come late, but the message is not lost: it stays i
 #### Scenario: Codex, a tool call in a running turn
 
 - **WHEN** a notice is stored for a Codex chat that is in a turn, and a tool call ends after that
-- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (not yet seen)
+- **THEN** the reminder SHALL come into the running turn after that tool call, and the turn SHALL go on (seen with a throwaway plugin on 2026-12-28 that the hook's text comes into the running turn after each tool call, as a developer message, before the next model call; whether the model acts on Heyfleet's hint by itself is not yet seen)
 
 #### Scenario: Claude Code, a tool call in a running turn
 
