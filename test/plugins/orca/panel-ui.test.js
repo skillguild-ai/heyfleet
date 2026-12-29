@@ -22,8 +22,9 @@ const LIMIT_MS = 240_000;
 // runner that inherits it reports to this one and exits 0 whatever its tests gave.
 // HOME is an empty temporary home: the check and panel-ui/worker.test.ts run
 // the plugin's worker, which must not find the user's own ~/.heyfleet and
-// start a mailroom on it. worker.test.ts runs only when HOME equals
-// HEYFLEET_PANEL_TEST_HOME.
+// start a mailroom on it. worker.test.ts runs only when HEYFLEET_PANEL_TEST_HOME
+// is set, and sets HOME to it for the worker: `orca plugin test` gives its
+// runner a HOME of its own (seen in Orca 1.4.326, 2026-12-29).
 function run(bin, args, cwd, home) {
   const { NODE_TEST_CONTEXT: _context, ...rest } = process.env;
   const env = { ...rest, HOME: home, HEYFLEET_PANEL_TEST_HOME: home };
