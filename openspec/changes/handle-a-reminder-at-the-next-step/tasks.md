@@ -11,11 +11,11 @@
 
 ## 5. Orca: Orca's own way to steer a busy chat
 
-- [ ] 5.1 Live check with fixed probe text in a throwaway test bot, in its Home Chat and in a named chat, each in a busy turn: Orca mail, and `orca agent send --now`. See which comes in at the next step, how its text shows, and what its answer proves. Name the way that was seen in the delta; if only `orca agent send` comes in, that goes back to the maintainer first, because it takes its text only on its command line.
-- [ ] 5.2 A separate test author writes the tests from the delta: a notice for a chat in a turn goes by the chosen way; an idle chat gets Orca mail as today; the text starts with Heyfleet's first line, comes from a file, and stays under 10,240 bytes in UTF-8; the notices of one chat go one at a time, in order. Run them red.
-- [ ] 5.3 `plugins/orca/lib/deliver.js` and `waker.js`; `npm run build`.
-- [ ] 5.4 Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
-- [ ] 5.5 Answer the review; live check with a test build in a test bot chat in a turn; put the published release back.
+- [x] 5.1 Live check with fixed probe text in a throwaway test bot, in its Home Chat and in a named chat, each in a busy turn: Orca mail, and `orca agent send --now`. See which comes in at the next step, how its text shows, and what its answer proves. Name the way that was seen in the delta; if only `orca agent send` comes in, that goes back to the maintainer first, because it takes its text only on its command line.
+- [x] 5.2 Not needed: the mailroom already sends Orca mail, which Orca took into the running turn in 5.1; no code changed. Was: A separate test author writes the tests from the delta: a notice for a chat in a turn goes by the chosen way; an idle chat gets Orca mail as today; the text starts with Heyfleet's first line, comes from a file, and stays under 10,240 bytes in UTF-8; the notices of one chat go one at a time, in order. Run them red.
+- [x] 5.3 Not needed: the mailroom already sends Orca mail, which Orca took into the running turn in 5.1; no code changed. Was: `plugins/orca/lib/deliver.js` and `waker.js`; `npm run build`.
+- [x] 5.4 Not needed: the mailroom already sends Orca mail, which Orca took into the running turn in 5.1; no code changed. Was: Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
+- [x] 5.5 Not needed: the mailroom already sends Orca mail, which Orca took into the running turn in 5.1; no code changed. Was: Answer the review; live check with a test build in a test bot chat in a turn; put the published release back.
 
 ## 7. Codex: a hook after each tool call
 
