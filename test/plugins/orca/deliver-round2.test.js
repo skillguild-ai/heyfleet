@@ -76,8 +76,11 @@ function world(t, orcaOptions = {}, termOptions = {}) {
 // the clock to or past that time with advance(), and it is removed and
 // rejected when its signal aborts. A sleep of no time resolves at once.
 // jump() only moves the time: the clock reads later, but no sleeper wakes, as
-// after a blocked event loop. sleeperAfter(seq) resolves with the newest
-// pending sleeper registered after the seq-th one, at once or when it is
+// after a blocked event loop. Each sleeper keeps the time it was registered
+// at (`at`) and the `ref` it was given: deliverMail's race against
+// openTerminal (and against closeTerminal) passes ref: false, a poll passes
+// no ref. sleeperAfter(seq, filter) resolves with the newest pending sleeper
+// registered after the seq-th one that passes filter, at once or when it is
 // registered.
 function fakeClock(start = 0) {
   let time = start;
@@ -87,7 +90,7 @@ function fakeClock(start = 0) {
   const notify = () => {
     for (const watch of [...watchers]) watch();
   };
-  const sleep = (ms, { signal } = {}) =>
+  const sleep = (ms, { signal, ref } = {}) =>
     new Promise((resolve, reject) => {
       const abortError = () => signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
       if (signal?.aborted) {
@@ -99,7 +102,7 @@ function fakeClock(start = 0) {
         return;
       }
       registered += 1;
-      const sleeper = { seq: registered, due: time + ms, resolve };
+      const sleeper = { seq: registered, at: time, due: time + ms, ref, resolve };
       pending.add(sleeper);
       signal?.addEventListener(
         'abort',
@@ -110,12 +113,12 @@ function fakeClock(start = 0) {
       );
       notify();
     });
-  const newestAfter = (seq) => [...pending].filter((s) => s.seq > seq).sort((a, b) => b.seq - a.seq)[0];
+  const newestAfter = (seq, filter) => [...pending].filter((s) => s.seq > seq && filter(s)).sort((a, b) => b.seq - a.seq)[0];
   return {
     now: () => time,
     sleep,
-    registered: () => registered,
     pendingCount: () => pending.size,
+    isPending: (sleeper) => pending.has(sleeper),
     advance(to) {
       time = to;
       for (const s of [...pending]) {
@@ -128,10 +131,10 @@ function fakeClock(start = 0) {
     jump(to) {
       time = to;
     },
-    sleeperAfter(seq) {
+    sleeperAfter(seq, filter = () => true) {
       return new Promise((resolve) => {
         const watch = () => {
-          const s = newestAfter(seq);
+          const s = newestAfter(seq, filter);
           if (s) {
             watchers.delete(watch);
             resolve(s);
@@ -144,11 +147,17 @@ function fakeClock(start = 0) {
   };
 }
 
-// Waits for a sleeper registered after the seq-th one. deliverMail must still
-// be waiting then: if it settles first, this throws.
-function untilSleeper(clock, pending, seq, what) {
+// A poll's sleep, not a race against openTerminal or closeTerminal.
+const isPoll = (sleeper) => sleeper.ref !== false;
+// One turn of the event loop, so that the promise callbacks waiting to run
+// have run.
+const oneTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+// Waits for a sleeper registered after the seq-th one (that passes filter).
+// deliverMail must still be waiting then: if it settles first, this throws.
+function untilSleeper(clock, pending, seq, what, filter) {
   return Promise.race([
-    clock.sleeperAfter(seq),
+    clock.sleeperAfter(seq, filter),
     pending.then((early) => {
       throw new Error(`deliverMail settled before ${what}: ${JSON.stringify(pick(early))}`);
     }),
@@ -196,15 +205,9 @@ for (const [what, orcaOptions] of [
     const run = commandRunner(t);
     const opened = [];
     const closed = [];
-    let answeredAt = null;
-    const openTerminal = ({ path: cwd, title, command } = {}) => {
+    const openTerminal = async ({ path: cwd, title, command } = {}) => {
       opened.push({ terminalId: 'term-1', path: cwd, title, command });
-      // Counts the sleepers registered up to the moment openTerminal's answer
-      // is seen: deliverMail's race sleep is among them, its poll sleeps are not.
-      queueMicrotask(() => {
-        answeredAt = clock.registered();
-      });
-      return Promise.resolve({ terminalId: 'term-1' });
+      return { terminalId: 'term-1' };
     };
     const closeTerminal = async (id) => {
       closed.push(id);
@@ -213,11 +216,9 @@ for (const [what, orcaOptions] of [
     let settled = false;
     pending.then(() => { settled = true; }, () => { settled = true; });
 
-    await untilSleeper(clock, pending, 0, 'its first sleep');
-    const poll = await untilSleeper(clock, pending, answeredAt ?? 0, 'its first poll sleep, after openTerminal answered');
+    const poll = await untilSleeper(clock, pending, 0, 'its first poll sleep', isPoll);
     assert.equal(opened.length, 1, 'set-up: one terminal opened');
-    assert.notEqual(answeredAt, null, 'set-up: openTerminal answered before the poll slept');
-    assert.ok(poll.seq > answeredAt, 'set-up: the sleeper is a poll after openTerminal answered');
+    assert.equal(poll.at, 0, 'set-up: the first poll sleeps at the start time');
     assert.equal(w.fake.ran(), false, 'set-up: the command had not run when the first look found nothing');
 
     const exit = await run(opened[0]);
@@ -318,21 +319,38 @@ for (const [label, noId] of [['{ terminalId: null }', true], ['no terminalId', '
       let settled = false;
       pending.then(() => { settled = true; }, () => { settled = true; });
 
-      // Wake each sleeper as it falls due, up to timeoutMs - 1, then see
-      // deliverMail sleep again there instead of settling.
-      let seq = 0;
-      for (let step = 0; ; step += 1) {
-        assert.ok(step < 1000, 'set-up: the clock reached timeoutMs - 1 in a bounded number of sleeps');
-        const sleeper = await untilSleeper(clock, pending, seq, `the clock reached ${last}`);
-        seq = sleeper.seq;
-        if (clock.now() >= last) break;
-        clock.advance(Math.min(sleeper.due, last));
+      // Wake the polls one at a time, each at its own due time, from the
+      // first one at the start time, until the poll that is due at the
+      // deadline. That one stays asleep while the clock reads timeoutMs - 1.
+      const polls = [];
+      for (;;) {
+        assert.ok(polls.length < 1000, 'set-up: the polls reach the deadline in a bounded number of sleeps');
+        const seq = polls.at(-1)?.seq ?? 0;
+        const poll = await untilSleeper(clock, pending, seq, `poll ${polls.length + 1} (the clock reads ${clock.now()})`, isPoll);
+        assert.equal(poll.at, polls.at(-1)?.due ?? 0, `poll ${polls.length + 1} sleeps when the one before it woke (the first at the start time)`);
+        polls.push(poll);
+        if (poll.due >= timeoutMs) break;
+        clock.advance(poll.due);
       }
-      assert.equal(settled, false, 'it still waits just before the deadline');
+      const finalPoll = polls.at(-1);
+      assert.equal(finalPoll.due, timeoutMs, 'the last poll sleeps no further than the deadline');
       assert.equal(opened.length, 1, 'set-up: one terminal opened');
 
+      clock.advance(last);
+      await oneTurn();
+      assert.equal(settled, false, `it still waits just before the deadline (the clock reads ${last})`);
+      assert.equal(clock.isPending(finalPoll), true, 'set-up: the poll due at the deadline still sleeps');
+
       clock.advance(timeoutMs);
-      const r = await pending;
+      // It ends at the deadline: a further sleep fails at once.
+      const r = await Promise.race([
+        pending,
+        clock.sleeperAfter(finalPoll.seq).then((extra) => {
+          throw new Error(`deliverMail slept again after the deadline (until ${extra.due}, ref ${extra.ref})`);
+        }),
+      ]);
+      await oneTurn();
+      assert.equal(settled, true, 'it settled at the deadline');
       assert.deepEqual(pick(r), { outcome: 'uncertain' });
       assert.equal(w.fake.ran(), false, 'set-up: the command never ran');
       assert.deepEqual(closed, []);
