@@ -174,7 +174,9 @@ async function world(t, { opens = true, name = 'kq', bind = true } = {}) {
     const [made] = await ctx.seed([{ n: seq, toBot: 'kq', wake: true, created: when, expires: EXPIRES, ...over }], { now: when });
     return made;
   };
-  w.tool = (when, { chat = CHAT, transcriptPath = desktop, env = {}, inputOver = {}, ...opts } = {}) => {
+  w.tool = (when, callOpts = {}) => {
+    const { chat = CHAT, env = {}, inputOver = {}, transcriptPath: _tp, ...opts } = callOpts;
+    const transcriptPath = Object.hasOwn(callOpts, 'transcriptPath') ? callOpts.transcriptPath : desktop;
     w.now = when;
     return toolHintFor({
       input: postToolInput({ session: chat, transcriptPath, ...inputOver }),
@@ -184,7 +186,9 @@ async function world(t, { opens = true, name = 'kq', bind = true } = {}) {
       ...opts,
     });
   };
-  w.prompt = (when, prompt, { chat = CHAT, transcriptPath = desktop, env = {} } = {}) => {
+  w.prompt = (when, prompt, callOpts = {}) => {
+    const { chat = CHAT, env = {} } = callOpts;
+    const transcriptPath = Object.hasOwn(callOpts, 'transcriptPath') ? callOpts.transcriptPath : desktop;
     w.now = when;
     return hintFor({
       input: hookInput({ session: chat, transcriptPath, prompt }),
