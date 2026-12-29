@@ -110,7 +110,9 @@ Layout as the Codex app accepts it:
   every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
-  the lease. When it stops by itself, after a crash or a kill, or when a renewal finds another token in its row, only a tool server that still runs takes over: within a minute it takes the
+  the lease. When a renewal finds another token in its row, it ends too: the process that holds that token takes the
+  lease itself, and the tool servers stay on standby while its row is current. When it stops by itself, after a crash
+  or a kill, only a tool server that still runs takes over: within a minute it takes the
   mailroom, within two minutes it starts a new process and gives it the lease. When no tool server runs any more,
   because every chat with the plugin has unloaded, nothing tries again until one loads; notices wait in Google, up
   to 7 days, and a later launch need not show that there was a gap. When the tool server cannot look up its parent process,
