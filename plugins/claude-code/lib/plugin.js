@@ -237,6 +237,7 @@ export async function waiter({
   lifetimeMs = 86_340_000,
   signal,
   now,
+  busyTimeoutMs,
 } = {}) {
   // The lifetime counts from the start, before the store opens (its open
   // can wait out a write lock) and before any wait to arm, so neither pushes
@@ -251,7 +252,7 @@ export async function waiter({
   if (!chat) return quiet;
   // Opening takes the write lock too: an open that finds the store busy
   // tries again at the next poll, as an arm does.
-  const open = () => unlessBusy(() => openIfSetUp(home), BUSY);
+  const open = () => unlessBusy(() => openIfSetUp(home, { busyTimeoutMs }), BUSY);
   let store = open();
   while (store === BUSY && !signal?.aborted && Date.now() < deadline) {
     await sleep(pollMs, signal);
