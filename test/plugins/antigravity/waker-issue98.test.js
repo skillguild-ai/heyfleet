@@ -16,7 +16,19 @@
 // and a wrong killSignal shows as a child that exits 0 (answer true). The
 // children stay alive on their open stdin pipe, with no timer of their own.
 // The prompt-exit contrasts use a timeout no run reaches, so the child's own
-// exit decides. The intruder Lease reads its clock from the stored heartbeat
+// exit decides.
+//
+// The options are checked before any child starts, so a missing or wrong
+// timeout or killSignal fails on an assertion, not by hanging. On the default
+// run, the test gives the sender an execFile whose promisify.custom records the
+// options and starts the real child through Node's promisified execFile; one
+// case gives nothing at all, so Node's own execFile still runs. In every
+// real-child case, setTimeout and setInterval are held on a mocked clock (it
+// does not reach execFile's own timeout timer), and the sender must have
+// settled one setImmediate turn after the child's 'close' event: a delay added
+// after the child finished never ends, and fails that assertion.
+//
+// The intruder Lease reads its clock from the stored heartbeat
 // (heartbeat + 1), so it takes over on its first try with no wait for the
 // real clock to pass the round lease's heartbeat.
 //
@@ -74,25 +86,73 @@ const writeReady = (file) => [
   `fs.renameSync(${JSON.stringify(file + '.tmp')}, ${JSON.stringify(file)});`,
 ].join(' ');
 
-// A run stand-in that checks the options before it spawns (a missing timeout
-// fails here, not by hanging), spawns the real child through promisified
-// execFile and, when readyFile is given, holds the loop until the child is ready.
-// An error inside it lands in `error`, since agentapiSender turns a throw into false.
-function surrogateRun({ script, timeoutMs, readyFile }) {
+// The record of the child that one run starts: its call, the child, an error
+// thrown inside the run (agentapiSender turns a throw into false, so the test
+// throws it again), and `closed`, which resolves on the child's 'close' event,
+// or at once when the run threw.
+function childRecord() {
   const rec = { seen: [], children: [], error: null };
+  rec.closed = new Promise((resolve) => { rec.markClosed = resolve; });
+  return rec;
+}
+
+function keepError(rec, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    rec.error = error;
+    rec.markClosed();
+    throw error;
+  }
+}
+
+// Checked before any child starts, so a missing or wrong timeout fails on an
+// assertion, not by hanging.
+function assertRunOptions(options, timeoutMs) {
+  assert.equal(options?.timeout, timeoutMs, `the child gets timeout: ${timeoutMs}`);
+  assert.equal(options?.killSignal, 'SIGKILL', 'the child gets killSignal: SIGKILL');
+  assert.equal(options?.shell, false, 'the child gets shell: false');
+}
+
+// Starts the real child through Node's promisified execFile; with readyFile,
+// holds the loop until the child is ready.
+function startChild(rec, file, args, options, readyFile) {
+  const pending = realExecFile(file, args, options);
+  rec.children.push(pending.child);
+  pending.child.once('close', () => rec.markClosed());
+  if (readyFile) holdLoopUntil(readyFile, 'child');
+  return pending;
+}
+
+// A run stand-in that runs `script` in a real Node child.
+function surrogateRun({ script, timeoutMs, readyFile }) {
+  const rec = childRecord();
   rec.run = (file, args, options) => {
     rec.seen.push([file, args, options]);
-    try {
-      assert.equal(options.timeout, timeoutMs, 'run gets timeout: timeoutMs');
-      assert.equal(options.killSignal, 'SIGKILL', 'run gets killSignal: SIGKILL');
-      const pending = realExecFile(process.execPath, ['-e', script], options);
-      rec.children.push(pending.child);
-      if (readyFile) holdLoopUntil(readyFile, 'surrogate child');
-      return pending;
-    } catch (error) {
-      rec.error = error;
-      throw error;
-    }
+    return keepError(rec, () => {
+      assertRunOptions(options, timeoutMs);
+      return startChild(rec, process.execPath, ['-e', script], options, readyFile);
+    });
+  };
+  return rec;
+}
+
+// An execFile for agentapiSender's default run, promisify(execFile). Its
+// promisify.custom records (file, args, options), checks the options and starts
+// the real child through Node's promisified execFile, so the default run is the
+// real one. With `fake`, it starts no child and answers as an exit 0.
+function execRecorder({ timeoutMs, readyFile, fake = false }) {
+  const rec = childRecord();
+  rec.execFile = () => keepError(rec, () => {
+    throw new Error('the default run must be the promisified execFile');
+  });
+  rec.execFile[promisify.custom] = (file, args, options) => {
+    rec.seen.push([file, args, options]);
+    return keepError(rec, () => {
+      assertRunOptions(options, timeoutMs);
+      if (fake) return Promise.resolve({ stdout: '', stderr: '' });
+      return startChild(rec, file, args, options, readyFile);
+    });
   };
   return rec;
 }
@@ -101,6 +161,25 @@ function killLeft(children) {
   for (const child of children) {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
+}
+
+// setTimeout and setInterval on a clock that never moves; setImmediate stays real.
+// A delay that the sender adds after the child has finished then never ends.
+const holdTimers = (t) => t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+
+// Asserts that `promise` (the sender's answer, or a wakeDue round) has settled
+// one setImmediate turn after the child's 'close' event. The sender's own steps
+// after that event are promise steps only (execFile's close handler resolves
+// its promise, the sender maps the result), and all promise steps run before
+// the next setImmediate turn. A delay on the held clock does not.
+async function assertSettlesOnClose(rec, promise, what) {
+  let settled = false;
+  const mark = () => { settled = true; };
+  promise.then(mark, mark);
+  await Promise.race([rec.closed, promise.catch(() => {})]);
+  if (rec.error) throw rec.error;
+  await new Promise(setImmediate);
+  assert.equal(settled, true, `${what} settles once the child has closed, with no further delay`);
 }
 
 function world(t, prefix = 'issue98-wake-') {
@@ -295,8 +374,10 @@ test('agentapiSender resolves unknown when a real surrogate child traps SIGTERM 
       const script = makeScript ? makeScript(readyFile) : 'process.exit(0);';
       const rec = surrogateRun({ script, timeoutMs, readyFile });
       st.after(() => killLeft(rec.children));
-      const answer = await agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kq');
-      if (rec.error) throw rec.error;
+      holdTimers(st);
+      const pending = agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kq');
+      await assertSettlesOnClose(rec, pending, 'the sender');
+      const answer = await pending;
       assert.equal(rec.seen.length, 1, 'run once');
       assert.equal(rec.seen[0][0], FAKE_EXE);
       assert.deepEqual(rec.seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kq']);
@@ -312,14 +393,13 @@ test('agentapiSender resolves unknown when a real surrogate child traps SIGTERM 
   }
 });
 
-test('agentapiSender with default run (real executable script in scratch) kills a SIGTERM-trapping child with SIGKILL and resolves unknown', posixOnly, async (t) => {
+test('agentapiSender with its default run (real executable script in scratch) passes timeout and SIGKILL to execFile, kills a SIGTERM-trapping child with SIGKILL and resolves unknown', posixOnly, async (t) => {
   const { agentapiSender } = await loadWaker();
   const s = scratch(t, 'issue98-agentapi-sigkill-');
   const childScript = path.join(s.dir, 'child.mjs');
   const exe = path.join(s.dir, 'fake-antigravity');
-  const pidFile = path.join(s.dir, 'child.pid');
-  const argsFile = path.join(s.dir, 'child.args.json');
-  const readyFile = path.join(s.dir, 'child.ready');
+  const msg = 'heyfleet: 1 unread for kq';
+  const argv = (chat) => ['agentapi', 'send-message', chat, msg];
 
   fs.writeFileSync(
     childScript,
@@ -339,34 +419,78 @@ test('agentapiSender with default run (real executable script in scratch) kills 
   fs.writeFileSync(exe, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(childScript)} "$@"\n`);
   fs.chmodSync(exe, 0o755);
 
+  const pidFiles = [];
   t.after(() => {
-    if (!fs.existsSync(pidFile)) return;
-    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-    if (Number.isInteger(pid) && pid > 0) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+    for (const pidFile of pidFiles) {
+      if (!fs.existsSync(pidFile)) continue;
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+      }
     }
   });
+  // Files and env of one run of the executable.
+  const runFiles = (name, mode) => {
+    const files = {
+      pidFile: path.join(s.dir, `${name}.pid`),
+      argsFile: path.join(s.dir, `${name}.args.json`),
+      readyFile: path.join(s.dir, `${name}.ready`),
+    };
+    pidFiles.push(files.pidFile);
+    const env = { ...process.env, PID_FILE: files.pidFile, ARGS_FILE: files.argsFile, READY_FILE: files.readyFile, MODE: mode };
+    return { ...files, env };
+  };
+  const readArgs = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-  const msg = 'heyfleet: 1 unread for kq';
-  const env = { ...process.env, PID_FILE: pidFile, ARGS_FILE: argsFile, READY_FILE: readyFile };
-  // The default run spawns before the sender's first await; hold the loop
-  // right after the call so the 1 ms timeout fires only once the trap is in place.
-  const pending = agentapiSender({ exe, env: { ...env, MODE: 'trap' }, timeoutMs: 1 })('conv-sigkill', msg);
-  holdLoopUntil(readyFile, 'fake antigravity child');
-  const answer = await pending;
+  await t.test('traps SIGTERM: the default run gets timeout 1 and SIGKILL, the child is killed, the answer is unknown', async (st) => {
+    const f = runFiles('trap', 'trap');
+    const rec = execRecorder({ timeoutMs: 1, readyFile: f.readyFile });
+    st.after(() => killLeft(rec.children));
+    holdTimers(st);
+    const pending = agentapiSender({ exe, env: f.env, execFile: rec.execFile, timeoutMs: 1 })('conv-sigkill', msg);
+    await assertSettlesOnClose(rec, pending, 'the sender');
+    const answer = await pending;
+    assert.equal(rec.seen.length, 1, 'the default run started the child through the given execFile, once');
+    assert.equal(rec.seen[0][0], exe);
+    assert.deepEqual(rec.seen[0][1], argv('conv-sigkill'));
+    assert.equal(answer, 'unknown', 'SIGTERM-trapping child must resolve unknown, never true');
+    assert.equal(rec.children[0].signalCode, 'SIGKILL', 'the timeout ended the child with SIGKILL');
+    const pid = Number(fs.readFileSync(f.pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(pid) && pid > 0, `set-up: the child wrote its pid (${pid})`);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the child is gone once the answer resolves');
+    assert.deepEqual(readArgs(f.argsFile), argv('conv-sigkill'));
+  });
 
-  assert.equal(answer, 'unknown', 'SIGTERM-trapping child must resolve unknown, never true');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-  assert.ok(Number.isInteger(pid) && pid > 0, `set-up: the child wrote its pid (${pid})`);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the child is gone once the answer resolves');
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(argsFile, 'utf8')),
-    ['agentapi', 'send-message', 'conv-sigkill', msg],
-  );
+  await t.test('contrast: exits 0 by itself, before a timeout no run reaches: the answer is true', async (st) => {
+    const f = runFiles('ok', 'ok');
+    const rec = execRecorder({ timeoutMs: NEVER_MS });
+    st.after(() => killLeft(rec.children));
+    holdTimers(st);
+    const pending = agentapiSender({ exe, env: f.env, execFile: rec.execFile, timeoutMs: NEVER_MS })('conv-ok', msg);
+    await assertSettlesOnClose(rec, pending, 'the sender');
+    assert.equal(await pending, true, 'contrast: prompt exit 0 resolves true');
+    assert.equal(rec.seen.length, 1, 'the default run started the child through the given execFile, once');
+    assert.equal(rec.children[0].exitCode, 0, 'contrast: the child exited 0 by itself');
+    assert.deepEqual(readArgs(f.argsFile), argv('conv-ok'));
+  });
 
-  // Contrast: same executable exiting 0 by itself, before a timeout no run reaches, resolves true.
-  const okAnswer = await agentapiSender({ exe, env: { ...env, MODE: 'ok' }, timeoutMs: NEVER_MS })('conv-ok', msg);
-  assert.equal(okAnswer, true, 'contrast: prompt exit 0 resolves true');
+  await t.test('no timeoutMs given: the default run gets timeout 15000 and SIGKILL', async () => {
+    const f = runFiles('default-timeout', 'ok');
+    // Starts no child: a real 15 s timeout must not decide anything here.
+    const rec = execRecorder({ timeoutMs: 15000, fake: true });
+    const answer = await agentapiSender({ exe, env: f.env, execFile: rec.execFile })('conv-default', msg);
+    if (rec.error) throw rec.error;
+    assert.equal(rec.seen.length, 1, 'the default run called the given execFile, once');
+    assert.equal(rec.seen[0][2].timeout, 15000);
+    assert.equal(rec.seen[0][2].killSignal, 'SIGKILL');
+    assert.equal(answer, true, 'exit 0 resolves true');
+  });
+
+  await t.test("no injection at all (Node's own execFile): exits 0 by itself, the answer is true", async () => {
+    const f = runFiles('plain', 'ok');
+    assert.equal(await agentapiSender({ exe, env: f.env, timeoutMs: NEVER_MS })('conv-plain', msg), true);
+    assert.deepEqual(readArgs(f.argsFile), argv('conv-plain'));
+  });
 });
 
 test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, logs one timeout line (not lease-lost), keeps the claim, and leaves notice unread', { timeout: 20_000 }, async (t) => {
@@ -384,14 +508,16 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const sendMessage = agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs: 1 });
   const logged = logRecorder();
-  const res = await wakeDue(w.store, {
+  holdTimers(t);
+  const round = wakeDue(w.store, {
     lease: w.ctx.lease,
     checkChat: check.checkChat,
     sendMessage,
     now: NOW,
     log: logged.log,
   });
-  if (rec.error) throw rec.error;
+  await assertSettlesOnClose(rec, round, 'the wakeDue round');
+  const res = await round;
 
   assert.equal(rec.children.length, 1, 'one child spawned');
   assert.equal(rec.children[0].signalCode, 'SIGKILL', 'the timeout ended the child with SIGKILL');
