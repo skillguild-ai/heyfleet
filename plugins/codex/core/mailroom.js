@@ -33,7 +33,7 @@
 // (the Codex tool servers, while the plugin's mailroom process runs;
 // 2026-12-27).
 
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from './lease.js';
 import { bindPubSub, pin } from './pinned.js';
@@ -57,8 +57,11 @@ function quietly(fn, ...args) {
   }
 }
 
-// A sleep that ends early when the signal aborts, and never throws.
-const pause = (ms, signal) => delay(Math.max(0, ms), undefined, { signal, ref: false }).catch(() => {});
+// A sleep that ends early when the signal aborts, and never throws. The timer
+// is looked up at each call, not imported by name, so that a test which puts
+// Node's timers on its own clock holds these pauses too, like every other wait
+// of the runner and of its lease (2026-12-29).
+const pause = (ms, signal) => timersPromises.setTimeout(Math.max(0, ms), undefined, { signal, ref: false }).catch(() => {});
 
 export function startMailroom({
   store,
