@@ -22,9 +22,13 @@
 // starts, and moves it one millisecond at a time. After each millisecond the
 // event loop gets a few real turns, so that what a timer started has run
 // before the next look; a turn is not time. This rests on the timing
-// interface of the runner and its lease: every wait and clock of theirs is
-// Node's setTimeout, setInterval, Date or the setTimeout of
-// node:timers/promises, looked up when the wait starts. So:
+// interface of the runner and its lease: the waits and clocks of theirs that
+// decide what these tests look at (the standby rounds, the holder's looks at
+// standby(), the lease's heartbeat and renewals, and the pauses between
+// pulls) are Node's setTimeout, setInterval, Date or the setTimeout of
+// node:timers/promises, looked up when the wait starts. One clock of the
+// runner is not among them: performance.now() decides when a pending outbox
+// row is tried again, and no row is pending in these tests. So:
 // - a standby asks standby(), or tries the lease, once when it starts and
 //   then once every acquireEveryMs;
 // - a holder that was given standby asks it every acquireEveryMs, the first
@@ -217,7 +221,11 @@ test('while standby() is true the runner does not take a free lease, never pulls
 test('a runner that holds the lease stops its loops and releases the lease within about acquireEveryMs once standby() is true, and takes it again after', T, async (t) => {
   const clock = ownClock(t);
   await withRooms(t, clock, async ({ store, make }) => {
-    const span = FAST.takeoverMs;
+    // How long the yielded runner is watched: well past takeoverMs and a full
+    // round after the yield, so a standby that took the free lease again once
+    // its own old heartbeat had run out would be seen (2026-12-30; one
+    // takeoverMs ended before the first such round).
+    const span = 2 * FAST.takeoverMs;
     let wait = false;
     const asked = []; // when standby() was asked, on the test's clock
     const room = make({ standby: () => { asked.push(clock.passed); return wait; } });
@@ -401,12 +409,14 @@ test('core/tool-server.js passes mailroom.standby on as () => standby(store) wit
   // The tool server closes when its input ends; its mailroom's stop waits for
   // a pull in flight, which ends on the test's clock.
   client.end();
-  let closed = false;
-  const end = () => { closed = true; };
+  let settled = false;
+  const end = () => { settled = true; };
   server.closed.then(end, end);
-  await clock.until(() => closed, STOP_LIMIT_MS);
+  await clock.until(() => settled, STOP_LIMIT_MS);
   if (failure) throw failure;
-  assert.ok(closed, `the tool server closes after its input ended, within ${STOP_LIMIT_MS} ms of the test's clock`);
+  assert.ok(settled, `the tool server's close ends after its input ended, within ${STOP_LIMIT_MS} ms of the test's clock`);
+  // It has ended, so this waits for nothing; a close that failed rejects (2026-12-30).
+  await assert.doesNotReject(server.closed, 'the tool server closes without an error');
 });
 
 // Added 2026-12-29. The tests above can tell "the loops stopped" from "nothing
