@@ -38,7 +38,6 @@ import { chatIdentity, currentFallback } from '../../core/chats.js';
 
 export const CHANNEL = 'send-message';
 const UNKNOWN = 'unknown';
-const execFileAsync = promisify(execFile);
 
 export function wakeMessage(name, n) {
   return (
@@ -124,7 +123,11 @@ export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalT
 // non-absolute exe, spawn failure, or confirmed nonzero exit with no signal),
 // or 'unknown' (timeout, signal termination, maxBuffer, or stopped on sidecar
 // stop). Never throws.
-export function agentapiSender({ exe, env = process.env, run = execFileAsync, timeoutMs = 15000 } = {}) {
+//
+// The default run is promisify(execFile), with Node's execFile. A test gives
+// its own execFile, to see the options that reach it on the default run and the
+// child it starts (2026-12-29).
+export function agentapiSender({ exe, env = process.env, execFile: startFile = execFile, run = promisify(startFile), timeoutMs = 15000 } = {}) {
   return async (conversationId, message, { signal } = {}) => {
     if (typeof exe !== 'string' || !path.isAbsolute(exe)) return false;
     if (signal?.aborted) return UNKNOWN;
