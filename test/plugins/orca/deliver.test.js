@@ -21,6 +21,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as deliver from '../../../plugins/orca/lib/deliver.js';
@@ -68,6 +69,177 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   return { s, home, botFolder, dir, fake, term, send };
 }
 
+// Runs the real /bin/sh -c command like helpers terminals, and exposes the
+// child's exit event so eventClock wakes deliverMail on shell completion
+// rather than elapsed real time (2026-12-31).
+function eventTerminals(t) {
+  const opened = [];
+  const closed = [];
+  const procs = new Map();
+  let latestExit = null;
+  let n = 0;
+  const killGroup = async (proc) => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+      await proc.exited;
+    }
+  };
+  t.after(async () => {
+    for (const proc of procs.values()) await killGroup(proc);
+  });
+  return {
+    opened,
+    closed,
+    latestExit: () => latestExit,
+    async openTerminal({ path: cwd, title, command } = {}) {
+      n += 1;
+      const terminalId = `term-${n}`;
+      opened.push({ terminalId, path: cwd, title, command });
+      const proc = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        env: { PATH: '/usr/bin:/bin', HOME: cwd },
+        detached: true,
+        stdio: 'ignore',
+      });
+      const exit = { done: false, woke: false, promise: null };
+      exit.promise = new Promise((resolve) => {
+        const finish = () => {
+          exit.done = true;
+          resolve();
+        };
+        proc.once('exit', finish);
+        proc.once('error', finish);
+      });
+      proc.exited = exit.promise;
+      latestExit = exit;
+      procs.set(terminalId, proc);
+      return { terminalId };
+    },
+    async closeTerminal(terminalId) {
+      closed.push(terminalId);
+      const proc = procs.get(terminalId);
+      if (proc) await killGroup(proc);
+    },
+  };
+}
+
+// Test-controlled clock and event-driven sleep for deliverMail: now() never
+// reads Date.now(), deadline races (ref: false) wait only for signal abort,
+// and poll sleeps wake on the shell process's explicit exit event (2026-12-31).
+function eventClock(waitForExit) {
+  let time = 0;
+  const abortError = (signal) =>
+    signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+
+  const sleep = (ms, { signal, ref } = {}) =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortError(signal));
+        return;
+      }
+      if (!(ms > 0)) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(abortError(signal));
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      if (ref === false) return;
+
+      const exit = waitForExit();
+      if (!exit) {
+        setImmediate(() => {
+          time += ms;
+          done();
+        });
+        return;
+      }
+      if (!exit.done) {
+        exit.promise.then(() => {
+          exit.woke = true;
+          done();
+        });
+        return;
+      }
+      // The shell has already exited: wake once at time 0 so deliverMail reads
+      // the exit file, then advance the fake clock if it keeps polling.
+      setImmediate(() => {
+        if (exit.woke) time += ms;
+        exit.woke = true;
+        done();
+      });
+    });
+
+  return { now: () => time, sleep };
+}
+
+function senderWorld(t, orcaOptions = {}) {
+  // Register terminal cleanup before scratch so any child is killed before its
+  // folder is removed.
+  const term = eventTerminals(t);
+  const s = scratch(t, 'orca-deliver-');
+  const home = path.join(s.dir, 'home');
+  const botFolder = path.join(home, '.orca', 'bots', 'kq');
+  fs.mkdirSync(botFolder, { recursive: true });
+  const dir = path.join(s.dir, 'mail');
+  fs.mkdirSync(dir, { recursive: true });
+  const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
+  const clock = eventClock(term.latestExit);
+  const send = (opts = {}) =>
+    deliverMail({
+      orcaBin: fake.bin,
+      botId: KQ_ID,
+      chatId: null,
+      text: TEXT,
+      path: botFolder,
+      dir,
+      openTerminal: term.openTerminal,
+      closeTerminal: term.closeTerminal,
+      timeoutMs: 10_000,
+      pollMs: 20,
+      now: clock.now,
+      sleep: clock.sleep,
+      ...opts,
+    });
+  return { s, home, botFolder, dir, fake, term, clock, send };
+}
+
+const shQuoteInner = (text) => text.replaceAll("'", "'\\''");
+
+// Strip the test's own scratch path prefix (which includes the checkout path)
+// before checking for leaked notice text, so a checkout folder named after a
+// fixture word cannot trigger a false failure (2026-12-31).
+function commandWithoutScratch(command, scratchDir) {
+  const prefixes = new Set([scratchDir, shQuoteInner(scratchDir)]);
+  try {
+    const real = fs.realpathSync(scratchDir);
+    prefixes.add(real);
+    prefixes.add(shQuoteInner(real));
+  } catch {
+    // scratchDir already gone or unresolvable
+  }
+  let out = command;
+  for (const prefix of prefixes) {
+    out = out.replaceAll(prefix, '<SCRATCH>');
+  }
+  return out;
+}
+
 // The fields named for a result (an extra field is not judged).
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
@@ -86,7 +258,7 @@ test('FROM is exported as the exact capitalized sender name Heyfleet', () => {
 });
 
 test('to a Home Chat: one terminal in the bot folder, no text on the command line, the exact argv with --from Heyfleet, the text only in the body file', posixOnly, async (t) => {
-  const w = world(t, { stdout: OK('msg-home-1'), code: 0 });
+  const w = senderWorld(t, { stdout: OK('msg-home-1'), code: 0 });
   const r = await w.send();
   assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-home-1' });
 
@@ -95,10 +267,11 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
   assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
   assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
   assert.equal(typeof command, 'string');
-  for (const part of ['PWNED', 'done, see PR #4', 'This is a message from another agent', 'owner/mac-b/codex/kq-b']) {
-    assert.ok(!command.includes(part), `the command line holds no notice text (${part})`);
-  }
   assert.ok(command.includes(w.fake.bin), 'the command runs the given orca');
+  const scrubbed = commandWithoutScratch(command, w.s.dir);
+  for (const part of ['PWNED', 'done, see PR #4', 'This is a message from another agent', 'owner/mac-b/codex/kq-b']) {
+    assert.ok(!scrubbed.includes(part), `the command line holds no notice text (${part})`);
+  }
 
   const argv = w.fake.argv();
   const bodyFlag = argv.indexOf('--body-file');
@@ -123,7 +296,7 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
 });
 
 test('to a named chat: --chat <chatId> right after --to bot:<botId>, followed by --from Heyfleet', posixOnly, async (t) => {
-  const w = world(t, { stdout: OK('msg-named-1'), code: 0 });
+  const w = senderWorld(t, { stdout: OK('msg-named-1'), code: 0 });
   const r = await w.send({ chatId: OWN_S });
   assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-named-1' });
   const [{ path: where, title }] = w.term.opened;
@@ -193,15 +366,16 @@ test('fixed --from Heyfleet: sender addresses, flags, and shell metacharacters i
   ];
   for (const [what, c] of cases) {
     await t.test(what, async (st) => {
-      const w = world(st, { stdout: OK('msg-from-1'), code: 0 });
+      const w = senderWorld(st, { stdout: OK('msg-from-1'), code: 0 });
       const r = await w.send({ chatId: c.chatId, text: c.text });
       assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-from-1' });
 
       const [{ path: where, title, command }] = w.term.opened;
       assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
       assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
+      const scrubbed = commandWithoutScratch(command, w.s.dir);
       for (const part of c.forbidden) {
-        assert.ok(!command.includes(part), `the command line holds no sender or notice text (${part})`);
+        assert.ok(!scrubbed.includes(part), `the command line holds no sender or notice text (${part})`);
       }
 
       const argv = w.fake.argv();
