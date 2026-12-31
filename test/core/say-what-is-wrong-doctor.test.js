@@ -419,7 +419,7 @@ describe('a store.db that another program keeps locked', { skip: SKIP }, () => {
   test('setup: quit the agent apps and try again, and nothing to delete; that helps', T, async (t) => {
     const h = await setUp(t);
     const other = new DatabaseSync(h.store);
-    h.w.s.onCleanup(() => other.close());
+    h.w.s.onCleanup(() => { if (other.isOpen) other.close(); });
     other.exec('BEGIN IMMEDIATE');
     const r = await run(h.w, { machine: 'new-name' });
     assert.equal(r.ok, false);
