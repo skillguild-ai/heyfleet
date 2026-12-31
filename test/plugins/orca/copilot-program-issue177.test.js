@@ -65,10 +65,10 @@ function setUp(t, { hang = false, identity = true } = {}) {
     }
   });
   let look = null;
+  s.onCleanup(() => look?.close());
   const holder = () => {
     if (!look) {
       look = openStore(path.join(copilotDir(home), 'store.db'));
-      s.onCleanup(() => look.close());
     }
     return leaseHolder(look);
   };
@@ -197,7 +197,12 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
     home: w.home,
     spawn: (file, args, options) => {
       const child = spawn(file, args, { ...options, env: w.env });
-      started.push({ file, args, child, ended: new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal }))) });
+      const ended = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
+      const settled = new Promise((resolve) => {
+        child.once('close', resolve);
+        child.once('error', () => { if (!child.pid) resolve(); });
+      });
+      started.push({ file, args, child, ended, settled });
       return child;
     },
     log: (line) => logs.push(line),
@@ -206,9 +211,9 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
     try {
       await worker.stop();
     } finally {
-      for (const { child, ended } of started) {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        await ended;
+      for (const { child, settled } of started) {
+        if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await settled;
       }
     }
   });
@@ -255,7 +260,13 @@ test('another set-up under the running program: the old store\'s lease is given 
         restartMs: 100,
         spawn: (file, args, options) => {
           const child = spawn(file, args, { ...options, env: w.env });
-          started.push({ child, ended: new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal }))) });
+          const ended = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+          const settled = new Promise((resolve) => {
+            child.once('exit', resolve);
+            child.once('close', resolve);
+            child.once('error', () => { if (!child.pid) resolve(); });
+          });
+          started.push({ child, ended, settled });
           return child;
         },
         log: () => {},
@@ -264,9 +275,9 @@ test('another set-up under the running program: the old store\'s lease is given 
         try {
           await worker.stop();
         } finally {
-          for (const { child, ended } of started) {
-            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-            await ended;
+          for (const { child, settled } of started) {
+            if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await settled;
           }
         }
       });

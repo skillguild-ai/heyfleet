@@ -375,11 +375,33 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
     chat.store.close();
   });
   assert.equal(chat.tryAcquire(), true, 'set-up: a chat holds the lease');
+  const turns = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  let timersActive = false;
+  const stopWithClock = async (child) => {
+    let settled = false;
+    const done = child.stop().finally(() => { settled = true; });
+    if (timersActive) {
+      for (let i = 0; i < 200 && !settled; i += 1) {
+        t.mock.timers.tick(50);
+        await turns();
+      }
+    }
+    await done;
+    return settled;
+  };
+  // Reset mock timers after child.stop() settles (LIFO: registered before start).
+  w.s.onCleanup(() => {
+    if (timersActive) {
+      t.mock.timers.reset();
+      timersActive = false;
+    }
+  });
   // The mailroom waits between its tries with setTimeout: this clock moves only by tick().
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  timersActive = true;
   const child = await start(w.s, w.home, w.google, { mailroom: undefined });
-  w.s.onCleanup(() => t.mock.timers.reset());
-  const turns = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  // Advance mock timers during failure teardown so active fake pulls finish before reset().
+  w.s.onCleanup(() => stopWithClock(child));
   await turns();
   assert.equal(child.mailroom.state, 'standby');
   chat.release();
@@ -390,13 +412,9 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
   await turns();
   const then = child.mailroom.state;
   // What waits on this clock ends only while it moves.
-  let stopped = false;
-  child.stop().then(() => { stopped = true; });
-  for (let i = 0; i < 200 && !stopped; i += 1) {
-    t.mock.timers.tick(50);
-    await turns();
-  }
+  const stopped = await stopWithClock(child);
   t.mock.timers.reset();
+  timersActive = false;
   assert.equal(early, 'standby', 'not before 5 s');
   assert.equal(then, 'active', 'taken at the try after 5 s');
   assert.ok(stopped, 'the child stopped');

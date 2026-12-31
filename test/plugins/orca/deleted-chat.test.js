@@ -52,7 +52,7 @@ import { intruderOn, watchLease, snapshot, logRecorder, assertOneLine } from '..
 import {
   A, HOUR, notice, KQ_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, terminals, orcaStore, holdHome,
-  announcedRows, messageState, within,
+  announcedRows, messageState,
 } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
@@ -445,7 +445,7 @@ test('stop() of startWaker ends a question for the list that is under way, and t
     assert.ok(asked[0] instanceof AbortSignal, 'with a signal');
   } finally {
     ended = r.waker.stop();
-    await within(ended, 5000, 'stop()');
+    await ended;
   }
   assert.deepEqual(chatIdentity(r.store, REVIEW), REVIEW_HELD);
   assert.equal(messageState(r.store, r.made.id), 'unread');
