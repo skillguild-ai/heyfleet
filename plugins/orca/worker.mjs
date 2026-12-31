@@ -146,14 +146,14 @@ async function showStatus(host, status) {
 
 // Logs each line, but not one that is the same as the line before it, unless that
 // one last came sameLineMs ago (the 10 minutes of core/problems.js).
-function withoutRepeats(log, sameLineMs) {
+function withoutRepeats(log, sameLineMs, now = () => performance.now()) {
   let last = null;
   let at = 0;
   return (line) => {
-    const now = performance.now();
-    const again = line === last && now - at < sameLineMs;
+    const current = now();
+    const again = line === last && current - at < sameLineMs;
     last = line;
-    at = now;
+    at = current;
     if (!again) log(line);
   };
 }
@@ -194,6 +194,7 @@ export function startWorker({
   copilotEveryMs = 5000,
   steadyMs = 60_000,
   sameLineMs = 600_000,
+  now = () => performance.now(),
   log = () => {},
 } = {}) {
   let stopped = false;
@@ -203,7 +204,7 @@ export function startWorker({
   let exited = null;
   let status = null; // the last one that the item was to show
   let ends = 0; // of the mailroom, in a row
-  const mailroomLog = withoutRepeats(log, sameLineMs);
+  const mailroomLog = withoutRepeats(log, sameLineMs, now);
 
   // For the worker's own looks: an update that fails stops nothing.
   const show = (next) => {
@@ -231,7 +232,7 @@ export function startWorker({
     const proc = spawn(node, [mailroomScript], { stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(mailroomScript) });
     child = proc;
     exited = new Promise((resolve) => proc.once('close', resolve));
-    const startedAt = performance.now();
+    const startedAt = now();
     let saidSetup = false; // then its end is no problem
     proc.on('error', (error) => mailroomLog(`heyfleet: mailroom did not start: ${error?.message ?? error}`));
     proc.stdin.on('error', () => {});
@@ -266,7 +267,7 @@ export function startWorker({
       if (child === proc) child = null;
       if (stopped) return;
       if (saidSetup) ends = 0;
-      else ends = performance.now() - startedAt < steadyMs ? ends + 1 : 1;
+      else ends = now() - startedAt < steadyMs ? ends + 1 : 1;
       if (ends > 1) {
         if (status?.state !== 'problem') show({ state: 'problem' });
       } else if (status?.state === 'notice') {
@@ -335,7 +336,7 @@ export function startWorker({
   let copilotTimer = null;
   let copilotRan = false;
   let toldNoCopilot = false;
-  const copilotLog = withoutRepeats(log, sameLineMs);
+  const copilotLog = withoutRepeats(log, sameLineMs, now);
 
   function checkCopilot() {
     if (stopped) return;

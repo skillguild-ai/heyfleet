@@ -271,20 +271,27 @@ export async function main(deps = {}) {
     certs,
   });
   const quit = new Promise((resolve) => {
-    const onEnd = () => {
-      if (deps.input === undefined) process.off('SIGTERM', onSig);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      input.off('end', finish);
+      if (deps.input === undefined) process.off('SIGTERM', finish);
+      deps.signal?.removeEventListener('abort', finish);
       resolve();
     };
-    const onSig = () => {
-      input.off('end', onEnd);
-      resolve();
-    };
-    input.once('end', onEnd);
-    channel.whenClosed?.(() => {
-      running.stop();
-      onEnd();
-    });
-    if (deps.input === undefined) process.once('SIGTERM', onSig);
+    input.once('end', finish);
+    if (deps.input === undefined) process.once('SIGTERM', finish);
+    if (deps.signal) {
+      if (deps.signal.aborted) finish();
+      else deps.signal.addEventListener('abort', finish, { once: true });
+    }
+    if (!settled) {
+      channel.whenClosed?.(() => {
+        running.stop();
+        finish();
+      });
+    }
   });
   await quit;
   // This timer also keeps the process alive while it stops: with standard input
