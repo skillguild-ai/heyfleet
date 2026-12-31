@@ -273,6 +273,7 @@ export async function main(deps = {}) {
   const quit = new Promise((resolve) => {
     const onEnd = () => {
       if (deps.input === undefined) process.off('SIGTERM', onSig);
+      deps.signal?.removeEventListener('abort', onSig);
       resolve();
     };
     const onSig = () => {
@@ -285,6 +286,10 @@ export async function main(deps = {}) {
       onEnd();
     });
     if (deps.input === undefined) process.once('SIGTERM', onSig);
+    if (deps.signal) {
+      if (deps.signal.aborted) onSig();
+      else deps.signal.addEventListener('abort', onSig, { once: true });
+    }
   });
   await quit;
   // This timer also keeps the process alive while it stops: with standard input
