@@ -20,6 +20,11 @@ const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isPlainObject = (value) => {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
 const validId = (id) => typeof id === 'string' || Number.isInteger(id);
 
 const TYPE_CHECKS = {
@@ -68,15 +73,20 @@ export function serveMcp({ input, output, server, tools = [], resources = [], on
     let text;
     let isError;
     let structuredContent;
+    let _meta;
     try {
-      ({ text, isError = false, structuredContent } = await tool.call(args));
+      const answer = await tool.call(args);
+      ({ text, isError = false, structuredContent } = answer);
+      _meta = Object.hasOwn(answer, '_meta') ? answer._meta : undefined;
     } catch (error) {
       text = `error: ${error?.message ?? String(error)}`;
       isError = true;
       structuredContent = undefined;
+      _meta = undefined;
     }
     const result = { content: [{ type: 'text', text: String(text) }], isError: Boolean(isError) };
     if (isObject(structuredContent)) result.structuredContent = structuredContent;
+    if (isPlainObject(_meta)) result._meta = _meta;
     return send({ id, result });
   }
 

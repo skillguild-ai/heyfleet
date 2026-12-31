@@ -206,10 +206,16 @@ export function servedResources(harness, choice) {
 
 // What a tool's result gives over MCP. The tools of the choice also give their
 // data as structuredContent, which the page reads; so do those of the panel.
+// A waiting show_choice call also sets _meta['openai/widgetSessionId'] per job
+// so Codex keeps each waiting job's choice box in the same turn instead of
+// superseding earlier calls that share ui://heyfleet/choice.html (2026-12-31).
 export function mcpAnswer(name, result) {
   const answer = { text: result.text, isError: ERROR_STATUSES.has(result.status) };
   if ((name === 'choice_state' || name === 'choice_press') && result.choice) answer.structuredContent = result.choice;
-  if (name === 'show_choice' && typeof result.id === 'string') answer.structuredContent = { id: result.id };
+  if (name === 'show_choice' && typeof result.id === 'string') {
+    answer.structuredContent = { id: result.id };
+    if (!answer.isError && result.id !== '') answer._meta = { 'openai/widgetSessionId': `choice:${result.id}` };
+  }
   if ((name === 'panel_state' || name === 'panel_change') && result.structuredContent) answer.structuredContent = result.structuredContent;
   return answer;
 }
