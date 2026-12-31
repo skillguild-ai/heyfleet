@@ -360,6 +360,88 @@ describe('scratch cleanup contract', () => {
     }
   });
 
+  test('runs nested sync onCleanup callbacks registered during cleanup in LIFO order before earlier callbacks and removing dir', async () => {
+    const { t, hooks } = fakeTest();
+    const s = scratch(t, 'scratch-nested-sync-');
+    const events = [];
+    const dirPresentAt = {};
+
+    try {
+      s.onCleanup(() => {
+        dirPresentAt.store = fs.existsSync(s.dir);
+        events.push('store-close');
+      });
+      s.onCleanup(() => {
+        events.push('outer');
+        s.onCleanup(() => {
+          dirPresentAt.nestedFirst = fs.existsSync(s.dir);
+          events.push('nested-first');
+        });
+        s.onCleanup(() => {
+          dirPresentAt.nestedSecond = fs.existsSync(s.dir);
+          events.push('nested-second');
+        });
+      });
+
+      const outcome = await settle(hooks[0]());
+
+      assert.equal(outcome.ok, true, `expected cleanup to resolve, got: ${outcome.error}`);
+      assert.deepEqual(events, ['outer', 'nested-second', 'nested-first', 'store-close']);
+      assert.deepEqual(dirPresentAt, { nestedSecond: true, nestedFirst: true, store: true });
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('awaits a nested async onCleanup callback registered during cleanup before earlier callbacks and removing dir', async () => {
+    const { t, hooks } = fakeTest();
+    const s = scratch(t, 'scratch-nested-async-');
+    const nestedDone = deferred();
+    const events = [];
+    const dirPresentAt = {};
+
+    try {
+      s.onCleanup(() => {
+        dirPresentAt.store = fs.existsSync(s.dir);
+        events.push('store-close');
+      });
+      s.onCleanup(() => {
+        events.push('outer');
+        s.onCleanup(async () => {
+          dirPresentAt.nestedStart = fs.existsSync(s.dir);
+          events.push('nested:start');
+          await nestedDone.promise;
+          dirPresentAt.nestedEnd = fs.existsSync(s.dir);
+          events.push('nested:end');
+        });
+      });
+
+      const done = settle(hooks[0]());
+      await flushTurns();
+
+      const pendingState = {
+        events: [...events],
+        dirExists: fs.existsSync(s.dir),
+      };
+
+      nestedDone.resolve();
+      const outcome = await done;
+
+      assert.deepEqual(pendingState, {
+        events: ['outer', 'nested:start'],
+        dirExists: true,
+      });
+      assert.equal(outcome.ok, true, `expected cleanup to resolve, got: ${outcome.error}`);
+      assert.deepEqual(events, ['outer', 'nested:start', 'nested:end', 'store-close']);
+      assert.deepEqual(dirPresentAt, { nestedStart: true, nestedEnd: true, store: true });
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      nestedDone.resolve();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
   test('works cleanly with a real node:test context', async (t) => {
     let dir;
     let cleaned = false;
