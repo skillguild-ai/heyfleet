@@ -68,15 +68,18 @@ export function serveMcp({ input, output, server, tools = [], resources = [], on
     let text;
     let isError;
     let structuredContent;
+    let _meta;
     try {
-      ({ text, isError = false, structuredContent } = await tool.call(args));
+      ({ text, isError = false, structuredContent, _meta } = await tool.call(args));
     } catch (error) {
       text = `error: ${error?.message ?? String(error)}`;
       isError = true;
       structuredContent = undefined;
+      _meta = undefined;
     }
     const result = { content: [{ type: 'text', text: String(text) }], isError: Boolean(isError) };
     if (isObject(structuredContent)) result.structuredContent = structuredContent;
+    if (isObject(_meta)) result._meta = _meta;
     return send({ id, result });
   }
 
