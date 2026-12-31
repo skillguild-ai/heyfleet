@@ -19,19 +19,25 @@
 // each waiter in its own child process with a real pid and Node's mock timers
 // (Date and setTimeout) moved only when the test asks over IPC.
 // - A waiter with a short lifetime or a pause gate (lifetimeChild) calls the
-//   public waiter() of plugins/claude-code/lib/plugin.js in a worker thread
-//   with busyTimeoutMs: 0; its main thread relays IPC while the worker holds
-//   a real SQLite SQLITE_BUSY error on Atomics.wait so waiter 1 stays alive
-//   across the lock release without SIGSTOP/SIGCONT (which works on every
-//   platform, including Windows).
+//   public waiter() of plugins/claude-code/lib/plugin.js in a worker thread.
+//   Unless a test passes busyTimeoutMs: 0 explicitly (ownLifetime), it leaves
+//   the default 5000 ms timeout in place, records PRAGMA busy_timeout on open
+//   and every BEGIN IMMEDIATE transaction, temporarily sets it to 0 only
+//   around the real lock attempt (restoring it in finally), and gates a real
+//   SQLITE_BUSY error on Atomics.wait only when the observed timeout was > 0.
+//   That keeps waiter 1 alive across lock release without SIGSTOP/SIGCONT
+//   (which works on every platform, including Windows).
 // - A new Stop (stopChild) runs the real scripts/waiter.js entry point with a
-//   preload that mocks Date/setTimeout, records the real PRAGMA busy_timeout
-//   configured by scripts/waiter.js (asserted to be 5000 ms), then sets it
-//   to 0 before BEGIN IMMEDIATE; so real SQLITE_BUSY fires without a 5 s wait.
+//   preload that mocks Date/setTimeout, records PRAGMA busy_timeout on open
+//   and every BEGIN IMMEDIATE transaction (asserted to be 5000 ms), then sets
+//   it to 0 only around the lock attempt and restores it in finally so real
+//   SQLITE_BUSY fires without a 5 s wait.
 // - The writer is a real DatabaseSync connection in this process holding
 //   BEGIN IMMEDIATE / COMMIT with timeout: 0.
 // - In-process tests use holdClock, advance, follow, and endsIn with made-up
 //   pids and an injected isAlive.
+// - Parent fixtures and notices share BASE_TIME so notice expiry never depends
+//   on the host date.
 // - Only safety limits (test timeout and spawn signal) use real time.
 
 import { test } from 'node:test';
@@ -43,7 +49,7 @@ import { pathToFileURL } from 'node:url';
 import { setChat } from '../../core/chats.js';
 import {
   plugin, makeHome, holdStore, startServer, childEnv, envOf, ON_ENV, storeFile, PLUGIN_LIB, BIN,
-  stopInput, promptInput, hintText, whoamiAs, repoRoot,
+  stopInput, promptInput, hintText, whoamiAs, repoRoot, DAY, MINUTE,
   holdClock, advance, follow, endsIn, turn,
 } from './helpers.js';
 
@@ -82,7 +88,7 @@ const checkedOwnerOf = (db) => JSON.parse(db.store.getState(CHAT_PROC_KEY) ?? 'n
 // through the hook and an in-process tool server, then ended). The test holds
 // the mailroom lease and stores notices through it.
 async function homeChat(t) {
-  const ctx = makeHome(t, { prefix: 'issue63-cc-' });
+  const ctx = makeHome(t, { prefix: 'issue63-cc-', base: BASE_TIME });
   const db = holdStore(ctx);
   const srv = await startServer(ctx);
   await whoamiAs(ctx, srv, CHAT, 'kq');
@@ -93,15 +99,21 @@ async function homeChat(t) {
   return { ctx, db, env, P };
 }
 
+// Store a wake notice anchored to the given controlled clock timestamp rather
+// than the host clock.
+const putNotice = (db, at, extra = {}) =>
+  db.put({ bot: 'kq', wake: true, created: at - MINUTE, expires: at + DAY, now: at, ...extra });
+
 // ------------------------------------------------------------ controlled child processes
 
 // Each waiter still has its own process and real pid. The worker thread runs
-// the waiter with a hand clock and a zero SQLite busy timeout. After waiter 1's
-// last look (or its cleanup) gets SQLITE_BUSY from the real database, it holds
-// that error until the test lets it finish. The child can relay messages while
-// its thread is blocked, so this needs no process pause or platform signal.
-// With openBusyMs set, a SQLITE_BUSY on store open advances the hand clock by
-// that amount to model waiting out SQLite's busy timeout without real sleep.
+// the waiter with a hand clock. When busyTimeoutMs is omitted (the production
+// default), it checks PRAGMA busy_timeout on open and every BEGIN IMMEDIATE
+// transaction, suppresses only the native busy wait around the lock attempt
+// (restoring the observed timeout in finally), and holds/retries only when the
+// observed timeout was > 0. With simulateOpenBusyWait set, a SQLITE_BUSY on
+// store open advances the hand clock by the actual observed busy_timeout to
+// model waiting out SQLite's busy timeout without real sleep.
 const LIFETIME_CHILD = `
 import { DatabaseSync } from 'node:sqlite';
 import { mock } from 'node:test';
@@ -133,38 +145,53 @@ if (isMainThread) {
   });
 } else {
   const { waiter } = await import(${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)});
-  const { input, startAt, lifetimeMs, pollMs, holdAt, gate, openBusyMs } = workerData;
+  const { input, startAt, lifetimeMs, pollMs, busyTimeoutMs, holdAt, gate, simulateOpenBusyWait } = workerData;
+  const suppressBusyWait = busyTimeoutMs === undefined;
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startAt });
 
   let transactions = 0;
   let openAttempts = 0;
   let busyTransactions = 0;
   let busy = [];
+  let txTimeouts = [];
   let busyTimeout;
   let result = null;
   const { exec } = DatabaseSync.prototype;
   DatabaseSync.prototype.exec = function (sql) {
     const open = sql.startsWith('BEGIN IMMEDIATE;');
     const transaction = sql === 'BEGIN IMMEDIATE';
-    if (open) {
-      busyTimeout = this.prepare('PRAGMA busy_timeout').get().timeout;
-      openAttempts += 1;
+    let observed;
+    let savedTimeout = false;
+    if (open || transaction) {
+      observed = this.prepare('PRAGMA busy_timeout').get().timeout;
+      if (open) {
+        busyTimeout = observed;
+        openAttempts += 1;
+      }
+      if (transaction) {
+        transactions += 1;
+        txTimeouts.push(observed);
+      }
+      if (suppressBusyWait && observed > 0) {
+        exec.call(this, 'PRAGMA busy_timeout = 0');
+        savedTimeout = true;
+      }
     }
-    if (transaction) transactions += 1;
     try {
       return exec.call(this, sql);
     } catch (error) {
       if ((error.errcode & 0xff) === 5 && (open || transaction)) {
         busy.push(open ? 'open' : 'transaction');
-        if (open && openBusyMs) mock.timers.tick(openBusyMs);
+        if (open && simulateOpenBusyWait && observed > 0) mock.timers.tick(observed);
         if (transaction) {
           busyTransactions += 1;
+          const canHold = !suppressBusyWait || observed > 0;
           if (busyTransactions === 1) {
-            if (holdAt) {
+            if (holdAt && canHold) {
               parentPort.postMessage({ type: 'busy last look', at: Date.now() });
               if (holdAt === 'lastLook') Atomics.wait(gate, 0, 0);
             }
-          } else if (holdAt === 'cleanup') {
+          } else if (holdAt === 'cleanup' && canHold) {
             parentPort.postMessage({ type: 'busy cleanup', at: Date.now() });
             Atomics.wait(gate, 0, 0);
             return exec.call(this, sql);
@@ -172,6 +199,8 @@ if (isMainThread) {
         }
       }
       throw error;
+    } finally {
+      if (savedTimeout) exec.call(this, 'PRAGMA busy_timeout = ' + observed);
     }
   };
 
@@ -179,8 +208,9 @@ if (isMainThread) {
   // clock step did. A missing wake or an unexpected exit is visible here.
   function checkpoint() {
     setImmediate(() => {
-      parentPort.postMessage({ type: 'checkpoint', busy, busyTimeout, transactions, openAttempts, result });
+      parentPort.postMessage({ type: 'checkpoint', busy, txTimeouts, busyTimeout, transactions, openAttempts, result });
       busy = [];
+      txTimeouts = [];
       if (result) parentPort.close();
     });
   }
@@ -190,7 +220,7 @@ if (isMainThread) {
   });
   waiter({
     env: process.env, home: process.env.HOME, input, parentPid: process.ppid,
-    lifetimeMs, pollMs, busyTimeoutMs: 0,
+    lifetimeMs, pollMs, ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
   }).then(({ code, stderr }) => { result = { code, stderr, at: Date.now() }; });
   checkpoint();
 }
@@ -198,8 +228,9 @@ if (isMainThread) {
 const lifetimeChildUrl = `data:text/javascript,${encodeURIComponent(LIFETIME_CHILD)}`;
 
 // Preload for the real scripts/waiter.js entry point. Mocks Date/setTimeout,
-// records the default PRAGMA busy_timeout configured by the store, then sets it
-// to 0 right before BEGIN IMMEDIATE; so SQLITE_BUSY fires without real waiting.
+// records PRAGMA busy_timeout on open and every BEGIN IMMEDIATE transaction,
+// temporarily sets it to 0 around the lock attempt and restores it in finally
+// so SQLITE_BUSY fires without real waiting.
 const STOP_PRELOAD = `
 import { DatabaseSync } from 'node:sqlite';
 import { mock } from 'node:test';
@@ -208,6 +239,7 @@ const { startAt } = JSON.parse(process.env.HEYFLEET_TEST_STOP);
 mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startAt });
 
 let busy = [];
+let txTimeouts = [];
 let busyTimeout;
 let transactions = 0;
 let openAttempts = 0;
@@ -217,8 +249,9 @@ let started = false;
 let exiting = false;
 
 function sendCheckpoint(done) {
-  const payload = { type: 'checkpoint', busy, busyTimeout, transactions, openAttempts, result };
+  const payload = { type: 'checkpoint', busy, txTimeouts, busyTimeout, transactions, openAttempts, result };
   busy = [];
+  txTimeouts = [];
   if (done) {
     process.send(payload, () => done());
   } else {
@@ -230,12 +263,23 @@ const origExec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function (sql) {
   const open = sql.startsWith('BEGIN IMMEDIATE;');
   const transaction = sql === 'BEGIN IMMEDIATE';
-  if (open) {
-    busyTimeout = this.prepare('PRAGMA busy_timeout').get().timeout;
-    openAttempts += 1;
-    origExec.call(this, 'PRAGMA busy_timeout = 0');
+  let observed;
+  let savedTimeout = false;
+  if (open || transaction) {
+    observed = this.prepare('PRAGMA busy_timeout').get().timeout;
+    if (open) {
+      busyTimeout = observed;
+      openAttempts += 1;
+    }
+    if (transaction) {
+      transactions += 1;
+      txTimeouts.push(observed);
+    }
+    if (observed > 0) {
+      origExec.call(this, 'PRAGMA busy_timeout = 0');
+      savedTimeout = true;
+    }
   }
-  if (transaction) transactions += 1;
   try {
     return origExec.call(this, sql);
   } catch (error) {
@@ -243,6 +287,8 @@ DatabaseSync.prototype.exec = function (sql) {
       busy.push(open ? 'open' : 'transaction');
     }
     throw error;
+  } finally {
+    if (savedTimeout) origExec.call(this, 'PRAGMA busy_timeout = ' + observed);
   }
 };
 
@@ -294,6 +340,10 @@ function wrapIpcChild(child, name, expectedBusyTimeout) {
     assert.equal(event?.type, type, `${name}: expected ${type}, got ${JSON.stringify(event)} (stderr ${JSON.stringify(stderr)})`);
     if (type === 'checkpoint') {
       assert.equal(event.busyTimeout, expectedBusyTimeout, `${name}: SQLite busy timeout ${event.busyTimeout} ms (expected ${expectedBusyTimeout}; stderr ${JSON.stringify(event.result?.stderr ?? stderr)})`);
+      assert.ok(Array.isArray(event.txTimeouts), `${name}: checkpoint missing txTimeouts`);
+      for (const timeout of event.txTimeouts) {
+        assert.equal(timeout, expectedBusyTimeout, `${name}: transaction SQLite busy timeout ${timeout} ms (expected ${expectedBusyTimeout}; stderr ${JSON.stringify(event.result?.stderr ?? stderr)})`);
+      }
     }
     return event;
   };
@@ -320,7 +370,7 @@ function lifetimeChild(t, name, env, options) {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     signal: t.signal,
   });
-  const handle = wrapIpcChild(child, name, 0);
+  const handle = wrapIpcChild(child, name, options.busyTimeoutMs ?? BUSY_TIMEOUT);
   handle.resume = () => { child.send('resume'); };
   return handle;
 }
@@ -429,7 +479,7 @@ async function probe(t, { holdAt, beforeLock = false, lockedPolls = 1, unlockedP
     assert.equal(armedSecond.result, null, 'waiter 2 is still listening after arming');
     assert.equal(recordPid(db), w2.pid, `the waiter record names waiter 2 (${w2.pid}); waiter 1 was ${w1.pid}`);
 
-    const id = await db.put({ bot: 'kq', wake: true });
+    const id = await putNotice(db, oldDeadline);
     const woke = await w2.advance(STOP_POLL);
     assert.equal(woke.result?.code, 2, `a notice stored after the overlap makes waiter 2 exit 2 (result ${JSON.stringify(woke.result)})`);
     assert.equal(woke.result.stderr, HINT, 'with the hint');
@@ -452,7 +502,7 @@ test('a Stop while waiter 1 waits to clear its record after its busy last look l
 // docs/design.md, the Claude Code row of the wake table: a Stop that comes in a
 // live waiter's last minute (its record's until within 60 s) waits for that
 // waiter to end or clear its record, polling, and then arms.
-test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store across waiter 1\'s last look, leaves one live waiter, the new one, which a later notice wakes', T, async (t) => {
+test('a Stop 500 ms before waiter 1\'s deadline, before the writer locks the store across waiter 1\'s last look, leaves one live waiter, the new one, which a later notice wakes', T, async (t) => {
   await probe(t, { holdAt: 'lastLook', beforeLock: true, lockedPolls: 1, unlockedPolls: 1 });
 });
 
@@ -460,7 +510,7 @@ test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store 
 // with the store's 5 s busy timeout. Holding the lock across 6 retries (6 s,
 // past the 5 s busy timeout) proves the Stop keeps retrying past 5 s and still
 // ends as the one live listener once the lock is gone.
-test('a Stop that starts 600 ms into a 7 s write lock, with more than 5 s of the lock left when it opens the store, still ends as the one live listener once the lock is gone, and a later notice wakes it', T, async (t) => {
+test('a Stop whose store open stays blocked across 6 locked polls, past the 5 s busy timeout, still ends as the one live listener once the lock is gone, and a later notice wakes it', T, async (t) => {
   await probe(t, { holdAt: 'lastLook', beforeLock: false, lockedPolls: 6, unlockedPolls: 1 });
 });
 
@@ -484,10 +534,10 @@ async function ownLifetime(t, { duringBusyLook }) {
   const startAt = BASE_TIME;
   const oldDeadline = startAt + LIFE;
   const newStart = duringBusyLook ? oldDeadline : oldDeadline - FIRST_TRY_LEFT;
-  const w1 = lifetimeChild(t, 'waiter 1', env, { ...ONE_LOOK, startAt, holdLastLook: true });
+  const w1 = lifetimeChild(t, 'waiter 1', env, { ...ONE_LOOK, startAt, busyTimeoutMs: 0, holdLastLook: true });
   let w2;
   const startSecond = () => lifetimeChild(t, 'waiter 2', { ...env, CLAUDE_CODE_HOST_SESSION_ID: NEW_STOP }, {
-    startAt: newStart, lifetimeMs: OWN_LIFE, pollMs: STOP_POLL,
+    startAt: newStart, lifetimeMs: OWN_LIFE, pollMs: STOP_POLL, busyTimeoutMs: 0,
   });
   const checkWaiting = ({ result }, phase) => {
     assert.equal(result, null, `waiter 2 must still be waiting ${phase} (result ${JSON.stringify(result)})`);
@@ -587,7 +637,7 @@ test('one waiter per chat with real processes: a Stop while waiter 1 is far from
     assert.deepEqual(await w2.exited, { code: 0, signal: null, stderr: '' }, 'the second waiter exits 0 and says nothing');
     assert.equal(recordPid(db), w1.pid, 'the record still names waiter 1');
 
-    const id = await db.put({ bot: 'kq', wake: true });
+    const id = await putNotice(db, BASE_TIME);
     const woke = await w1.advance(200);
     assert.deepEqual(woke.result, { code: 2, stderr: HINT, at: BASE_TIME + 200 }, 'waiter 1 exits 2 for the notice with the hint');
     assert.deepEqual(await w1.exited, { code: 2, signal: null, stderr: HINT }, 'waiter 1 exits 2 with the hint');
@@ -638,7 +688,7 @@ test('no writer: waiter 1 renews at its lifetime end, and with an overlapping St
     assert.deepEqual(await w2.exited, { code: 0, signal: null, stderr: '' }, 'waiter 2 exits cleanly with no hint');
     assert.equal(recordPid(db), w3.pid, 'exactly one waiter listens: the renewal turn\'s waiter');
 
-    const id = await db.put({ bot: 'kq', wake: true });
+    const id = await putNotice(db, BASE_TIME + LIFE);
     const w3Done = await w3.advance(STOP_POLL);
     assert.deepEqual(w3Done.result, { code: 2, stderr: HINT, at: BASE_TIME + LIFE + STOP_POLL }, 'the renewal turn\'s waiter exits 2 for the notice with the hint');
     assert.deepEqual(await w3.exited, { code: 2, signal: null, stderr: HINT }, 'the renewal turn\'s waiter exits 2 with the hint');
@@ -823,9 +873,11 @@ test('a Stop facing a live holder up to a minute past its until waits; one that 
 // lifetime is over before it has armed, it ends quietly: exit 0, no renewal,
 // and no record of its own.
 
-// D: the store is write-locked from before the Stop starts. With openBusyMs set
-// to BUSY_TIMEOUT (5 s), the real SQLITE_BUSY error advances the waiter's mock
-// clock by 5 s to model waiting out SQLite's busy timeout without real sleep.
+// D: the store is write-locked from before the Stop starts. With
+// simulateOpenBusyWait set and the production default busy timeout, the real
+// SQLITE_BUSY error advances the waiter's mock clock by the actual observed
+// PRAGMA busy_timeout to model waiting out SQLite's busy timeout without real
+// sleep.
 // - 1.5 s, poll 0.5 s: its first open gives up at 5 s (past its deadline), and
 //   it ends then with no second open.
 // - 6.5 s, poll 2 s: its first open gives up at 5 s (1.5 s before its
@@ -836,7 +888,7 @@ async function busyPastLifetime(t, { lifetimeMs, pollMs }) {
   let w;
   try {
     writer.exec('BEGIN IMMEDIATE');
-    w = lifetimeChild(t, 'waiter', env, { lifetimeMs, pollMs, startAt: BASE_TIME, openBusyMs: BUSY_TIMEOUT });
+    w = lifetimeChild(t, 'waiter', env, { lifetimeMs, pollMs, startAt: BASE_TIME, simulateOpenBusyWait: true });
     const first = await w.receive();
     assert.equal(first.openAttempts, 1, 'it tried to open the store once');
     assert.deepEqual(first.busy, ['open'], 'its store open got SQLITE_BUSY');
