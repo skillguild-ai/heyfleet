@@ -41,9 +41,9 @@ function orcaHome(t, prefix) {
   return { s, home, store: ctx.store };
 }
 
-async function startOrca(t, home, gate, options = {}) {
+async function startOrca(s, home, gate, options = {}) {
   let running;
-  t.after(() => running && within(running.stop(), 10_000, 'stop()').catch(() => {}));
+  s.onCleanup(() => running && within(running.stop(), 10_000, 'stop()'));
   const lines = [];
   const pubsub = gated(googleForA().client('orca'), gate, { TokenError });
   running = await startOrcaMailroom({
@@ -68,7 +68,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     const w = orcaHome(t, 'issue173-orca-');
     let out = true;
     const shown = [];
-    const room = await startOrca(t, w.home, () => out, { showStatus: (status) => shown.push(status) });
+    const room = await startOrca(w.s, w.home, () => out, { showStatus: (status) => shown.push(status) });
     await waitFor(() => shown.length > 1, { timeoutMs: LONG, what: 'the start' });
     await sleep(200);
     assert.deepEqual(shown, [WELL, LOGIN]);
@@ -85,7 +85,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
   test('without showStatus the log lines come all the same', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     let out = true;
-    const room = await startOrca(t, w.home, () => out);
+    const room = await startOrca(w.s, w.home, () => out);
     await waitFor(() => room.lines.length > 0, { timeoutMs: LONG, what: 'the start' });
     out = false;
     await waitFor(() => room.lines.length > 1, { timeoutMs: LONG, what: 'the end' });
@@ -96,7 +96,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     const w = orcaHome(t, 'issue173-orca-');
     writeKey(w.store); // by the mailroom process before this one
     const shown = [];
-    const room = await startOrca(t, w.home, () => false, { showStatus: (status) => shown.push(status) });
+    const room = await startOrca(w.s, w.home, () => false, { showStatus: (status) => shown.push(status) });
     await waitFor(() => room.lines.length > 0, { timeoutMs: LONG, what: 'the end' });
     await sleep(200);
     // Until the first request has its token, the login counts as failed.
@@ -129,9 +129,9 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
       makePubSub: () => gated(googleForA().client('orca'), () => out, { TokenError }),
     });
     ended.catch(() => {});
-    t.after(async () => {
+    w.s.onCleanup(async () => {
       input.end();
-      await within(ended, 10_000, 'main()').catch(() => {});
+      await within(ended, 10_000, 'main()');
     });
     await waitFor(() => requests.length > 1, { timeoutMs: LONG, what: 'the request about the failed login' });
     out = false;
@@ -162,7 +162,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
       log: (line) => lines.push(line),
       mailroom: { ...STEADY, loginTries: 2 },
     });
-    t.after(() => within(child.stop(), 10_000, 'stop()').catch(() => {}));
+    w.s.onCleanup(() => within(child.stop(), 10_000, 'stop()'));
     await waitFor(() => lines.length > 0, { timeoutMs: LONG, what: 'the start' });
     await sleep(200);
     assert.deepEqual(lines, [`heyfleet Copilot mailroom: ${STARTED}`]);

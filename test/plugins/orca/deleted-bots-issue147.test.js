@@ -264,7 +264,7 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
     fallback: 'shop-helper',
     log: () => {},
   });
-  t.after(() => waker.stop());
+  s.onCleanup(() => waker.stop());
   await waitFor(() => messageState(ctx.store, made.id) === 'read', { timeoutMs: 8000, what: 'the notice for gone/review to be delivered' });
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
   assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kq', name: 'review' }, 'kq/review stays');
@@ -324,7 +324,7 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
     wakeEveryMs: 10, botsEveryMs: 10, goneAfterLists, log: () => {},
   });
-  t.after(() => within(running.stop(), 10_000, 'stop()').catch(() => {}));
+  s.onCleanup(() => within(running.stop(), 10_000, 'stop()'));
   return {
     check,
     seen,

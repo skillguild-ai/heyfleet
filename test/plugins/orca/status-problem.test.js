@@ -77,7 +77,7 @@ async function start(t, { pull = () => {}, noToken = () => false, stuckMs, lease
       w.times.push(performance.now());
     },
   });
-  t.after(() => within(running.stop(), 10_000, 'stop()'));
+  w.s.onCleanup(() => within(running.stop(), 10_000, 'stop()'));
   w.shows = (n, what) => waitFor(() => w.shown.length >= n, { timeoutMs: LONG, what });
   return w;
 }
@@ -193,7 +193,7 @@ test('Damaged settings: the item says so within a few starts, the log has one li
       return child;
     },
   });
-  t.after(() => within(worker.stop(), 10_000, 'stop()'));
+  w.s.onCleanup(() => within(worker.stop(), 10_000, 'stop()'));
   await waitFor(() => starts >= 5, { timeoutMs: LONG, what: 'four ends of the mailroom' });
   assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
   assert.equal(logs.length, 1, JSON.stringify(logs));
