@@ -35,9 +35,10 @@ import { createHash } from 'node:crypto';
 import { encodeSigned } from './wire.js';
 import { signBoth } from './signature.js';
 import { seal } from './seal.js';
-import { cardKeys, getCard } from './directory.js';
+import { cardKeys, getCard, takesLong } from './directory.js';
 import { friendCodeRaw, encodeBase32 } from './friend-code.js';
-import { idText, idFromText, addFriend, pinnedKeys } from './friends.js';
+import { idText, idFromText, addFriend, pinnedAddress, pinnedKeys } from './friends.js';
+import { OLD_MAX_CODE_POINTS, tooLongForFriendReason } from './limits.js';
 import { resolveIdentity } from './identity.js';
 import { audienceFor } from './account-proof.js';
 import { LEASE_LOST } from './lease.js';
@@ -348,9 +349,20 @@ export function createPublisher({
 
   // The pin of a notice (resolvePin), or why it cannot go now.
   function noticePin(to, payload) {
-    const never = neverAgain(store, payload, clock());
-    const pin = never ? null : friendPin(to);
-    return pin ?? { refusal: { status: 'not-sent', reason: never ?? 'not friends yet' } };
+    const now = clock();
+    const never = neverAgain(store, payload, now);
+    if (never) return { refusal: { status: 'not-sent', reason: never } };
+    const pin = friendPin(to);
+    if (!pin) return { refusal: { status: 'not-sent', reason: 'not friends yet' } };
+    // Recheck long-text capability at publish time so a queued or retried
+    // text over 500 code points does not go to a friend that stepped back
+    // to an older version (2026-12-31).
+    if (typeof payload.body === 'string' && [...payload.body].length > OLD_MAX_CODE_POINTS && !takesLong(store, to)) {
+      const target = pinnedAddress(store, to, { now }) ?? payload.toAddress ?? to;
+      const reason = tooLongForFriendReason(target);
+      return { refusal: { status: 'not-sent', reason, why: reason } };
+    }
+    return pin;
   }
 
   const mayBeOutHere = (messageId) => mayBeOut(store, messageId);
@@ -358,7 +370,13 @@ export function createPublisher({
   // "Not sent" only when every attempt so far was definitely refused.
   function settled(messageId, result) {
     if (result.status !== 'not-sent') return result;
-    return mayBeOutHere(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
+    if (mayBeOutHere(messageId) > 0) {
+      const reason = result.why
+        ? `an earlier attempt may have reached Google; ${result.why}`
+        : 'an earlier attempt may have reached Google';
+      return { status: 'unknown', reason };
+    }
+    return result.why ? { status: result.status, reason: result.reason } : result;
   }
 
   // Heyfleet's notice that a job waits (payload.waitsFor, core/tools.js
