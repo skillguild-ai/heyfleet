@@ -13,3 +13,10 @@ export const MAX_ANSWER_BYTES = 10240;
 // What an app counts: UTF-8 bytes. If one turns out to count the answer as it
 // travels, in JSON, this becomes Buffer.byteLength(JSON.stringify(text)) - 2.
 export const countBytes = (text) => Buffer.byteLength(text);
+
+// Refusal reason when a text over OLD_MAX_CODE_POINTS goes to a friend whose
+// newest matching card does not say `long` (shared by fresh send and outbox
+// retries; 2026-12-31).
+export const tooLongForFriendReason = (address) =>
+  `too long for ${address}: as far as Heyfleet knows, its version takes ${OLD_MAX_CODE_POINTS} characters. ` +
+  'Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.';

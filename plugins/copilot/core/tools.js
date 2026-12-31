@@ -16,7 +16,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { cleanText } from './clean-text.js';
-import { OLD_MAX_CODE_POINTS } from './limits.js';
+import { OLD_MAX_CODE_POINTS, tooLongForFriendReason } from './limits.js';
 import { cardKeys, getCard, takesJobs, takesLong } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
@@ -335,12 +335,7 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
   if ([...body].length > OLD_MAX_CODE_POINTS && !takesLong(store, friend.id)) {
     const versionLine = formatReceiverVersion({ live: true, ...peerVersion(store, friend.id) });
     return {
-      refused: notSent(
-        `too long for ${target.prefix}: as far as Heyfleet knows, its version takes ${OLD_MAX_CODE_POINTS} characters. ` +
-          'Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.',
-        null,
-        versionLine,
-      ),
+      refused: notSent(tooLongForFriendReason(target.prefix), null, versionLine),
     };
   }
   const receiverVersion = peerVersion(store, friend.id);
