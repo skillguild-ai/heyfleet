@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn as spawnProgram } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { main, startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
@@ -445,9 +445,9 @@ test('a mailroom that ran for steadyMs or longer is no problem when it ends, how
     assert.deepEqual(w.updates, []);
   });
 
-  // Exact steadyMs boundary driven by injected `now` (2026-12-31): running for
-  // steadyMs resets the counter and shows no problem; ending at steadyMs - 1
-  // twice in a row triggers Heyfleet problem.
+  // Exact steadyMs boundary and strictly longer runs driven by injected `now`
+  // (2026-12-31): running for steadyMs or longer resets the counter and shows
+  // no problem; ending at steadyMs - 1 twice in a row triggers Heyfleet problem.
   const steadyMs = 10_000;
   await withWorker(t, clock, { options: { steadyMs } }, async (after) => {
     after.child(1).end(1);
@@ -457,11 +457,15 @@ test('a mailroom that ran for steadyMs or longer is no problem when it ends, how
     second.end(1);
     await clock.tick(RESTART_MS);
     const third = after.child(3);
-    await clock.tick(steadyMs);
+    await clock.tick(steadyMs + 1);
     third.end(1);
     await clock.tick(RESTART_MS);
-    after.child(4);
-    assert.deepEqual(after.updates, [], 'running for steadyMs is no problem');
+    const fourth = after.child(4);
+    await clock.tick(steadyMs + 500);
+    fourth.end(1);
+    await clock.tick(RESTART_MS);
+    after.child(5);
+    assert.deepEqual(after.updates, [], 'running for steadyMs or longer is no problem');
   });
 
   await withWorker(t, clock, { options: { steadyMs } }, async (short) => {
@@ -545,6 +549,11 @@ test('the same line is logged again when it did not come for sameLineMs, and not
     child.stderr.write(`${line}\n`);
     await clock.settle();
     assert.deepEqual(w.logs, [line, line]);
+    // Strictly longer than sameLineMs: logged again (2026-12-31).
+    await clock.tick(sameLineMs + 1);
+    child.stderr.write(`${line}\n`);
+    await clock.settle();
+    assert.deepEqual(w.logs, [line, line, line], 'more than sameLineMs after the previous repeat is logged again');
   });
 });
 
@@ -742,28 +751,60 @@ async function withWholeWay(w, clock, update, fn) {
       return child;
     },
   });
-  assert.equal(children.length, 1, 'set-up: only the mailroom');
+  const mailDir = path.join(orcaDir(w.home), 'mail');
+  // Captured synchronously in worker.stop().then(...) before any extra ticks
+  // or close drains run, so shutdown ordering is observed at the exact moment
+  // worker.stop() fulfills (2026-12-31).
+  const captureStopState = () => ({
+    childExitCode: children[0]?.exitCode ?? null,
+    childSignalCode: children[0]?.signalCode ?? null,
+    closedTerminals: [...w.terminals.closed],
+    terminalExited: w.terminals.procs.map((p) => p.exitCode !== null || p.signalCode !== null),
+    mailEntries: fs.existsSync(mailDir) ? fs.readdirSync(mailDir) : [],
+  });
 
   let stoppedOnce = null;
   const stop = () => {
     stoppedOnce ??= (async () => {
       let done = false;
       let err = null;
-      worker.stop().then(() => { done = true; }, (e) => { err = e; done = true; });
+      let atStop = null;
+      worker.stop().then(
+        () => {
+          atStop = captureStopState();
+          done = true;
+        },
+        (e) => {
+          atStop = captureStopState();
+          err = e;
+          done = true;
+        },
+      );
       const finished = await clock.until(() => done, STOP_LIMIT_MS, {
         stepMs: 20,
         afterSettle: () => w.terminals.drainPendingCloses(),
       });
       assert.equal(finished, true, 'worker.stop() did not finish');
       if (err) throw err;
+      return atStop;
     })();
     return stoppedOnce;
   };
 
   try {
+    assert.equal(children.length, 1, 'set-up: only the mailroom');
     await fn({ updates, signals, stop });
   } finally {
     await stop();
+    // Even if a broken worker.stop() resolves early, finish reaping the
+    // in-process mailroom and any closing terminals before scratch() runs
+    // (2026-12-31).
+    await clock.until(
+      () => children.every((c) => c.exitCode !== null || c.signalCode !== null),
+      STOP_LIMIT_MS,
+      { stepMs: 20, afterSettle: () => w.terminals.drainPendingCloses() },
+    );
+    await w.terminals.drainPendingCloses();
   }
 }
 
@@ -862,15 +903,42 @@ describe('with a real notice', () => {
         assert.equal(proc.signalCode, null, 'set-up: terminal is still running before stop()');
         assert.deepEqual(w.terminals.closed, []);
 
-        await stop();
+        const atStop = await stop();
 
         assert.deepEqual(signals, ['SIGTERM'], 'main() stopped on SIGTERM without needing SIGKILL');
-        assert.deepEqual(w.terminals.closed, ['term-1'], 'deliverMail closed the terminal over the still-open worker pipe');
-        assert.ok(proc.exitCode !== null || proc.signalCode !== null, 'terminal process exited before worker.stop() resolved');
-        const mailDir = path.join(orcaDir(w.home), 'mail');
-        assert.deepEqual(fs.existsSync(mailDir) ? fs.readdirSync(mailDir) : [], [], 'deliverMail removed its run folder before stop() resolved');
+        assert.equal(atStop.childExitCode, 0, 'mailroom exited cleanly before worker.stop() resolved');
+        assert.equal(atStop.childSignalCode, null, 'mailroom exited without a signal before worker.stop() resolved');
+        assert.deepEqual(atStop.closedTerminals, ['term-1'], 'deliverMail closed the terminal over the still-open worker pipe before worker.stop() resolved');
+        assert.deepEqual(atStop.terminalExited, [true], 'terminal process exited before worker.stop() resolved');
+        assert.deepEqual(atStop.mailEntries, [], 'deliverMail removed its run folder before worker.stop() resolved');
       });
     });
+  });
+
+  // Tracks listeners added to a shared EventEmitter (process or process.stdin)
+  // during one test so assertions can verify zero leaks and `finally` can still
+  // remove any leaked listeners before subsequent tests run (2026-12-31).
+  function trackNewListeners(emitter, event) {
+    const before = new Set(emitter.rawListeners(event));
+    const beforeCount = emitter.listenerCount(event);
+    return {
+      beforeCount,
+      added: () => emitter.rawListeners(event).filter((fn) => !before.has(fn)),
+      cleanup() {
+        for (const fn of emitter.rawListeners(event)) {
+          if (!before.has(fn)) emitter.off(event, fn);
+        }
+      },
+    };
+  }
+
+  // Stub worker channel for tests that omit `deps.input` (using process.stdin),
+  // avoiding readline/workerChannel attaching its own listeners to process.stdin.
+  const stubChannel = (whenClosed = () => {}) => ({
+    whenClosed,
+    openTerminal: async () => ({ terminalId: null }),
+    closeTerminal: async () => {},
+    showStatus() {},
   });
 
   test('main() stops promptly when given an already-aborted signal', POSIX, async (t) => {
@@ -898,6 +966,241 @@ describe('with a real notice', () => {
         }
         await done.catch(() => {});
       }
+    });
+  });
+
+  // Listener cleanup across all competing shutdown sources of main() (2026-12-31):
+  // whichever shutdown path wins, main() leaves zero SIGTERM, input end, or
+  // AbortSignal abort listeners behind.
+  test('main() removes shutdown listeners on normal input EOF', POSIX, async (t) => {
+    const clock = ownClock(t);
+    await withHome(t, clock, {}, async (w) => {
+      const sigterm = trackNewListeners(process, 'SIGTERM');
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const stop = new AbortController();
+      let ended = false;
+      let err = null;
+      const done = main({
+        home: w.home, input, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
+        makePubSub: () => w.google.client('orca'),
+        signal: stop.signal,
+      }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
+      try {
+        assert.equal(
+          await clock.until(() => getEventListeners(stop.signal, 'abort').length === 1, 2000, { stepMs: 20 }),
+          true,
+          'set-up: main() registered its abort listener',
+        );
+        input.end();
+        assert.equal(await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 }), true, 'main() stopped on input EOF');
+        assert.equal(err, null);
+        assert.deepEqual(
+          {
+            sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
+            inputEnd: input.listenerCount('end'),
+            abort: getEventListeners(stop.signal, 'abort').length,
+          },
+          { sigterm: 0, inputEnd: 0, abort: 0 },
+          'normal EOF leaves no shutdown listeners behind',
+        );
+      } finally {
+        if (!ended) {
+          stop.abort();
+          input.end();
+          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
+        }
+        await done.catch(() => {});
+        sigterm.cleanup();
+      }
+    });
+  });
+
+  test('main() removes shutdown listeners on SIGTERM', POSIX, async (t) => {
+    const clock = ownClock(t);
+    await withHome(t, clock, {}, async (w) => {
+      const sigterm = trackNewListeners(process, 'SIGTERM');
+      const stdinEnd = trackNewListeners(process.stdin, 'end');
+      const output = new PassThrough();
+      const stop = new AbortController();
+      let ended = false;
+      let err = null;
+      const done = main({
+        home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
+        makePubSub: () => w.google.client('orca'),
+        channel: stubChannel(),
+        signal: stop.signal,
+      }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
+      try {
+        assert.equal(
+          await clock.until(() => sigterm.added().length === 1 && getEventListeners(stop.signal, 'abort').length === 1, 2000, { stepMs: 20 }),
+          true,
+          'set-up: main() registered SIGTERM and abort listeners',
+        );
+        // Invoke only main()'s newly registered raw listener (not process.emit)
+        // so any pre-existing SIGTERM handlers owned by the test runner are untouched.
+        sigterm.added()[0]();
+        assert.equal(await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 }), true, 'main() stopped on SIGTERM');
+        assert.equal(err, null);
+        assert.deepEqual(
+          {
+            sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
+            stdinEnd: process.stdin.listenerCount('end') - stdinEnd.beforeCount,
+            abort: getEventListeners(stop.signal, 'abort').length,
+          },
+          { sigterm: 0, stdinEnd: 0, abort: 0 },
+          'SIGTERM leaves no shutdown listeners behind',
+        );
+      } finally {
+        if (!ended) {
+          stop.abort();
+          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
+        }
+        await done.catch(() => {});
+        sigterm.cleanup();
+        stdinEnd.cleanup();
+      }
+    });
+  });
+
+  test('main() removes shutdown listeners on an already-aborted signal without injected input', POSIX, async (t) => {
+    const clock = ownClock(t);
+    await withHome(t, clock, {}, async (w) => {
+      const sigterm = trackNewListeners(process, 'SIGTERM');
+      const stdinEnd = trackNewListeners(process.stdin, 'end');
+      const output = new PassThrough();
+      const stop = new AbortController();
+      stop.abort();
+      let ended = false;
+      let err = null;
+      const done = main({
+        home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
+        makePubSub: () => w.google.client('orca'),
+        channel: stubChannel(),
+        signal: stop.signal,
+      }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
+      try {
+        assert.equal(await clock.until(() => ended, 1000, { stepMs: 20 }), true, 'main() stopped promptly on already-aborted signal');
+        assert.equal(err, null);
+        assert.deepEqual(
+          {
+            sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
+            stdinEnd: process.stdin.listenerCount('end') - stdinEnd.beforeCount,
+            abort: getEventListeners(stop.signal, 'abort').length,
+          },
+          { sigterm: 0, stdinEnd: 0, abort: 0 },
+          'already-aborted signal leaves no shutdown listeners behind',
+        );
+      } finally {
+        if (!ended) {
+          for (const fn of sigterm.added()) fn();
+          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
+        }
+        await done.catch(() => {});
+        sigterm.cleanup();
+        stdinEnd.cleanup();
+      }
+    });
+  });
+
+  test('main() removes shutdown listeners when signal aborts after startup without injected input', POSIX, async (t) => {
+    const clock = ownClock(t);
+    await withHome(t, clock, {}, async (w) => {
+      const sigterm = trackNewListeners(process, 'SIGTERM');
+      const stdinEnd = trackNewListeners(process.stdin, 'end');
+      const output = new PassThrough();
+      const stop = new AbortController();
+      let ended = false;
+      let err = null;
+      const done = main({
+        home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
+        makePubSub: () => w.google.client('orca'),
+        channel: stubChannel(),
+        signal: stop.signal,
+      }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
+      try {
+        assert.equal(
+          await clock.until(() => sigterm.added().length === 1 && getEventListeners(stop.signal, 'abort').length === 1, 2000, { stepMs: 20 }),
+          true,
+          'set-up: main() registered SIGTERM and abort listeners',
+        );
+        stop.abort();
+        assert.equal(await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 }), true, 'main() stopped on later signal abort');
+        assert.equal(err, null);
+        assert.deepEqual(
+          {
+            sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
+            stdinEnd: process.stdin.listenerCount('end') - stdinEnd.beforeCount,
+            abort: getEventListeners(stop.signal, 'abort').length,
+          },
+          { sigterm: 0, stdinEnd: 0, abort: 0 },
+          'later signal abort leaves no shutdown listeners behind',
+        );
+      } finally {
+        if (!ended) {
+          for (const fn of sigterm.added()) fn();
+          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
+        }
+        await done.catch(() => {});
+        sigterm.cleanup();
+        stdinEnd.cleanup();
+      }
+    });
+  });
+
+  test('main() removes shutdown listeners when channel.whenClosed fires synchronously', POSIX, async (t) => {
+    const clock = ownClock(t);
+    await withHome(t, clock, {}, async (w) => {
+      const runCase = async ({ injectInput }) => {
+        const sigterm = trackNewListeners(process, 'SIGTERM');
+        const stdinEnd = trackNewListeners(process.stdin, 'end');
+        const input = injectInput ? new PassThrough() : undefined;
+        const output = new PassThrough();
+        const stop = new AbortController();
+        let ended = false;
+        let err = null;
+        const done = main({
+          home: w.home,
+          ...(input ? { input } : {}),
+          output,
+          orca: w.orca,
+          orcaBin: w.bin.bin,
+          tokens: TOKENS,
+          certs,
+          makePubSub: () => w.google.client('orca'),
+          channel: stubChannel((fn) => fn()),
+          signal: stop.signal,
+        }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
+        try {
+          assert.equal(await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 }), true, 'main() stopped on synchronous channel.whenClosed');
+          assert.equal(err, null);
+          return {
+            sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
+            end: input ? input.listenerCount('end') : process.stdin.listenerCount('end') - stdinEnd.beforeCount,
+            abort: getEventListeners(stop.signal, 'abort').length,
+          };
+        } finally {
+          if (!ended) {
+            stop.abort();
+            input?.end();
+            await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
+          }
+          await done.catch(() => {});
+          sigterm.cleanup();
+          stdinEnd.cleanup();
+        }
+      };
+
+      const withoutInput = await runCase({ injectInput: false });
+      const withInput = await runCase({ injectInput: true });
+      assert.deepEqual(
+        { withoutInput, withInput },
+        {
+          withoutInput: { sigterm: 0, end: 0, abort: 0 },
+          withInput: { sigterm: 0, end: 0, abort: 0 },
+        },
+        'synchronous channel.whenClosed leaves no shutdown listeners behind',
+      );
     });
   });
 
