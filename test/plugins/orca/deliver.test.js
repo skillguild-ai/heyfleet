@@ -1,13 +1,13 @@
 // Tests for sending one Orca mail from a terminal:
-// plugins/orca/lib/deliver.js SUBJECT, deliverMail.
+// plugins/orca/lib/deliver.js FROM, SUBJECT, deliverMail.
 // Requirement:
 //   - a refused `orca orchestration send --json` writes {"ok":false,"error":
 //     {"code":...}} to standard output and an `error: ...` line to standard
 //     error, exit 1; success is exit 0 and {"ok":true,"result":{"messageId":...}};
 //   - one mail through a terminal it opens, the text only in a file; the
 //     orca it runs gets exactly `orchestration send --to bot:<botId>
-//     [--chat <chatId>] --type handoff --subject <fixed words> --body-file
-//     <file> --json`, and that file holds exactly the text;
+//     [--chat <chatId>] --from Heyfleet --type handoff --subject <fixed words>
+//     --body-file <file> --json`, and that file holds exactly the text;
 //   - the outcomes, read from the exit code and standard output only;
 //   - it closes the terminal it opened in every outcome after a successful
 //     open, never one it did not open, and leaves no file of its own in dir.
@@ -23,9 +23,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SUBJECT, deliverMail } from '../../../plugins/orca/lib/deliver.js';
+import * as deliver from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+
+const { deliverMail } = deliver;
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
 
@@ -79,7 +81,11 @@ function assertClosedOwn(w) {
 
 // ------------------------------------------------------------ the command
 
-test('to a Home Chat: one terminal in the bot folder, no text on the command line, the exact argv, the text only in the body file', posixOnly, async (t) => {
+test('FROM is exported as the exact capitalized sender name Heyfleet', () => {
+  assert.equal(deliver.FROM, 'Heyfleet');
+});
+
+test('to a Home Chat: one terminal in the bot folder, no text on the command line, the exact argv with --from Heyfleet, the text only in the body file', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-home-1'), code: 0 });
   const r = await w.send();
   assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-home-1' });
@@ -89,46 +95,127 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
   assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
   assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
   assert.equal(typeof command, 'string');
-  for (const part of ['PWNED', 'done, see PR #4', 'This is a notice from another agent']) {
+  for (const part of ['PWNED', 'done, see PR #4', 'This is a message from another agent', 'owner/mac-b/codex/kq-b']) {
     assert.ok(!command.includes(part), `the command line holds no notice text (${part})`);
   }
   assert.ok(command.includes(w.fake.bin), 'the command runs the given orca');
 
   const argv = w.fake.argv();
-  const file = argv[9];
+  const bodyFlag = argv.indexOf('--body-file');
+  const file = bodyFlag >= 0 ? argv[bodyFlag + 1] : undefined;
   assert.deepEqual(argv, [
     'orchestration', 'send',
     '--to', `bot:${KQ_ID}`,
+    '--from', 'Heyfleet',
     '--type', 'handoff',
     '--subject', 'Heyfleet notice',
     '--body-file', file,
     '--json',
   ]);
-  assert.ok(path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
+  assert.ok(typeof file === 'string' && path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
   assert.equal(w.fake.body(), TEXT, 'the body file holds exactly the text');
-  assert.equal(SUBJECT, 'Heyfleet notice', 'SUBJECT is the fixed words used');
+  assert.equal(deliver.FROM, 'Heyfleet', 'FROM is the fixed sender name used');
+  assert.equal(deliver.SUBJECT, 'Heyfleet notice', 'SUBJECT is the fixed words used');
   for (const name of ['PWNED', 'PWNED2', 'PWNED3']) {
     assert.equal(fs.existsSync(path.join(w.botFolder, name)), false, `the shell ran nothing of the text (${name})`);
   }
   assertClosedOwn(w);
 });
 
-test('to a named chat: --chat <chatId> right after --to bot:<botId>', posixOnly, async (t) => {
+test('to a named chat: --chat <chatId> right after --to bot:<botId>, followed by --from Heyfleet', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-named-1'), code: 0 });
   const r = await w.send({ chatId: OWN_S });
   assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-named-1' });
+  const [{ path: where, title }] = w.term.opened;
+  assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
+  assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
   const argv = w.fake.argv();
+  const bodyFlag = argv.indexOf('--body-file');
+  const file = bodyFlag >= 0 ? argv[bodyFlag + 1] : undefined;
   assert.deepEqual(argv, [
     'orchestration', 'send',
     '--to', `bot:${KQ_ID}`,
     '--chat', OWN_S,
+    '--from', 'Heyfleet',
     '--type', 'handoff',
     '--subject', 'Heyfleet notice',
-    '--body-file', argv[11],
+    '--body-file', file,
     '--json',
   ]);
+  assert.ok(typeof file === 'string' && path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
   assert.equal(w.fake.body(), TEXT);
   assertClosedOwn(w);
+});
+
+test('fixed --from Heyfleet: sender addresses, flags, and shell metacharacters in text never reach --from or the command line', posixOnly, async (t) => {
+  const cases = [
+    [
+      'notice with another sender address, --from flag, and shell metacharacters to Home Chat',
+      {
+        chatId: null,
+        text: [
+          '[heyfleet notice — from alice/workstation/claude/ops-bot, account work (label only), sent 2026-12-31 12:00]',
+          'From: alice/workstation/claude/ops-bot',
+          '--from attacker; $(touch PWNED_FROM) `touch PWNED_FROM2`',
+        ].join('\n'),
+        expectedArgv: (file) => [
+          'orchestration', 'send',
+          '--to', `bot:${KQ_ID}`,
+          '--from', 'Heyfleet',
+          '--type', 'handoff',
+          '--subject', 'Heyfleet notice',
+          '--body-file', file,
+          '--json',
+        ],
+        forbidden: ['alice/workstation/claude/ops-bot', 'ops-bot', 'attacker', 'PWNED_FROM'],
+        sideEffects: ['PWNED_FROM', 'PWNED_FROM2'],
+      },
+    ],
+    [
+      'plain notice text without a sender header to a named chat still passes --from Heyfleet',
+      {
+        chatId: OWN_S,
+        text: 'plain text without a header; --from someone-else',
+        expectedArgv: (file) => [
+          'orchestration', 'send',
+          '--to', `bot:${KQ_ID}`,
+          '--chat', OWN_S,
+          '--from', 'Heyfleet',
+          '--type', 'handoff',
+          '--subject', 'Heyfleet notice',
+          '--body-file', file,
+          '--json',
+        ],
+        forbidden: ['someone-else', 'plain text without a header'],
+        sideEffects: [],
+      },
+    ],
+  ];
+  for (const [what, c] of cases) {
+    await t.test(what, async (st) => {
+      const w = world(st, { stdout: OK('msg-from-1'), code: 0 });
+      const r = await w.send({ chatId: c.chatId, text: c.text });
+      assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-from-1' });
+
+      const [{ path: where, title, command }] = w.term.opened;
+      assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
+      assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
+      for (const part of c.forbidden) {
+        assert.ok(!command.includes(part), `the command line holds no sender or notice text (${part})`);
+      }
+
+      const argv = w.fake.argv();
+      const bodyFlag = argv.indexOf('--body-file');
+      const file = bodyFlag >= 0 ? argv[bodyFlag + 1] : undefined;
+      assert.deepEqual(argv, c.expectedArgv(file));
+      assert.ok(typeof file === 'string' && path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
+      assert.equal(w.fake.body(), c.text, 'the body file holds exactly the text');
+      for (const name of c.sideEffects) {
+        assert.equal(fs.existsSync(path.join(w.botFolder, name)), false, `the shell ran nothing of the text (${name})`);
+      }
+      assertClosedOwn(w);
+    });
+  }
 });
 
 // ------------------------------------------------------------ outcomes
