@@ -40,8 +40,9 @@
 // lifetime that ran in another process). SQLite's busy timeout is native and
 // stays real; so do the clocks of the writer, this process and the new Stop,
 // except that in the "1 s before" test the new Stop's Date.now() is held until
-// the test has seen its first try to arm (HELD_CLOCK). ownLifetime() and the
-// test with no writer have waiter 1 on that clock too.
+// the test has seen its first try to arm (HELD_CLOCK). The test with no
+// writer has waiter 1 on that clock too. ownLifetime() drives both waiters'
+// clocks and uses a separate barrier described with those tests.
 //
 // Why waiter 1 is paused (SIGSTOP) for a moment: when the writer lets go,
 // waiter 1's cleanup and the new Stop's waiter both wait on the lock, and
@@ -64,6 +65,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { on } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { setChat } from '../../core/chats.js';
 import {
@@ -110,14 +113,10 @@ const GIVE_UP_LIMIT = 20_000;
 // one). On "end" it says "last look" and moves its clock that last millisecond;
 // when that look's BEGIN IMMEDIATE then fails with SQLITE_BUSY, it says "last
 // look gave up on the lock".
-// With heldAt, its Date.now() stands still at that time until its first
-// setTimeout, which is the sleep after its first try to arm: that try reads
-// heldAt however late the process starts. Then it says "first try over" and the
-// clock runs on from there.
 // It says its start and its end as its own Date.now() reads them.
 const WAITER_CHILD = `
 import { waiter } from ${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)};
-const { chat, lifetimeMs, pollMs, handClock, heldAt } = JSON.parse(process.env.ISSUE63_WAITER);
+const { chat, lifetimeMs, pollMs, handClock } = JSON.parse(process.env.ISSUE63_WAITER);
 if (handClock) {
   const { mock } = await import('node:test');
   const { DatabaseSync } = await import('node:sqlite');
@@ -145,16 +144,6 @@ if (handClock) {
       }
       throw error;
     }
-  };
-}
-if (heldAt !== undefined) {
-  const { now } = Date;
-  const { setTimeout } = globalThis;
-  let ahead = null; // this clock less the real one, once it runs
-  Date.now = () => (ahead === null ? heldAt : now() + ahead);
-  globalThis.setTimeout = (...args) => {
-    if (ahead === null) { ahead = heldAt - now(); console.log('first try over'); }
-    return setTimeout(...args);
   };
 }
 const stop = new AbortController();
@@ -595,81 +584,222 @@ test('while waiter 1 is alive in its last minute and has not cleared its record,
   assert.deepEqual(others, [], `every read named waiter 1 (pid ${w1.pid}); the new waiter is pid ${w2.pid}`);
 });
 
-// C: a waiter's lifetime counts from its own start. The new Stop is a child
-// with a 12 s lifetime and a 1 s poll. It is the home chat's waiter, so it
-// renews at the end of its own lifetime. The child prints Date.now() just
-// before it calls waiter() and when that ends; the renewal must come 12 s after
-// the start and well before 12 s from the writer's release: no arm is possible
-// before the release, so a lifetime counted from the arm would come later than
-// that. The release is 3.2 s or more after the start; a busy machine gets three
-// quarters of it. Waiter 1 is on the hand clock, as in probe(). Two starts:
-// - during waiter 1's busy last look: its store open and its arm wait on the
-//   writer's lock, then on waiter 1;
-// - before waiter 1's deadline, before the lock: it opens the store at once and
-//   then waits, polling, for waiter 1 (its polls meet the lock too). Its first
-//   try reads waiter 1's record with FIRST_TRY_LEFT ms left, less than one poll
-//   (heldAt, see WAITER_CHILD).
-async function ownLifetime(t, { duringBusyLook }) {
-  const { ctx, db, env, P, waiterChild, armed } = await homeChat(t);
-  const lockOwner = await writer(t, ctx, env);
-  const OWN_LIFE = 12_000;
-  const second = (extra) => waiterChild({ lifetimeMs: OWN_LIFE, pollMs: STOP_POLL, ...extra });
+// Each waiter still has its own process and real pid. The worker thread runs
+// the waiter with a hand clock and a zero SQLite busy timeout. After waiter 1's
+// last look gets SQLITE_BUSY from the real database, it holds that error until
+// the test lets the look finish. The child can relay messages while its thread
+// is blocked, so this needs no process pause or platform-specific signal.
+const LIFETIME_CHILD = `
+import { DatabaseSync } from 'node:sqlite';
+import { mock } from 'node:test';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
-  const w1 = await waiterOne({ waiterChild, armed });
-  let w2 = null;
-  if (!duringBusyLook) {
-    w2 = second({ heldAt: JSON.parse(db.store.getState(WAITER_KEY)).until - FIRST_TRY_LEFT });
-    await said(w2, 'the new waiter, which must wait for waiter 1,', 'first try over');
-    assert.equal(recordPid(db), w1.pid, 'set-up: the new waiter did not arm at its first try');
+if (isMainThread) {
+  const options = JSON.parse(process.env.HEYFLEET_TEST_WAITER);
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const worker = new Worker(new URL(import.meta.url), {
+    execArgv: [], workerData: { ...options, gate: options.holdLastLook ? gate : null },
+  });
+  process.on('message', (command) => {
+    if (command === 'resume') {
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+    } else {
+      worker.postMessage(command);
+    }
+  });
+  worker.on('message', (event) => {
+    if (!event.result) {
+      process.send(event);
+      return;
+    }
+    process.exitCode = event.result.code;
+    if (event.result.stderr) process.stderr.write(event.result.stderr);
+    process.send(event, () => process.disconnect());
+  });
+} else {
+  const { waiter } = await import(${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)});
+  const { input, startAt, lifetimeMs, pollMs, gate } = workerData;
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startAt });
+
+  let transactions = 0;
+  let busy = [];
+  let busyTimeout;
+  let result = null;
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (sql) {
+    const open = sql.startsWith('BEGIN IMMEDIATE;');
+    const transaction = sql === 'BEGIN IMMEDIATE';
+    if (open) busyTimeout = this.prepare('PRAGMA busy_timeout').get().timeout;
+    if (transaction) transactions += 1;
+    try {
+      return exec.call(this, sql);
+    } catch (error) {
+      if ((error.errcode & 0xff) === 5 && (open || transaction)) {
+        busy.push(open ? 'open' : 'transaction');
+        if (gate && transaction) {
+          parentPort.postMessage({ type: 'busy last look', at: Date.now() });
+          Atomics.wait(gate, 0, 0);
+        }
+      }
+      throw error;
+    }
+  };
+
+  // Let the waiter's promise continuations run before reporting what this
+  // clock step did. A missing wake or an unexpected exit is visible here.
+  function checkpoint() {
+    setImmediate(() => {
+      parentPort.postMessage({ type: 'checkpoint', busy, busyTimeout, transactions, result });
+      busy = [];
+      if (result) parentPort.close();
+    });
   }
-  const lockedAt = await lockOwner.lock();
-  const lastLookAt = await endLifetime(w1, lockedAt);
-  await sleepUntil(lockedAt + 1000);
-  assert.ok(w1.running(), `set-up: the writer took the lock before waiter 1's last look (waiter 1 ended: ${JSON.stringify(w1.exit)})`);
+  parentPort.on('message', (ms) => {
+    mock.timers.tick(ms);
+    checkpoint();
+  });
+  waiter({
+    env: process.env, home: process.env.HOME, input, parentPid: process.ppid,
+    lifetimeMs, pollMs, busyTimeoutMs: 0,
+  }).then(({ code, stderr }) => { result = { code, stderr, at: Date.now() }; });
+  checkpoint();
+}
+`;
+const lifetimeChildUrl = `data:text/javascript,${encodeURIComponent(LIFETIME_CHILD)}`;
 
-  if (duringBusyLook) {
-    await sleepUntil(lastLookAt + 2500);
-    w2 = second();
-  }
-  const printed = (name) => Number(new RegExp(`^${name} (\\d+)$`, 'm').exec(w2.stdout)?.[1]);
-  await until(() => Number.isFinite(printed('start')) || !w2.running(), 5000);
-  const startSeenAt = Date.now(); // at or after its start, on this process's clock
-  const gaveUpAt = await said(w1, 'waiter 1', GAVE_UP, GIVE_UP_LIMIT);
-  // HOLD ms after the lock when nothing is slow, but not before waiter 1's last
-  // look gave up, nor before the new waiter has waited over 3 s.
-  await sleepUntil(Math.max(lastLookAt + HOLD - LOCK_BEFORE_LAST, gaveUpAt, startSeenAt + 3200));
-  await lockOwner.release();
-
-  const ok = await until(() => recordPid(db) === w2.pid || !w2.running(), 8000);
-  assert.ok(ok && recordPid(db) === w2.pid, `the new waiter arms once waiter 1 is done (record ${recordPid(db)}, new waiter ${w2.pid}, exit ${JSON.stringify(w2.exit)}, stderr ${JSON.stringify(w2.stderr)})`);
-  const waited = Date.now() - startSeenAt;
-  const start = printed('start');
-  assert.ok(Number.isFinite(start), `set-up: the new waiter printed its start (${JSON.stringify(w2.stdout)})`);
-  assert.ok(waited >= 3000, `set-up: it waited at least 3 s before it armed (${waited} ms)`);
-  // The new record does not mean waiter 1's exit event has come in yet.
-  await within(w1.exited, 5000, 'waiter 1 to end');
-  assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
-  assert.ok(!w1.stderr.includes('heyfleet:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
-
-  await within(w2.exited, OWN_LIFE + 5000, 'the new waiter to renew');
-  await until(() => Number.isFinite(printed('end')), 1000); // its last output can come in after its exit
-  const at = printed('end') - start;
-  assert.equal(w2.exit.code, 2, `the home chat's waiter renews: exit 2 (stderr ${JSON.stringify(w2.stderr)})`);
-  assert.equal(w2.stderr, P.RENEW_LINE + '\n', 'with RENEW_LINE');
-  const locked = lockOwner.sentAt - startSeenAt;
-  assert.ok(locked >= 3000, `set-up: the writer let go at least 3 s after the start (${locked} ms)`);
-  const latest = OWN_LIFE + Math.round(locked * 0.75);
-  assert.ok(
-    at >= OWN_LIFE && at <= latest,
-    `it renewed ${at} ms after its own start; expected ${OWN_LIFE} to ${latest} ms (it armed about ${waited} ms after its start; counted from the arm it would be about ${waited + OWN_LIFE} ms)`,
-  );
+function lifetimeChild(t, name, env, options) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', 'await import(process.argv[1])', lifetimeChildUrl], {
+    cwd: repoRoot,
+    env: { ...env, HEYFLEET_TEST_WAITER: JSON.stringify({ input: stopInput(CHAT), ...options }) },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    signal: t.signal,
+  });
+  const events = on(child, 'message', { close: ['close'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal, stderr })));
+  const receive = async (type = 'checkpoint') => {
+    const { value: [event] = [] } = await events.next();
+    assert.equal(event?.type, type, `${name}: expected ${type}, got ${JSON.stringify(event)} (stderr ${JSON.stringify(stderr)})`);
+    if (type === 'checkpoint') {
+      assert.equal(event.busyTimeout, 0, `${name}: SQLite busy timeout ${event.busyTimeout} ms (stderr ${JSON.stringify(event.result?.stderr ?? stderr)})`);
+    }
+    return event;
+  };
+  return {
+    pid: child.pid,
+    receive,
+    advance(ms, type) {
+      child.send(ms);
+      return receive(type);
+    },
+    resume() { child.send('resume'); },
+    exited,
+    async destroy() {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+      await events.return();
+    },
+  };
 }
 
-test('a waiter started during waiter 1\'s busy last look, which waited before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', { timeout: 120_000 }, async (t) => {
+// C: the new Stop begins either during the busy last look or with 500 ms
+// left before that look, inside the old waiter's final poll. Keep the write
+// lock held through three seconds on the new waiter's clock. After releasing
+// it, give the new waiter a chance to see the still-live holder. Then let the
+// old waiter clear its record. The new one must arm and renew exactly 12 s
+// from its own start, independent of all the time it spent waiting to arm.
+async function ownLifetime(t, { duringBusyLook }) {
+  const { ctx, db, env, P } = await homeChat(t);
+  const writer = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
+  const OWN_LIFE = 12_000;
+  const startAt = Date.UTC(2026, 11, 30);
+  const oldDeadline = startAt + LIFE;
+  const newStart = duringBusyLook ? oldDeadline : oldDeadline - FIRST_TRY_LEFT;
+  const w1 = lifetimeChild(t, 'waiter 1', env, { ...ONE_LOOK, startAt, holdLastLook: true });
+  let w2;
+  const startSecond = () => lifetimeChild(t, 'waiter 2', { ...env, CLAUDE_CODE_HOST_SESSION_ID: NEW_STOP }, {
+    startAt: newStart, lifetimeMs: OWN_LIFE, pollMs: STOP_POLL,
+  });
+  const checkWaiting = ({ result }, phase) => {
+    assert.equal(result, null, `waiter 2 must still be waiting ${phase} (result ${JSON.stringify(result)})`);
+    assert.equal(recordPid(db), w1.pid, `waiter 1 still owns the record ${phase}`);
+  };
+  const checkedOwner = () => JSON.parse(db.store.getState(CHAT_PROC_KEY) ?? 'null')?.local;
+
+  try {
+    const armed = await w1.receive();
+    assert.equal(armed.result, null, 'waiter 1 is still listening');
+    assert.deepEqual(JSON.parse(db.store.getState(WAITER_KEY)), { pid: w1.pid, until: oldDeadline }, 'waiter 1 armed');
+
+    const lastPoll = await w1.advance(LIFE - FIRST_TRY_LEFT);
+    assert.equal(lastPoll.result, null, 'waiter 1 still sleeps at the start of its last 500 ms');
+    assert.equal(lastPoll.transactions, armed.transactions, 'waiter 1 has yet to make its last look');
+    if (!duringBusyLook) {
+      w2 = startSecond();
+      const firstTry = await w2.receive();
+      checkWaiting(firstTry, 'at its first try, 500 ms before the old deadline');
+      assert.deepEqual(firstTry.busy, [], 'the first try did not meet the write lock');
+      assert.equal(checkedOwner(), NEW_STOP, 'waiter 2 opened the store and tried to arm before the writer locked it');
+    }
+
+    writer.exec('BEGIN IMMEDIATE');
+    const nearly = await w1.advance(FIRST_TRY_LEFT - 1);
+    assert.equal(nearly.result, null, 'waiter 1 still sleeps 1 ms before its deadline');
+    assert.equal(nearly.transactions, armed.transactions, 'waiter 1 did not look just before its deadline');
+    const lastLook = await w1.advance(1, 'busy last look');
+    assert.equal(lastLook.at, oldDeadline, 'waiter 1 reached its busy last look at the deadline');
+
+    if (duringBusyLook) {
+      w2 = startSecond();
+      const firstTry = await w2.receive();
+      checkWaiting(firstTry, 'while waiter 1 is still in its last look and the writer holds the lock');
+      assert.deepEqual(firstTry.busy, ['open'], 'waiter 2 got SQLITE_BUSY opening the store during waiter 1\'s last look');
+    }
+    const firstRetry = await w2.advance(STOP_POLL);
+    checkWaiting(firstRetry, 'at its first retry with the writer still holding the lock');
+    assert.deepEqual(firstRetry.busy, [duringBusyLook ? 'open' : 'transaction'], 'waiter 2 got SQLITE_BUSY on its first retry');
+    let blocked = firstRetry;
+    for (let elapsed = 2000; elapsed <= 3000; elapsed += STOP_POLL) {
+      blocked = await w2.advance(STOP_POLL);
+      checkWaiting(blocked, `at ${elapsed} ms with the writer still holding the lock`);
+      assert.ok(blocked.busy.length, `waiter 2 got SQLITE_BUSY at ${elapsed} ms`);
+    }
+
+    writer.exec('COMMIT');
+    const unlocked = await w2.advance(STOP_POLL);
+    checkWaiting(unlocked, 'at 4000 ms, after the lock is released but waiter 1 still lives');
+    assert.deepEqual(unlocked.busy, [], 'the retry after release did not meet the write lock');
+    assert.ok(unlocked.transactions > blocked.transactions, 'waiter 2 made an unlocked transaction before waiter 1 was allowed to finish');
+    assert.equal(checkedOwner(), NEW_STOP, 'waiter 2 tried to arm after the lock was released');
+
+    w1.resume();
+    assert.deepEqual((await w1.receive()).result, { code: 0, stderr: '', at: oldDeadline }, 'waiter 1 ends quietly after its busy last look');
+    assert.deepEqual(await w1.exited, { code: 0, signal: null, stderr: '' }, 'waiter 1 exits with no hint or renewal line');
+    assert.equal(recordPid(db), null, 'waiter 1 cleared its record');
+
+    assert.equal((await w2.advance(STOP_POLL)).result, null, 'waiter 2 is still listening at 5000 ms');
+    assert.equal(recordPid(db), w2.pid, 'waiter 2 arms on its first poll after waiter 1 is gone');
+    for (let elapsed = 6000; elapsed < OWN_LIFE; elapsed += STOP_POLL) {
+      const { result } = await w2.advance(STOP_POLL);
+      assert.equal(result, null, `waiter 2 has not renewed at ${elapsed} ms (result ${JSON.stringify(result)})`);
+    }
+    assert.equal((await w2.advance(STOP_POLL - 1)).result, null, 'waiter 2 is still pending 1 ms before its own deadline');
+    const stderr = P.RENEW_LINE + '\n';
+    assert.deepEqual((await w2.advance(1)).result, { code: 2, stderr, at: newStart + OWN_LIFE }, 'waiter 2 renews at 12000 ms from its start');
+    assert.deepEqual(await w2.exited, { code: 2, signal: null, stderr }, 'the home waiter exits 2 with the renewal line');
+  } finally {
+    await Promise.all([w1.destroy(), w2?.destroy()]);
+    writer.close();
+  }
+}
+
+test('a waiter started during waiter 1\'s busy last look renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
   await ownLifetime(t, { duringBusyLook: true });
 });
 
-test('a waiter started 1 s before waiter 1\'s deadline, which waited for waiter 1 before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
+test('a waiter started in waiter 1\'s last poll before the lock renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
   await ownLifetime(t, { duringBusyLook: false });
 });
 
