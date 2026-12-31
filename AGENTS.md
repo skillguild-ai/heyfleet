@@ -10,7 +10,7 @@
 - The same holds when one of these points has to change, small or big, also in the middle of the work and after a review finding. Only that part waits. A review is not a yes.
 - Decide the rest yourself. Write a decision that somebody may ask about into the change's `design.md`, under Decisions, or into `docs/design.md` when there is no change folder: what, why, its drawbacks, what else was possible, the date, and who decided, `AI` or `maintainer`.
 - Do not edit `openspec/specs/` by hand. New or changed requirements enter by archiving a change. Only a Purpose or a typing error may be corrected directly.
-- Archive the change before final review approval, as part of the pull request that finishes it, so the final reviewed commit is identical to the merged commit. Never add an archive commit after review approval. `npm run spec:validate` checks the main specs (`validate --specs`) and validates open changes strictly (`validate --changes --strict`); it does not check the archive.
+- Archive the change before final review approval, as part of the pull request that finishes it, so the pull request head at merge matches the reviewed head. Never add an archive commit after review approval. Run `npm run spec:validate` while the change is still open, before archiving it: `npm run spec:validate` runs `validate --all` (checking main specs, open changes, and lifecycle config) and `validate --changes --strict` (strict validation on open changes); it does not check `openspec/changes/archive/`.
 - A repair that makes the code do what the spec already says needs no change folder.
 
 ## Tests
@@ -23,12 +23,12 @@
 ## Review and merge
 
 - Every pull request (including docs, configuration, version bumps, and reverts) needs an independent review from a different company's model or reviewer before merge.
-- Record the approval publicly on the pull request at the exact 7-character head commit SHA being approved, after all review findings and checks are settled.
-- Merge only with green CI checks and `--match-head-commit <reviewed head sha>`. Any commit pushed after approval invalidates that review record and needs a fresh review at the new head.
+- Record the approval publicly on the pull request using the 7-character prefix of the exact head commit SHA being approved, after all review findings and checks are settled.
+- Merge only when the pull request head equals that reviewed head, with green CI checks and `gh pr merge --match-head-commit <full 40-character reviewed head sha>` (a squash merge writes a new commit on `main`, while `--match-head-commit` locks the pull request head). Any commit pushed after approval invalidates that review record and needs a fresh review at the new head.
 
 ## Commands and copies
 
-- Run `npm test` for unit tests and `npm run spec:validate` to check the specs and open changes.
+- Run `npm test` for unit tests and `npm run spec:validate` to check the specs, lifecycle config, and open changes (run it while a change is still open, before archiving it, so open changes get full `--strict` validation before merging into `openspec/specs/`).
 - Run `npm run test:live` only when asked.
 - Run OpenSpec only through `node scripts/openspec.js`, which switches its usage statistics off.
 - Edit shared code in `core/` only. Never edit `plugins/*/core/` by hand; run `npm run build` to regenerate the byte-identical plugin copies and verify them with `test/build.test.js`.
