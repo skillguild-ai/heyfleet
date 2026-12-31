@@ -45,7 +45,7 @@ import { lines as wakeLines } from './wake-lines.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
 import { openStore } from '../../../core/store.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -354,6 +354,7 @@ test('isAppServer: only the app\'s bundled codex, with the word app-server, and 
 });
 
 test('lookUpProcess: this process gives its executable, its words and a start time; a pid that is not running gives null', { skip: process.platform === 'win32', timeout: 30_000 }, async () => {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   const look = lookUpProcess(process.pid);
   assert.ok(look, 'a look');
   assert.equal(typeof look.executable, 'string');

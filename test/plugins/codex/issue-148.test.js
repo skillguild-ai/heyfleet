@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { scratch } from '../../core/helpers/procs.js';
+import { scratch, requireProcessList } from '../../core/helpers/procs.js';
 import { scriptsDir } from './helpers.js';
 
 const LAUNCHER = path.join(scriptsDir, 'run-node.sh');
@@ -78,6 +78,7 @@ function hostFallbackHasNode26() {
 // ============================================================ /bin/ps in Codex gate
 
 test('Codex gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
+  requireProcessList({ tool: 'ps', pids: [process.pid, process.ppid] });
   const s = scratch(t, 'issue148-codex-gate-');
   const probe = path.join(s.dir, 'probe.mjs');
   const exitedPid = spawnSync(REAL_NODE, ['-e', '']).pid;

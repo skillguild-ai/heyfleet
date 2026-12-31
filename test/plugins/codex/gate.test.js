@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { underOrca, originatorOf, hookOn, toolServerOn, parentExecutable } from '../../../plugins/codex/scripts/gate.js';
-import { scratch } from '../../core/helpers/procs.js';
+import { scratch, requireProcessList } from '../../core/helpers/procs.js';
 import { APP_CODEX, transcript } from './helpers.js';
 
 // ------------------------------------------------------------ underOrca
@@ -125,6 +125,7 @@ test('hookOn: on only for a "Codex Desktop" record and no ORCA_ variable', (t) =
 // ------------------------------------------------------------ parentExecutable
 
 test('parentExecutable gives the executable of a live process and null for an unknown one', { skip: process.platform === 'win32' }, () => {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   // This test runs in a node process: its executable's file name is node.
   const mine = parentExecutable(process.pid);
   assert.equal(typeof mine, 'string', `got ${mine}`);

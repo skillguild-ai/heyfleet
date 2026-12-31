@@ -1506,6 +1506,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 10_000 });
     const errors = [];
+    const states = [];
     const server = await startToolServer({
       harness: 'codex',
       home: me.home,
@@ -1515,7 +1516,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       submitTimeoutMs: 200,
-      mailroom: { ...FAST, onError: (e) => errors.push(e) },
+      mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
     });
     try {
       await client.initialize();
@@ -1529,7 +1530,8 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const updated = { ...readJson(cfgFile), project: 'project-b', messagesTopic: 'team-b', directoryTopic: 'people-b' };
       fs.writeFileSync(cfgFile, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
 
-      await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 3000, what: 'mailroom suspended on project change' });
+      await waitFor(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', { timeoutMs: 3000, what: 'mailroom suspended on project change' });
+      const stateMark = states.length;
       const callsAfterSuspend = pubsubA.calls.length;
       await client.call('send', {
         from: 'ci',
@@ -1544,6 +1546,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         timeoutMs: 3000,
         what: 'two standby rounds after the send, or a Pub/Sub call',
       });
+      assert.deepEqual(states.slice(stateMark), [], 'mailroom stayed in standby without returning to active while project mismatched');
       assert.equal(pubsubA.publishes.filter((p) => p.topic === 'team-b' || p.topic === 'people-b').length, 0);
       assert.equal(pubsubA.calls.length, callsAfterSuspend, 'no further Pub/Sub calls after project change');
       assert.ok(errors.some((e) => /restart/i.test(e.message)), JSON.stringify(errors.map((e) => e.message)));
@@ -1609,6 +1612,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 10_000 });
     const errors = [];
+    const states = [];
     const server = await startToolServer({
       harness: 'codex',
       home: me.home,
@@ -1620,7 +1624,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       // The send after the repair waits for the mailroom to publish; this deadline is far beyond
       // the test's own limit, so the mailroom's work decides that answer, never the clock.
       submitTimeoutMs: 600_000,
-      mailroom: { ...FAST, onError: (e) => errors.push(e) },
+      mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
     });
     try {
       await client.initialize();
@@ -1638,7 +1642,8 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         `${JSON.stringify({ ...JSON.parse(validRaw), messagesTopic: 'same-topic', directoryTopic: 'same-topic' }, null, 2)}\n`,
       ]) {
         fs.writeFileSync(cfgFile, badContent, { mode: 0o600 });
-        await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 3000, what: `suspended for ${badContent.trim()}` });
+        await waitFor(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', { timeoutMs: 3000, what: `suspended for ${badContent.trim()}` });
+        const stateMark = states.length;
         const callCount = pubsub.calls.length;
         await client.call('send', {
           from: 'ci',
@@ -1653,6 +1658,11 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
           timeoutMs: 3000,
           what: `two standby rounds after the send, or a Pub/Sub call, while config is ${badContent.trim()}`,
         });
+        assert.deepEqual(
+          states.slice(stateMark),
+          [],
+          `mailroom stayed in standby without returning to active while config is ${badContent.trim()}`,
+        );
         assert.equal(pubsub.calls.length, callCount, `zero Pub/Sub calls while config is ${badContent.trim()}`);
         assert.deepEqual(
           pubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC),
@@ -1661,9 +1671,11 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         );
       }
 
-      // Repairing config.json resumes normal active mailroom operation
+      // Repairing config.json resumes normal active mailroom operation (positive contrast).
+      const beforeRepairMark = states.length;
       fs.writeFileSync(cfgFile, validRaw, { mode: 0o600 });
       await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 3000, what: 'resumed after valid config restored' });
+      assert.deepEqual(states.slice(beforeRepairMark), ['active'], 'repairing config.json records active transition');
       const res = await client.text('send', {
         from: 'ci',
         reply_to: `${me.address}/ci/home`,
@@ -1760,5 +1772,153 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     // so whatever it did with the late batch is done.
     assert.equal(getCard(storeCheck, { id: B.id }), null, 'late pull committed nothing to store');
     assert.deepEqual(acks, [], 'late pull acknowledged nothing');
+  });
+
+  // Driven purely by kick() and explicit onState / onError callbacks with no
+  // sleeps or wall-clock waits: proves startMailroom never briefly returns to
+  // active or takes the lease while topics() throws (2026-12-31).
+  test('startMailroom stays in standby without transitioning to active or taking the lease while topics() throws, and returns to active once valid again', { timeout: 15_000 }, async (t) => {
+    const s = scratch(t, 'topics-standby-invalid-');
+    const store = openStore(path.join(s.dir, 'store.db'));
+    s.onCleanup(() => store.close());
+    const inboxSub = `inbox-${idText(A.id)}`;
+    const dirSub = `dir-${idText(A.id)}`;
+    const leaseRow = () => store.db.prepare('SELECT holder, generation FROM lease WHERE one = 1').get();
+
+    const states = [];
+    const errors = [];
+    const stateWaiters = [];
+    const errorWaiters = [];
+    const notify = (waiters) => {
+      for (const fn of [...waiters]) fn();
+    };
+    const waitForState = (predicate, what) => within(new Promise((resolve) => {
+      if (predicate()) return resolve();
+      const check = () => {
+        if (predicate()) {
+          stateWaiters.splice(stateWaiters.indexOf(check), 1);
+          resolve();
+        }
+      };
+      stateWaiters.push(check);
+    }), 5000, what);
+    const waitForErrorCount = (count, what) => within(new Promise((resolve) => {
+      if (errors.length >= count) return resolve();
+      const check = () => {
+        if (errors.length >= count) {
+          errorWaiters.splice(errorWaiters.indexOf(check), 1);
+          resolve();
+        }
+      };
+      errorWaiters.push(check);
+    }), 5000, what);
+
+    let configValid = true;
+    const topics = () => {
+      if (!configValid) throw new TypeError('config.json invalid');
+      return { messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR };
+    };
+
+    const pubsubCalls = [];
+    const pubsub = {
+      async publish(topic, messages, opts) {
+        opts?.guard?.();
+        pubsubCalls.push({ op: 'publish', topic });
+        return messages.map((_, i) => `m${i}`);
+      },
+      async pull(sub, opts) {
+        opts?.guard?.();
+        pubsubCalls.push({ op: 'pull', sub });
+        const signal = opts?.signal;
+        if (!signal) throw new Error(`fake pull of ${sub} needs opts.signal`);
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        return [];
+      },
+      async acknowledge(sub, ackIds, opts) {
+        opts?.guard?.();
+        pubsubCalls.push({ op: 'acknowledge', sub, ackIds });
+      },
+      async seek(sub, time, opts) {
+        opts?.guard?.();
+        pubsubCalls.push({ op: 'seek', sub });
+      },
+    };
+
+    const m = startMailroom({
+      store,
+      identity: A,
+      project: PROJECT,
+      address: 'owner/mac-a/codex',
+      account: ACCOUNT_A,
+      pubsub,
+      tokens: TOKENS,
+      inboxSubscription: inboxSub,
+      directorySubscription: dirSub,
+      topics,
+      certs,
+      clock: () => NOW,
+      holder: 'room-standby-test',
+      takeoverMs: 60_000,
+      renewMs: 60_000,
+      acquireEveryMs: 60_000,
+      pollMs: 60_000,
+      retryMs: 60_000,
+      minEmptyGapMs: 60_000,
+      onState: (next) => {
+        states.push(next);
+        notify(stateWaiters);
+      },
+      onError: (err) => {
+        errors.push(err);
+        notify(errorWaiters);
+      },
+    });
+    try {
+      // 1) Starts valid: observes standby then active, and holds the lease.
+      await waitForState(() => states.at(-1) === 'active', 'initial active state');
+      assert.deepEqual(states, ['standby', 'active'], 'initial transitions are standby then active');
+      assert.equal(m.state, 'active');
+      assert.equal(m.lease.held, true);
+      assert.equal(leaseRow()?.holder, 'room-standby-test');
+
+      // 2) topics() switches to throwing: kick() transitions to standby and releases the lease.
+      configValid = false;
+      const beforeStandby = states.length;
+      m.kick();
+      await waitForState(() => states.length > beforeStandby && states.at(-1) === 'standby', 'transition to standby on invalid topics');
+      assert.deepEqual(states.slice(beforeStandby), ['standby']);
+      assert.equal(m.state, 'standby');
+      assert.equal(m.lease.held, false);
+      assert.equal(leaseRow()?.holder ?? null, null, 'lease released on invalid topics');
+      assert.ok(errors.length >= 1, 'onError reported invalid topics');
+
+      // 3) Two more kick() cycles while topics() still throws: never returns to active or acquires the lease.
+      const standbyStateMark = states.length;
+      const standbyGen = leaseRow()?.generation ?? 0;
+      const callsAfterStandby = pubsubCalls.length;
+      for (let round = 1; round <= 2; round += 1) {
+        const targetErrors = errors.length + 1;
+        m.kick();
+        await waitForErrorCount(targetErrors, `invalid-config standby round ${round}`);
+        assert.deepEqual(states.slice(standbyStateMark), [], `no state transition during invalid round ${round}`);
+        assert.equal(m.state, 'standby');
+        assert.equal(m.lease.held, false);
+        assert.equal(leaseRow()?.holder ?? null, null, `lease not held during invalid round ${round}`);
+        assert.equal(leaseRow()?.generation ?? 0, standbyGen, `lease never acquired during invalid round ${round}`);
+        assert.equal(pubsubCalls.length, callsAfterStandby, `no Pub/Sub calls during invalid round ${round}`);
+      }
+
+      // 4) Positive contrast: topics() returns valid topics again, kick() transitions back to active and holds lease.
+      configValid = true;
+      const beforeResume = states.length;
+      m.kick();
+      await waitForState(() => states.length > beforeResume && states.at(-1) === 'active', 'return to active once topics valid again');
+      assert.deepEqual(states.slice(beforeResume), ['active'], 'resumes cleanly to active');
+      assert.equal(m.state, 'active');
+      assert.equal(m.lease.held, true);
+      assert.equal(leaseRow()?.holder, 'room-standby-test');
+    } finally {
+      await within(m.stop(), 5000, 'mailroom stop');
+    }
   });
 });

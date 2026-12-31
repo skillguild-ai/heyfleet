@@ -52,7 +52,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer,
 } from '../../../plugins/codex/scripts/mailroom.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/procs.js';
 import { makeHome, codexStore, envWithoutOrca, within, listTree, pluginDir, scriptsDir } from './helpers.js';
 import { appServerChain } from './chain.js';
 import { olderStore, storeUntouched, assertSameStore } from './older-store.js';
@@ -332,6 +332,7 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
 //   on stdout; held(): the pids whose token the observer holds;
 //   serverExit(server): the tool server's own exit record, or null.
 async function world(t) {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
   const emptyPath = path.join(s.dir, 'empty-path');

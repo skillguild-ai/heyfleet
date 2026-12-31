@@ -80,7 +80,7 @@ import * as mailroomModule from '../../../plugins/codex/scripts/mailroom.js';
 import {
   PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main, startCodexMailroom, receiveToken,
 } from '../../../plugins/codex/scripts/mailroom.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch, waitFor, requireProcessList } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
@@ -196,6 +196,7 @@ function assertRefused(child, handshake, what) {
 // from the test, with one through a relay. direct() starts it straight from
 // the test (the wrong launcher), with an IPC channel when answer is given.
 async function world(t) {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   const s = scratch(t, 'issue146-launch-');
   const start = children(t, s);
   const emptyPath = path.join(s.dir, 'empty-path');
@@ -328,6 +329,7 @@ test('the real script started by a parent that is not a tool server of the app-s
 
 // The argument string that ps shows for pid, once it shows the given text.
 async function argsShowing(pid, text, what) {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   let args = '';
   await waitFor(() => {
     args = (spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').replace(/\n$/, '');
@@ -339,6 +341,7 @@ async function argsShowing(pid, text, what) {
 // A scratch folder with a sleeper script, and a start of real children that
 // are stopped at the end.
 function launcherWorld(t, prefix) {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   const s = scratch(t, prefix);
   const start = children(t, s);
   const sleeper = path.join(s.dir, 'sleeper.cjs');
@@ -603,6 +606,7 @@ test('main under Orca, or with no valid --app-server, reports nothing, never ask
 });
 
 test('main with the real lookUp: this test\'s node as the app-server is refused for its app-server, and a pid that runs nothing for a failed look-up', OPTIONS, async (t) => {
+  requireProcessList({ tool: 'ps', pids: [process.pid] });
   const r = refusalWorld(t);
   const s = scratch(t, 'issue146-gone-');
   const start = children(t, s);

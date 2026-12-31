@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { scratch } from '../../core/helpers/procs.js';
+import { scratch, requireProcessList } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import {
   APP, RUNTIME, SHELL, CHAT_1, EMPTY, ALLOW, HEX32, scriptsDir,
@@ -256,6 +256,7 @@ test('a procDir with no entry for the pid falls back to /bin/ps', T, async (t) =
 });
 
 test('the real lookups work with an empty PATH', { ...T, skip: process.platform === 'win32' }, () => {
+  requireProcessList({ tool: 'ps', pids: [process.pid, process.ppid] });
   const code = `
     const { exeOf, parentOf } = await import(${JSON.stringify(pathToFileURL(path.join(scriptsDir, 'gate.js')).href)});
     console.log(JSON.stringify({ exe: exeOf(process.pid), parent: parentOf(process.pid), ppid: process.ppid }));
