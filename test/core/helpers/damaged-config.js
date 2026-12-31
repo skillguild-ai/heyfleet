@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { loadOrCreateIdentity } from '../../../core/identity.js';
+import { repoRoot } from './procs.js';
 
 const VALUES = {
   person: 'wexford',
@@ -73,9 +75,40 @@ const WIDTH = 5;
 const PIECES = Object.values(VALUES).flatMap((value) =>
   Array.from({ length: value.length - WIDTH + 1 }, (_, at) => value.slice(at, at + WIDTH)));
 
+// Exact spellings of this checkout's root (filesystem path and file:// URL,
+// with a trailing separator) so stack frames and scratch paths under the repo
+// do not look like quoted fixture values.
+function repoRootSpellings() {
+  const bases = new Set([path.resolve(repoRoot)]);
+  try {
+    bases.add(fs.realpathSync(repoRoot));
+  } catch { /* keep the unresolved path */ }
+  const spellings = new Set();
+  for (const base of bases) {
+    const withSep = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+    spellings.add(withSep);
+    const url = pathToFileURL(base).href;
+    spellings.add(url.endsWith('/') ? url : `${url}/`);
+  }
+  return [...spellings].sort((a, b) => b.length - a.length);
+}
+
+const REPO_ROOTS = repoRootSpellings();
+
+function withoutRepoRoot(text) {
+  let out = text;
+  for (const root of REPO_ROOTS) out = out.replaceAll(root, '<repo>/');
+  return out;
+}
+
 // The pieces of the file's values in `text`. `known`: words that may stand in
 // the text for another reason; a piece that is in them too does not count.
-export const piecesIn = (text, known = '') => PIECES.filter((piece) => text.includes(piece) && !known.includes(piece));
+// Paths rooted at this checkout are replaced first so folder names cannot
+// cause false positives without globally suppressing any piece.
+export const piecesIn = (text, known = '') => {
+  const scanned = withoutRepoRoot(text);
+  return PIECES.filter((piece) => scanned.includes(piece) && !known.includes(piece));
+};
 
 export function assertQuotesNothing(text, { known, what = 'the text' } = {}) {
   assert.deepEqual(piecesIn(text, known), [], `${what} holds a piece of config.json:\n${text}`);
