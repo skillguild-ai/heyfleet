@@ -357,7 +357,7 @@ test('C the child\'s log pipe fails: the worker\'s process lives, the mailroom s
   program.stdout.on('data', (d) => { stdout += d; });
   program.stderr.on('data', (d) => { stderr += d; });
   const ended = new Promise((resolve) => program.once('close', (code, signal) => resolve({ code, signal })));
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     if (program.exitCode === null && program.signalCode === null) program.kill('SIGKILL');
     await ended;
   });
@@ -432,20 +432,25 @@ test('D a child that exits but never closes is started again, restartMs after it
 });
 
 test('D a child that never started ended with its error event: it is tried again and stop() resolves, though `close` never comes', T, async (t) => {
-  const w = world(t);
-  w.onSpawn.copilot = ({ child }) => child.failToStart(Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' }), { close: false });
-  const worker = w.start();
-  await w.childs(3, 'three tries');
-  await within(worker.stop(), 2000, 'stop()');
+  const failToStart = ({ child }) => child.failToStart(Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' }), { close: false });
+  await t.test('tried again and stop() resolves', async (st) => {
+    const w = world(st);
+    w.onSpawn.copilot = failToStart;
+    const worker = w.start();
+    await w.childs(3, 'three tries');
+    await within(worker.stop(), 2000, 'stop()');
+  });
 
   // stop() before Node has told of the failure.
-  const early = world(t);
-  early.onSpawn.copilot = w.onSpawn.copilot;
-  const second = early.start();
-  assert.equal(early.of('copilot').length, 1, 'set-up: spawned at once');
-  await within(second.stop(), 2000, 'stop() before the error event');
-  await sleep(MANY);
-  assert.equal(early.of('copilot').length, 1);
+  await t.test('stop() before the error event', async (st) => {
+    const early = world(st);
+    early.onSpawn.copilot = failToStart;
+    const second = early.start();
+    assert.equal(early.of('copilot').length, 1, 'set-up: spawned at once');
+    await within(second.stop(), 2000, 'stop() before the error event');
+    await sleep(MANY);
+    assert.equal(early.of('copilot').length, 1);
+  });
 });
 
 test('D an error event of a child that runs (a signal that could not be sent) is not its end: no second child, stop() waits for its exit', T, async (t) => {

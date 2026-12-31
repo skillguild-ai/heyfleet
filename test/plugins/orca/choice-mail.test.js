@@ -30,7 +30,7 @@ import { A, B, T0, SECOND, MINUTE, DAY, ADDRESS, ACCOUNT_B, REPLY_TO, SUBSCRIPTI
 import { jobFrom } from '../../core/helpers/ends.js';
 import { LAST_MAIL, closeWaits, JOB_WAITS_TOLD, JOB_WAITS, JOB_WHEN_OVER } from '../../core/helpers/answers.js';
 import { JOB_CHOICE_TOLD_ORCA, JOB_CHOICE_ORCA } from '../../core/helpers/choice-page.js';
-import { KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome, within } from './helpers.js';
+import { KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome } from './helpers.js';
 
 const T = { timeout: 30_000 };
 const OWN = 'owner/mac-a/orca';
@@ -65,21 +65,25 @@ function world(t) {
 
 test('wakeDue with choice left out (the default) or true: the mail of a job that waits says to call show_choice and wait, and that Heyfleet tells the sender', T, async (t) => {
   for (const opts of [{}, { choice: true }]) {
-    const w = world(t);
-    const id = await w.arrive();
-    await w.wake(opts);
-    assert.equal(w.mails.length, 1, JSON.stringify(opts));
-    assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD_ORCA, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'), JSON.stringify(opts));
+    await t.test(JSON.stringify(opts), async (st) => {
+      const w = world(st);
+      const id = await w.arrive();
+      await w.wake(opts);
+      assert.equal(w.mails.length, 1, JSON.stringify(opts));
+      assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD_ORCA, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'), JSON.stringify(opts));
+    });
   }
 });
 
 test('wakeDue with choice left out or true, a reply-to that cannot be told: the show_choice line without the sentence that Heyfleet tells the sender', T, async (t) => {
   for (const opts of [{}, { choice: true }]) {
-    const w = world(t);
-    const id = await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
-    await w.wake(opts);
-    assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE_ORCA, JSON.stringify(opts));
-    assert.equal(w.mails[0].text.split('\n').at(-1), closeWaits(id), JSON.stringify(opts));
+    await t.test(JSON.stringify(opts), async (st) => {
+      const w = world(st);
+      const id = await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
+      await w.wake(opts);
+      assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE_ORCA, JSON.stringify(opts));
+      assert.equal(w.mails[0].text.split('\n').at(-1), closeWaits(id), JSON.stringify(opts));
+    });
   }
 });
 
@@ -111,7 +115,7 @@ for (const [what, extra, line] of [
       store: w.store, lease: w.ctx.lease, deliver: w.deliver, getBots: async () => w.bots, everyMs: 10, log: () => {},
       onError: (e) => errors.push(e), address: OWN, kick: () => {}, ...extra,
     });
-    t.after(() => running.stop());
+    w.s.onCleanup(() => running.stop());
     await waitFor(() => w.mails.length === 1, { timeoutMs: 5000, what: 'the mail of the job' });
     await running.stop();
     assert.equal(w.mails[0].text.split('\n')[1], line);
@@ -124,32 +128,33 @@ test('startOrcaToolServer inbox for a waiting job: calls show_choice by default 
     ['choice left out', {}, JOB_CHOICE_TOLD_ORCA, JOB_CHOICE_ORCA],
     ['choice false', { choice: false }, JOB_WAITS_TOLD, JOB_WAITS],
   ]) {
-    const s = scratch(t, 'orca-inbox-choice-');
-    const home = path.join(s.dir, 'home');
-    const base = Date.now() - MINUTE;
-    const ctx = orcaStore(s, home, { base, identity: true });
-    const kq = makeBotFolder(home, 'kq', KQ_ID);
-    holdHome(ctx.store, 'kq');
-    const job = jobFrom({ created: base, expires: base + DAY, body: BODY });
-    const out = await receiveBatch({ lease: ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: [job.pulled], now: base + SECOND, certs });
-    assert.equal(out.results[0].result, 'stored', `${what}: stored`);
-    ctx.lease.release();
-    const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }]);
-    const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
-    const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 15_000 });
-    const server = await startOrcaToolServer({
-      home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300, ...extra,
-    });
-    try {
+    await t.test(what, async (st) => {
+      const s = scratch(st, 'orca-inbox-choice-');
+      const home = path.join(s.dir, 'home');
+      const base = Date.now() - MINUTE;
+      const ctx = orcaStore(s, home, { base, identity: true });
+      const kq = makeBotFolder(home, 'kq', KQ_ID);
+      holdHome(ctx.store, 'kq');
+      const job = jobFrom({ created: base, expires: base + DAY, body: BODY });
+      const out = await receiveBatch({ lease: ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: [job.pulled], now: base + SECOND, certs });
+      assert.equal(out.results[0].result, 'stored', `${what}: stored`);
+      ctx.lease.release();
+      const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }]);
+      const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
+      const { input, output } = mcpStreams();
+      const client = mcpClient(input, output, { timeoutMs: 15_000 });
+      const server = await startOrcaToolServer({
+        home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300, ...extra,
+      });
+      s.onCleanup(async () => {
+        client.end();
+        await server.closed;
+      });
       await client.initialize();
       const first = await client.text('inbox', { id: job.idHex });
       assert.equal(first.split('\n')[1], firstLine, `${what} first read: ${first}`);
       const again = await client.text('inbox', { id: job.idHex });
       assert.equal(again.split('\n')[1], againLine, `${what} read again: ${again}`);
-    } finally {
-      client.end();
-      await within(server.closed, 5000, `${what}: server closed`);
-    }
+    });
   }
 });

@@ -42,7 +42,7 @@ import { A, B, T0, SECOND, MINUTE, DAY, SUBSCRIPTION, certs, fakePubSub } from '
 import { jobFrom, jobsCard, messageRow } from '../../core/helpers/ends.js';
 import { closeWaits } from '../../core/helpers/answers.js';
 import { world as coreWorld, KQ_HOME } from '../../core/helpers/read-report.js';
-import { KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome, within } from './helpers.js';
+import { KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome } from './helpers.js';
 
 const T = { timeout: 30_000 };
 const OWN = 'owner/mac-a/orca';
@@ -289,7 +289,7 @@ async function withOrcaServer(t, extra, run) {
     return await run(client, job.idHex);
   } finally {
     client.end();
-    await within(server.closed, 5000, 'server closed');
+    await server.closed;
   }
 }
 

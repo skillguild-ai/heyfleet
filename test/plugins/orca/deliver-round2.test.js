@@ -167,9 +167,9 @@ function untilSleeper(clock, pending, seq, what, filter) {
 // Runs a recorded command line to its end the way helpers terminals does
 // (/bin/sh -c, the same folder and env, a process group of its own), only
 // when the test calls it. A child still running when the test ends is killed.
-function commandRunner(t) {
+function commandRunner(s) {
   const procs = [];
-  t.after(() => {
+  s.onCleanup(async () => {
     for (const proc of procs) {
       if (proc.exitCode === null && proc.signalCode === null) {
         try {
@@ -178,10 +178,15 @@ function commandRunner(t) {
           // already gone
         }
       }
+      await proc.exited;
     }
   });
   return ({ path: cwd, command }) => {
     const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, detached: true, stdio: 'ignore' });
+    proc.exited = new Promise((resolve) => {
+      proc.once('error', () => resolve());
+      proc.once('exit', () => resolve());
+    });
     procs.push(proc);
     return new Promise((resolve, reject) => {
       proc.once('error', reject);
@@ -202,7 +207,7 @@ for (const [what, orcaOptions] of [
     // 1000 and finds the clean result, after the deadline.
     const w = world(t, orcaOptions);
     const clock = fakeClock(0);
-    const run = commandRunner(t);
+    const run = commandRunner(w.s);
     const opened = [];
     const closed = [];
     const openTerminal = async ({ path: cwd, title, command } = {}) => {
@@ -242,7 +247,7 @@ test('a clean success already written, but first seen after timeoutMs because th
   const w = world(t, { stdout: OK('msg-seen-late'), code: 0 });
   const timeoutMs = 300;
   const clock = fakeClock(0);
-  const run = commandRunner(t);
+  const run = commandRunner(w.s);
   let settled = false;
   let answeredBeforeSettle = null;
   let resultAt = null;

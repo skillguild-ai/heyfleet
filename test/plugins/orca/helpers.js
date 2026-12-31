@@ -306,9 +306,11 @@ export function terminals(t, { fail = false, noId = false } = {}) {
       await proc.exited;
     }
   };
-  t.after(async () => {
+  const cleanup = async () => {
     for (const proc of procs.values()) await killGroup(proc);
-  });
+  };
+  if (typeof t.onCleanup === 'function') t.onCleanup(cleanup);
+  else t.after(cleanup);
   return {
     opened,
     closed,

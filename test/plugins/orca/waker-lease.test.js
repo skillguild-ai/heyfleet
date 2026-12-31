@@ -318,9 +318,10 @@ async function running(t, { wrap = (lease) => lease } = {}) {
     log: () => {},
     onError: () => {},
   });
-  t.after(() => {
-    waker.stop();
+  s.onCleanup(async () => {
+    const stopped = waker.stop();
     for (const open of gates) open();
+    await stopped;
   });
   const round = (n) => waitFor(() => gates.length >= n, { timeoutMs: 5000, intervalMs: 2, what: `getBots call ${n}` });
   await round(1);

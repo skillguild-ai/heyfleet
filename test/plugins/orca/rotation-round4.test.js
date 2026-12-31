@@ -44,7 +44,7 @@ import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, B, HOUR, mid, KQ_ID, HOME_S, FAST, TOKENS,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals,
-  orcaStore, orcaDir, holdHome, leaseHolder, messageState, within,
+  orcaStore, orcaDir, holdHome, leaseHolder, messageState,
 } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
@@ -92,9 +92,9 @@ test('the Orca tool server: after a rotation of the orca identity, the next whoa
   const server = await startOrcaToolServer({
     home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300,
   });
-  t.after(async () => {
+  s.onCleanup(async () => {
     client.end();
-    await within(server.closed, 5000, 'the tool server to close');
+    await server.closed;
   });
   await client.initialize();
 
@@ -133,7 +133,9 @@ async function mailroomWorld(t, prefix) {
   ctx.lease.release();
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n' });
-  const term = terminals(t);
+  const term = terminals(s);
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const logs = [];
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
@@ -143,9 +145,7 @@ async function mailroomWorld(t, prefix) {
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: FAST, wakeEveryMs: 20, botsEveryMs: 50,
     log: (...a) => logs.push(a.map(String).join(' ')),
   });
-  t.after(() => running.stop());
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
+  s.onCleanup(() => running.stop());
   await waitFor(() => {
     const holder = leaseHolder(check);
     return Boolean(holder) && holder !== 'seed';

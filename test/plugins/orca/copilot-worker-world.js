@@ -13,7 +13,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
-import { pluginDir, within } from './helpers.js';
+import { pluginDir } from './helpers.js';
 
 export const COPILOT_BIN = path.join(pluginDir, 'bin', 'copilot.js');
 export const KEY = 'heyfleet@heyfleet';
@@ -169,10 +169,12 @@ export function world(t, { orca = false, copilot = true } = {}) {
     },
     childs: (n, what = `${n} Copilot child(ren)`) => waitFor(() => w.of('copilot').length >= n, { timeoutMs: LONG, what }),
   });
-  t.after(async () => {
+  s.onCleanup(async () => {
+    t.mock.timers.reset();
     for (const { child } of spawned) child.obeys = ['SIGTERM', 'SIGKILL'];
+    const stops = workers.map((worker) => worker.stop());
     for (const { child } of spawned) child.close(null, 'SIGKILL');
-    for (const worker of workers) await within(worker.stop(), 5000, 'stop()').catch(() => {});
+    await Promise.all(stops);
     assert.deepEqual(overlaps, [], 'never two Copilot children');
   });
   return w;

@@ -39,9 +39,9 @@ const LONG = 20_000;
 const holdOf = (store, chat) => store.getState(`copilot-wake-chat:${chat}`);
 const attempts = (store, id, chat = CHAT_1) => attemptCount(store, { messageId: id, chat, channel: 'send' });
 
-// Starts the child on this home and always stops it. `send` and `ready` say
-// yes unless given; pass undefined to get the module's own.
-async function start(t, home, google, options = {}) {
+// Starts the child on this home and always stops it before scratch cleanup.
+// `send` and `ready` say yes unless given; pass undefined to get the module's own.
+async function start(s, home, google, options = {}) {
   const { startCopilotMailroom } = await load();
   const q = sendRecorder(true);
   const log = logRecorder();
@@ -54,7 +54,7 @@ async function start(t, home, google, options = {}) {
   });
   let isClosed = false;
   Promise.resolve(child.closed).then(() => { isClosed = true; });
-  t.after(() => within(child.stop(), 10_000, 'stop()').catch(() => {}));
+  s.onCleanup(() => child.stop());
   return { ...child, stop: () => child.stop(), sent: q.calls, lines: log.lines, pubsub, isClosed: () => isClosed };
 }
 
@@ -65,7 +65,7 @@ const active = (child) => waitFor(() => child.mailroom.state === 'active', { tim
 test('with no chat loaded, each notice from Google, one for information too, is stored and wakes its named chat once', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq', [CHAT_2]: 'ops' } });
   const chats = w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all();
-  const child = await start(t, w.home, w.google);
+  const child = await start(w.s, w.home, w.google);
   await active(child);
   const [info] = await w.publish([{ n: 1, toBot: 'ops', wake: false, body: 'a secret body' }]);
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake for the notice for information' });
@@ -85,7 +85,7 @@ test('with no chat loaded, each notice from Google, one for information too, is 
 
 test('the fallback name of config.json is read at each round, and changing it does not end the child', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'main', [CHAT_2]: 'ops' } });
-  const child = await start(t, w.home, w.google);
+  const child = await start(w.s, w.home, w.google);
   await active(child);
   await w.publish([{ n: 1, toBot: 'nobody', wake: true }]);
   await waitFor(() => child.sent.length === 1, { timeoutMs: LONG, what: 'the wake of the default fallback' });
@@ -100,7 +100,7 @@ test('the child asks Google for the inbox of Copilot\'s own identity, through ma
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const asked = [];
   const pubsub = w.google.client('made');
-  const child = await start(t, w.home, w.google, {
+  const child = await start(w.s, w.home, w.google, {
     pubsub: undefined,
     makePubSub: (options) => {
       asked.push(options);
@@ -124,7 +124,7 @@ test('the app closed: notices are stored, nothing is sent, no attempt, no claim,
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let open = false;
   let asked = 0;
-  const child = await start(t, w.home, w.google, { ready: async () => { asked += 1; return open; } });
+  const child = await start(w.s, w.home, w.google, { ready: async () => { asked += 1; return open; } });
   await active(child);
   const ids = await w.publish([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'kq', wake: false }]); // the second for information
   await waitFor(() => ids.every((id) => messageState(w.store, id) === 'unread'), { timeoutMs: LONG, what: 'both notices stored' });
@@ -150,8 +150,8 @@ test('with its own ready and send: while ps shows no app, only ps runs, never th
     if (file === '/bin/ps') return { stdout: `   10:00 /sbin/launchd\n   10:00 ${APP} session send x y\n`, stderr: '' };
     throw new Error(`must not run ${file}`);
   };
-  t.after(() => { programs.answer = null; programs.runs.length = 0; });
-  const child = await start(t, w.home, w.google, { send: undefined, ready: undefined });
+  w.s.onCleanup(() => { programs.answer = null; programs.runs.length = 0; });
+  const child = await start(w.s, w.home, w.google, { send: undefined, ready: undefined });
   await active(child);
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => programs.runs.length > 0, { timeoutMs: LONG, what: 'the question to ps' });
@@ -165,8 +165,8 @@ test('with its own ready and send: when ps shows the app, the wake is the app\'s
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   programs.runs.length = 0;
   programs.answer = async (file) => ({ stdout: file === '/bin/ps' ? `   10:00 ${APP}\n` : '', stderr: '' });
-  t.after(() => { programs.answer = null; programs.runs.length = 0; });
-  const child = await start(t, w.home, w.google, { send: undefined, ready: undefined });
+  w.s.onCleanup(() => { programs.answer = null; programs.runs.length = 0; });
+  const child = await start(w.s, w.home, w.google, { send: undefined, ready: undefined });
   await active(child);
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => programs.runs.some(([, file]) => file === APP), { timeoutMs: LONG, what: 'the send' });
@@ -185,7 +185,7 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const calls = [];
   const log = (...args) => calls.push(args);
-  const child = await start(t, w.home, w.google, { send: async () => false, log });
+  const child = await start(w.s, w.home, w.google, { send: async () => false, log });
   await active(child);
   await w.publish([{ n: 1, toBot: 'kq', wake: true, body: 'a secret body' }]);
   await waitFor(() => calls.length > 0, { timeoutMs: LONG, what: 'the line of the failed wake' });
@@ -197,7 +197,7 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
   calls.length = 0;
   let fail = true;
   const broken = w.google.client('broken', { pull: () => (fail ? new Error('the network is down') : null) });
-  const second = await start(t, w.home, w.google, { pubsub: broken, log });
+  const second = await start(w.s, w.home, w.google, { pubsub: broken, log });
   await waitFor(() => calls.length > 0, { timeoutMs: LONG, what: 'the error in the log' });
   // Its kind only: the text of an unknown error can hold a secret.
   const line = 'heyfleet Copilot mailroom: the mailroom has a problem: Error. If notices do not arrive, run heyfleet doctor --harness copilot';
@@ -213,7 +213,7 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
 
 test('stop() releases the lease, resolves and resolves closed; a second stop() is fine and nothing runs on', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
-  const child = await start(t, w.home, w.google);
+  const child = await start(w.s, w.home, w.google);
   await active(child);
   assert.notEqual(leaseHolder(w.store), null);
   assert.equal(child.isClosed(), false, 'closed is still open while it runs');
@@ -243,7 +243,7 @@ test('stop() ends a send under way: it does not wait for the send\'s own end; th
       begun += 1;
       signal?.addEventListener('abort', () => { aborted += 1; resolve('unknown'); }, { once: true });
     });
-  const child = await start(t, w.home, w.google, { send });
+  const child = await start(w.s, w.home, w.google, { send });
   await active(child);
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => begun === 1, { timeoutMs: LONG, what: 'the send to begin' });
@@ -262,7 +262,8 @@ test('stop() while it asks whether the app runs: nothing sent, no attempt', T, a
   let answer;
   const gate = new Promise((resolve) => { answer = resolve; });
   let asked = 0;
-  const child = await start(t, w.home, w.google, { ready: () => { asked += 1; return gate; } });
+  const child = await start(w.s, w.home, w.google, { ready: () => { asked += 1; return gate; } });
+  w.s.onCleanup(() => answer(false));
   await active(child);
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => asked > 0, { timeoutMs: LONG, what: 'the question' });
@@ -289,7 +290,7 @@ test('not set up (nothing there, or only one of the two files): mailroom null, n
   fs.rmSync(path.join(copilotDir(homes['no identity.json']), 'identity.json'));
   for (const [name, home] of Object.entries(homes)) {
     const before = treeOf(home);
-    const child = await start(t, home, googleForA());
+    const child = await start(s, home, googleForA());
     assert.equal(child.mailroom, null, name);
     await sleep(60); // an absence: three rounds
     await within(child.stop(), 1000, `${name}: stop()`);
@@ -313,7 +314,7 @@ test('when config.json changes its account, project or address, or a set-up file
   for (const [what, change] of changes) {
     await t.test(what, async (st) => {
       const w = await copilotSetUp(st, 'issue177-gone-', { chats: { [CHAT_1]: 'kq' } });
-      const child = await start(st, w.home, w.google);
+      const child = await start(w.s, w.home, w.google);
       await active(child);
       change(w);
       const files = listTree(w.home);
@@ -338,9 +339,9 @@ test('a child on standby, whose lease a chat holds, stops by itself too when Cop
     await t.test(what, async (st) => {
       const w = await copilotSetUp(st, 'issue177-gone-');
       const chat = new Lease(w.store, { holder: 'a chat', renewMs: 1000 });
-      st.after(() => chat.release());
+      w.s.onCleanup(() => chat.release());
       assert.equal(chat.tryAcquire(), true, 'set-up: a chat holds the lease');
-      const child = await start(st, w.home, w.google);
+      const child = await start(w.s, w.home, w.google);
       assert.equal(child.mailroom.state, 'standby');
       change(w);
       await within(child.closed, 30_000, `closed after: ${what}`);
@@ -351,11 +352,11 @@ test('a child on standby, whose lease a chat holds, stops by itself too when Cop
 
 test('started again after a change of address, the child works with the new settings', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
-  const first = await start(t, w.home, w.google);
+  const first = await start(w.s, w.home, w.google);
   await active(first);
   writeConfig(w.home, { machine: 'mac-new' });
   await within(first.closed, 30_000, 'closed');
-  const second = await start(t, w.home, w.google);
+  const second = await start(w.s, w.home, w.google);
   await active(second);
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => second.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the second child' });
@@ -369,15 +370,40 @@ test('started again after a change of address, the child works with the new sett
 test('by default the child asks for a free lease every 5 s, so a wake comes within a minute also after a chat that died (45 s takeover)', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const chat = new Lease(openStore(w.file), { holder: 'a chat', renewMs: 600_000 });
-  t.after(() => {
+  w.s.onCleanup(() => {
     chat.release();
     chat.store.close();
   });
   assert.equal(chat.tryAcquire(), true, 'set-up: a chat holds the lease');
+  const turns = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  let timersActive = false;
+  let stopPromise = null;
+  const finishStopWithClock = async (child) => {
+    let settled = false;
+    const done = (stopPromise ??= child.stop());
+    done.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve();
+    if (timersActive) {
+      while (!settled) {
+        t.mock.timers.tick(50);
+        await turns();
+      }
+    }
+    await done;
+  };
+  // Reset mock timers after child.stop() settles (LIFO: registered before start).
+  w.s.onCleanup(() => {
+    if (timersActive) {
+      t.mock.timers.reset();
+      timersActive = false;
+    }
+  });
   // The mailroom waits between its tries with setTimeout: this clock moves only by tick().
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const child = await start(t, w.home, w.google, { mailroom: undefined });
-  const turns = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  timersActive = true;
+  const child = await start(w.s, w.home, w.google, { mailroom: undefined });
+  // Advance mock timers during teardown until child.stop() settles, before reset().
+  w.s.onCleanup(() => finishStopWithClock(child));
   await turns();
   assert.equal(child.mailroom.state, 'standby');
   chat.release();
@@ -389,15 +415,17 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
   const then = child.mailroom.state;
   // What waits on this clock ends only while it moves.
   let stopped = false;
-  child.stop().then(() => { stopped = true; });
+  stopPromise = child.stop();
+  stopPromise.then(() => { stopped = true; });
   for (let i = 0; i < 200 && !stopped; i += 1) {
     t.mock.timers.tick(50);
     await turns();
   }
-  t.mock.timers.reset();
   assert.equal(early, 'standby', 'not before 5 s');
   assert.equal(then, 'active', 'taken at the try after 5 s');
   assert.ok(stopped, 'the child stopped');
+  t.mock.timers.reset();
+  timersActive = false;
 });
 
 test('on standby the child wakes nobody, though a notice is due; once the lease is free it wakes for the notice that the last chat left', T, async (t) => {
@@ -405,7 +433,7 @@ test('on standby the child wakes nobody, though a notice is due; once the lease 
   assert.equal(w.ctx.lease.tryAcquire(), true, 'set-up: another mailroom holds the lease, and wakes nobody itself');
   const [due] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: Date.now() });
   let asked = 0;
-  const child = await start(t, w.home, w.google, { ready: async () => { asked += 1; return true; } });
+  const child = await start(w.s, w.home, w.google, { ready: async () => { asked += 1; return true; } });
   await sleep(300); // an absence: about 15 rounds
   assert.equal(child.mailroom.state, 'standby');
   assert.deepEqual(child.sent, []);
@@ -421,7 +449,7 @@ test('a chat that died without giving the lease back: the child takes over and w
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const dead = await w.s.worker({ file: w.file, lease: true, holder: 'a chat', takeoverMs: 600_000, renewMs: 50 });
   assert.equal((await dead.request('tryAcquire')).value, true, 'set-up: a process holds the lease');
-  const child = await start(t, w.home, w.google, { mailroom: { ...FAST, takeoverMs: 2000, renewMs: 100 } });
+  const child = await start(w.s, w.home, w.google, { mailroom: { ...FAST, takeoverMs: 2000, renewMs: 100 } });
   const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await sleep(200); // an absence: several tries for the lease
   assert.equal(leaseHolder(w.store), 'a chat', 'a live holder keeps it');

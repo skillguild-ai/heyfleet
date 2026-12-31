@@ -51,7 +51,7 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
-  const term = terminals(t, { fail: failOpen });
+  const term = terminals(s, { fail: failOpen });
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin,

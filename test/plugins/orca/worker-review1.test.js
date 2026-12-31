@@ -67,9 +67,10 @@ test('stop() with a pass that ignores SIGTERM: SIGTERM, then SIGKILL about 6 s l
   };
   const { startWorker } = await import(pathToFileURL(WORKER).href);
   const worker = startWorker({ host: { call: async () => ({}) }, home, mailroomScript, reopenScript, spawn, reopenEveryMs: 100, restartMs: 100, checkEveryMs: 20, log: () => {} });
-  t.after(async () => {
-    await within(worker.stop(), 10_000, 'stop()').catch(() => {});
+  s.onCleanup(async () => {
+    const stopped = worker.stop();
     for (const { child } of spawned) child.close(null, 'SIGKILL');
+    await stopped;
   });
 
   const pass = (await waitFor(() => spawned.find((x) => x.isPass), { timeoutMs: 3000, what: 'a pass' })).child;

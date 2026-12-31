@@ -43,7 +43,7 @@ import { fakeHolder } from '../../core/helpers/peers.js';
 import {
   KQ_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome,
-  leaseHolder, noticeRows, within, listTree,
+  leaseHolder, noticeRows, listTree,
 } from './helpers.js';
 
 const ADDRESS = 'owner/mac-a/orca';
@@ -85,9 +85,9 @@ async function world(t, { seed = [], orcaOptions } = {}) {
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 15_000 });
     const server = await startOrcaToolServer({ home: at, env, orca, input, output, submitTimeoutMs });
-    t.after(async () => {
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'the tool server to close');
+      await server.closed;
     });
     await client.initialize();
     return client;
@@ -120,7 +120,7 @@ test('the five tools and the three choice tools are listed; not set up, each cal
     }
   } finally {
     client.end();
-    await within(server.closed, 5000, 'closed');
+    await server.closed;
   }
   assert.deepEqual(listTree(home), before, 'nothing created under home');
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on the output');

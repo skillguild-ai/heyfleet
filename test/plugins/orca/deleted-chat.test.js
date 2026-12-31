@@ -52,7 +52,7 @@ import { intruderOn, watchLease, snapshot, logRecorder, assertOneLine } from '..
 import {
   A, HOUR, notice, KQ_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, terminals, orcaStore, holdHome,
-  announcedRows, messageState, within,
+  announcedRows, messageState,
 } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
@@ -425,7 +425,7 @@ test('startWaker asks its chatGone: the notice of a deleted chat is mailed to th
     assert.equal(chatIdentity(r.store, REVIEW), null);
     assert.deepEqual(r.errors, []);
   } finally {
-    await within(r.waker.stop(), 5000, 'stop()');
+    await r.waker.stop();
   }
 });
 
@@ -445,7 +445,7 @@ test('stop() of startWaker ends a question for the list that is under way, and t
     assert.ok(asked[0] instanceof AbortSignal, 'with a signal');
   } finally {
     ended = r.waker.stop();
-    await within(ended, 5000, 'stop()');
+    await ended;
   }
   assert.deepEqual(chatIdentity(r.store, REVIEW), REVIEW_HELD);
   assert.equal(messageState(r.store, r.made.id), 'unread');
@@ -516,7 +516,7 @@ async function withMailroom(t, chats, use) {
     chats: { [KQ_ID]: (args) => chatsOf('kq', chats.filter((c) => args.includes('--all') || !c.closed)) },
   });
   const picky = pickyOrca(path.join(s.dir, 'picky-orca'));
-  const term = terminals(t);
+  const term = terminals(s);
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -550,7 +550,7 @@ async function withMailroom(t, chats, use) {
       },
     });
   } finally {
-    await within(running.stop(), 10_000, 'stop()');
+    await running.stop();
   }
 }
 

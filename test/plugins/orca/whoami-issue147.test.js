@@ -26,7 +26,7 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, KQ_ID, HOME_S, OWN_S, WORKER_S, PROJECT_S, UNKNOWN_S, FAST, TOKENS,
-  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows, within,
+  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows,
 } from './helpers.js';
 
 const T = { timeout: 60_000 };
@@ -37,9 +37,8 @@ const chatRows = (store) => store.db.prepare('SELECT chat_id, bot, name FROM cha
 const HOME_ROW = [{ chat_id: 'orca-home:kq', bot: 'kq', name: 'home' }];
 
 // A home set up for orca, with the bot kq and one unread notice for kq/home.
-async function world(t) {
-  const s = scratch(t, 'issue147-whoami-');
-  const home = path.join(s.dir, 'home');
+async function world(t, { s = scratch(t, 'issue147-whoami-'), subdir = 'home' } = {}) {
+  const home = path.join(s.dir, subdir);
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
@@ -50,9 +49,9 @@ async function world(t) {
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 20_000 });
     const server = await start({ home, input, output, submitTimeoutMs: 300 });
-    t.after(async () => {
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 10_000, 'the tool server to close');
+      await server.closed;
     });
     await client.initialize();
     return client;
@@ -61,7 +60,7 @@ async function world(t) {
   const { orca } = fakeOrca({
     ps: psOf([
       botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
-      { path: path.join(s.dir, 'app'), botHome: false, bot: null, agents: [ownChat(PROJECT_S)] },
+      { path: path.join(s.dir, `${subdir}-app`), botHome: false, bot: null, agents: [ownChat(PROJECT_S)] },
     ]),
     chats: { [KQ_ID]: chats, kq: chats },
   });
@@ -89,8 +88,9 @@ const CANNOT_BE_TOLD = [
 
 for (const [what, env, seam] of CANNOT_BE_TOLD) {
   test(`whoami with a name from a caller that cannot be told (${what}): the whole answer of the other four, no error, and no row`, T, async (t) => {
-    const other = await (await world(t)).inCore();
-    const w = await world(t);
+    const s = scratch(t, 'issue147-whoami-');
+    const other = await (await world(t, { s, subdir: 'core' })).inCore();
+    const w = await world(t, { s, subdir: 'orca' });
     const chat = await w.inOrca(env, seam);
     for (const args of NAMED) {
       const expected = await other.call('whoami', args);
@@ -105,8 +105,9 @@ for (const [what, env, seam] of CANNOT_BE_TOLD) {
 }
 
 test('the other calls of a caller that cannot be told stay as they are: whoami with no name, inbox, and send without reply_to', T, async (t) => {
-  const other = await (await world(t)).inCore();
-  const w = await world(t);
+  const s = scratch(t, 'issue147-whoami-');
+  const other = await (await world(t, { s, subdir: 'core' })).inCore();
+  const w = await world(t, { s, subdir: 'orca' });
   const chat = await w.inOrca(chatEnv(UNKNOWN_S));
   for (const [tool, args, isError] of [
     ['whoami', {}, false],

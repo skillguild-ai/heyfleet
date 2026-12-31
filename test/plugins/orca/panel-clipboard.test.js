@@ -36,7 +36,7 @@ function stubs(t, name, lines) {
   const script = typeof lines === 'function' ? lines(file) : lines;
   fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...script, ''].join('\n'));
   fs.chmodSync(path.join(bin, name), 0o755);
-  return { bin, file, env: { PATH: bin } };
+  return { s, bin, file, env: { PATH: bin } };
 }
 
 const alive = (pid) => {
@@ -74,13 +74,13 @@ test('darwin: pbcopy gets the value on its standard input, and the promise resol
 
 test('a helper that the command leaves behind, holding standard output and error open, is not waited for', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { file, env } = stubs(t, 'xclip', (f) => [
+  const { s, file, env } = stubs(t, 'xclip', (f) => [
     `/bin/cat > '${f('out')}'`,
     '/bin/sleep 10 &',
     `echo $! > '${f('pid')}'`,
     'exit 0',
   ]);
-  t.after(() => {
+  s.onCleanup(() => {
     if (fs.existsSync(file('pid'))) killQuietly(readPid(file('pid')));
   });
   const started = Date.now();
@@ -127,8 +127,8 @@ test('no such command on PATH rejects', T, async (t) => {
 
 test('a command that has not exited within timeoutMs rejects soon after, and is killed', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { file, env } = stubs(t, 'xclip', (f) => [`echo $$ > '${f('pid')}'`, 'exec /bin/sleep 10']);
-  t.after(() => {
+  const { s, file, env } = stubs(t, 'xclip', (f) => [`echo $$ > '${f('pid')}'`, 'exec /bin/sleep 10']);
+  s.onCleanup(() => {
     if (fs.existsSync(file('pid'))) killQuietly(readPid(file('pid')));
   });
   const started = Date.now();

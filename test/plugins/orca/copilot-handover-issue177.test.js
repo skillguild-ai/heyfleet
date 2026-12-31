@@ -46,7 +46,7 @@ async function world(t) {
         home: w.b.home, pubsub, tokens: TOKENS, certs, send: recorder.send, ready: async () => true, wakeEveryMs: 20,
         log: () => {}, mailroom: STEADY, ...options,
       });
-      t.after(() => within(child.stop(), 10_000, 'the child\'s stop()').catch(() => {}));
+      w.s.onCleanup(() => child.stop());
       return { mailroom: child.mailroom, stop: () => child.stop(), sent: recorder.calls, pubsub };
     },
     publish: (list) => publish(w.google, list, w.b.identity),

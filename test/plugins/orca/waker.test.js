@@ -392,10 +392,7 @@ test('startWaker syncs the homes of the bots getBots gives and delivers each rou
   const bots = new Map([['kq', KQ], ['ops', OPS]]);
   const errors = [];
   const running = startWaker({ store: ctx.store, lease: ctx.lease, deliver, getBots: async () => bots, everyMs: 10, log: () => {}, onError: (e) => errors.push(e) });
-  let stopped = false;
-  t.after(() => {
-    if (!stopped) running.stop();
-  });
+  s.onCleanup(() => running.stop());
   await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the mail for kq' });
   assert.deepEqual(calls[0].botId, KQ_ID);
   assert.equal(calls[0].chatId, null);
@@ -408,7 +405,6 @@ test('startWaker syncs the homes of the bots getBots gives and delivers each rou
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
   running.stop();
-  stopped = true;
   await sleep(200); // let a round already started finish
   const count = calls.length;
   await ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
