@@ -15,10 +15,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { serveMcp } from '../../core/mcp.js';
 import { mcpAnswer } from '../../core/tool-server.js';
+import { createTools } from '../../core/tools.js';
+import { identityReader } from '../../core/identity.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { CHOICE_URI_TEXT, PAGE_MIME_TEXT } from '../core/helpers/choice-page.js';
-import { jobHome, waitingJobs, serve, textOf } from './choice-home.js';
+import { jobHome, readerChat, serve, textOf } from './choice-home.js';
 
 const UNIT_T = { timeout: 15_000 };
 const SERVER_T = { timeout: 60_000, skip: SKIP };
@@ -50,6 +52,68 @@ async function readChoicePage(client, where) {
   assert.equal(content.uri, CHOICE_URI_TEXT, where);
   assert.equal(content.mimeType, PAGE_MIME_TEXT, where);
   return content.text;
+}
+
+// Sends jobs from `other` to `harness`'s `main` without a real-clock outbox
+// deadline: each send awaits the fake outbox drain promise directly and reads
+// its result from store.db, then delivers and reads each job so it waits for
+// the user.
+async function queueWaitingJobs(h, harness, other, bodies) {
+  const here = h.me(harness).address;
+  const own = h.me(other);
+  const there = own.address;
+  const store = h.openOf(other);
+  let drains = Promise.resolve();
+  let drainError = null;
+  const drain = () => {
+    drains = drains.then(() => h.drain(other)).catch((error) => {
+      drainError ??= error;
+    });
+    return drains;
+  };
+  const sender = createTools({
+    store,
+    identity: identityReader(h.dir(other)),
+    address: own.address,
+    account: own.account,
+    robot: own.robot,
+    clock: h.now,
+    fallback: 'main',
+    home: h.home,
+    kick: () => {
+      drain();
+    },
+    wait: async (requestId) => {
+      await drains;
+      if (drainError) throw drainError;
+      const row = store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?').get(requestId);
+      if (row?.status === 'done') return { status: 'done', result: JSON.parse(row.result ?? 'null') };
+      return { status: 'timeout' };
+    },
+  });
+
+  const ids = [];
+  for (const body of bodies) {
+    h.tick();
+    const sent = await sender.send({ from: 'alpha', reply_to: `${there}/alpha`, to: `${here}/main`, body, job: true });
+    assert.equal(sent.status, 'published', `set-up: ${other} sends a job to ${here}: ${sent.text}`);
+    assert.ok(!sent.text.includes('takes no jobs'), `set-up: ${harness} takes jobs as far as ${other} knows: ${sent.text}`);
+    const results = await h.deliver(harness);
+    assert.ok(results.some((r) => r.kind === 'notice' && r.result === 'stored'), `set-up: ${harness} stores the job: ${JSON.stringify(results)}`);
+    ids.push(sent.messageId);
+  }
+
+  const reader = h.tools(harness, { mailroom: false });
+  const chat = readerChat(harness);
+  const named = await reader.whoami({ name: 'main' }, { chat });
+  assert.ok(['set', 'same'].includes(named.status), `set-up: ${named.text}`);
+  for (const id of ids) {
+    const out = await reader.inbox({ id }, { chat });
+    assert.equal(out.status, 'ok', `set-up: ${out.text}`);
+    assert.ok(out.text.startsWith(`[heyfleet notice — job ${id}, `), `set-up: a job: ${out.text.split('\n')[0]}`);
+    assert.ok(out.text.split('\n')[1].startsWith('Job waits for your user; do not start it.'), `set-up: it waits: ${out.text}`);
+  }
+  return { ids, here, there, chat };
 }
 
 // ============================================================ core/mcp.js
@@ -86,6 +150,15 @@ test('serveMcp tools/call forwards plain-object _meta verbatim beside content, i
         _meta: {},
       }),
     },
+    {
+      name: 'null_proto_meta',
+      description: 'Returns a null-prototype plain object _meta.',
+      inputSchema: { type: 'object', properties: {} },
+      call: async () => ({
+        text: 'null proto meta',
+        _meta: Object.assign(Object.create(null), { 'openai/widgetSessionId': `choice:${ID1}` }),
+      }),
+    },
   ];
 
   const client = startStubMcp(t, tools);
@@ -110,10 +183,22 @@ test('serveMcp tools/call forwards plain-object _meta verbatim beside content, i
   const emptyMeta = await client.call('empty_plain_meta', {});
   assert.equal(Object.hasOwn(emptyMeta, '_meta'), true, 'empty plain object _meta is kept');
   assert.deepEqual(emptyMeta._meta, {});
+
+  const nullProtoMeta = await client.call('null_proto_meta', {});
+  assert.deepEqual(nullProtoMeta, {
+    content: [{ type: 'text', text: 'null proto meta' }],
+    isError: false,
+    _meta: { 'openai/widgetSessionId': `choice:${ID1}` },
+  });
   assert.deepEqual(client.checkOnlyJsonLines(), []);
 });
 
 test('serveMcp tools/call omits _meta when omitted or not a plain object', UNIT_T, async (t) => {
+  class Box {
+    constructor() {
+      this.a = 1;
+    }
+  }
   const nonPlainCases = [
     ['omitted', () => ({ text: 'omitted' })],
     ['undefined', () => ({ text: 'undefined', _meta: undefined })],
@@ -124,6 +209,13 @@ test('serveMcp tools/call omits _meta when omitted or not a plain object', UNIT_
     ['number', () => ({ text: 'number', _meta: 42 })],
     ['boolean-true', () => ({ text: 'boolean-true', _meta: true })],
     ['boolean-false', () => ({ text: 'boolean-false', _meta: false })],
+    ['date', () => ({ text: 'date', _meta: new Date(0) })],
+    ['map', () => ({ text: 'map', _meta: new Map() })],
+    ['custom-class', () => ({ text: 'custom-class', _meta: new Box() })],
+    [
+      'inherited-meta',
+      () => Object.assign(Object.create({ _meta: { 'openai/widgetSessionId': `choice:${ID1}` } }), { text: 'inherited-meta' }),
+    ],
   ];
 
   const tools = [
@@ -148,16 +240,20 @@ test('serveMcp tools/call omits _meta when omitted or not a plain object', UNIT_
   await client.initialize();
 
   for (const [label] of nonPlainCases) {
-    const result = await client.call(`meta_${label}`, {});
-    assert.equal(result.isError, false, `${label}: not an error`);
-    assert.deepEqual(result.content, [{ type: 'text', text: label }], `${label}: text preserved`);
-    assert.equal(Object.hasOwn(result, '_meta'), false, `${label}: _meta is omitted`);
+    await t.test(label, async () => {
+      const result = await client.call(`meta_${label}`, {});
+      assert.equal(result.isError, false, `${label}: not an error`);
+      assert.deepEqual(result.content, [{ type: 'text', text: label }], `${label}: text preserved`);
+      assert.equal(Object.hasOwn(result, '_meta'), false, `${label}: _meta is omitted`);
+    });
   }
 
   // Control: plain object _meta is forwarded so absence above is contrasted with presence.
-  const control = await client.call('meta_plain_control', {});
-  assert.deepEqual(control._meta, { 'openai/widgetSessionId': `choice:${ID1}` });
-  assert.deepEqual(client.checkOnlyJsonLines(), []);
+  await t.test('plain-object control', async () => {
+    const control = await client.call('meta_plain_control', {});
+    assert.deepEqual(control._meta, { 'openai/widgetSessionId': `choice:${ID1}` });
+    assert.deepEqual(client.checkOnlyJsonLines(), []);
+  });
 });
 
 test('serveMcp tools/call returns isError true and omits _meta and structuredContent when a tool call throws', UNIT_T, async (t) => {
@@ -310,7 +406,7 @@ for (const harness of MCP_APP_HARNESSES) {
 
   test(`${harness}: two waiting jobs get distinct openai/widgetSessionId values, a repeat show_choice keeps the same id, and the choice page text is unchanged`, SERVER_T, async (t) => {
     const h = await jobHome(t, harness, other);
-    const { ids: [id1, id2] } = await waitingJobs(h, harness, other, [
+    const { ids: [id1, id2] } = await queueWaitingJobs(h, harness, other, [
       'run the unit tests for module one',
       'run the unit tests for module two',
     ]);
@@ -363,7 +459,7 @@ for (const harness of MCP_APP_HARNESSES) {
 
   test(`${harness}: refused show_choice calls and other MCP tools omit _meta`, SERVER_T, async (t) => {
     const h = await jobHome(t, harness, other);
-    const { ids: [toStart, toRefuse, stillWaiting] } = await waitingJobs(h, harness, other, [
+    const { ids: [toStart, toRefuse, stillWaiting] } = await queueWaitingJobs(h, harness, other, [
       'job to start via press',
       'job to refuse via press',
       'job that stays waiting as control',
