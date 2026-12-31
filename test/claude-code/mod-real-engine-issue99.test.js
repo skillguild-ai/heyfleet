@@ -431,27 +431,39 @@ function mcpCallCounts(log) {
 }
 
 // Renders a component until it settles by explicit events (2026-12-31; no
-// wall-clock wait or polling). When an MCP call started by the mod is still in
-// flight after ui_render returns (for example, under load when the call takes
-// longer than the mod's per-render wait), waits via debug.log events for every
-// started call to finish and renders again. When a call finished or a
-// ui_invalidate arrived during the render and `done` is not yet satisfied,
-// renders again until no call is in flight and no new invalidation arrives.
+// wall-clock wait or polling). Claude Code logs an MCP call's completion to
+// debug.log before the mod in the hooks worker finishes consuming the result
+// and requesting a redraw, and caches ui_render for the same props until that
+// ui_invalidate arrives. Track each new MCP lookup started during the render
+// loop so that when a lookup outlasts a render — or finishes in debug.log
+// before its redraw arrives — we wait for both the engine's call completion
+// and the corresponding ui_invalidate before rendering again or treating an
+// unchanged drawing as final.
 async function renderSettled(cc, component, instance, props, extract, done, maxRounds = 6) {
   let value = extract(null);
+  let seenStarted = mcpCallCounts(cc.debugText()).started;
+  let expectedInvalidations = cc.invalidations();
   for (let round = 0; round < maxRounds && !cc.exited(); round += 1) {
-    const before = mcpCallCounts(cc.debugText());
     const invalBefore = cc.invalidations();
     const out = await cc.render(component, instance, props);
     value = extract(out);
     if (done(value) || cc.exited()) break;
     const after = mcpCallCounts(cc.debugText());
-    if (after.started > after.finished) {
-      const target = after.started;
-      await cc.until(() => mcpCallCounts(cc.debugText()).finished >= target);
+    const newCalls = after.started - seenStarted;
+    if (newCalls > 0) {
+      seenStarted = after.started;
+      expectedInvalidations = Math.max(expectedInvalidations, invalBefore) + newCalls;
+    }
+    if (after.started > after.finished || cc.invalidations() < expectedInvalidations) {
+      const targetCalls = after.started;
+      const targetInvals = expectedInvalidations;
+      await cc.until(() =>
+        mcpCallCounts(cc.debugText()).finished >= targetCalls
+        && cc.invalidations() >= targetInvals,
+      );
       continue;
     }
-    if (cc.invalidations() > invalBefore || after.finished > before.finished) continue;
+    if (cc.invalidations() > invalBefore) continue;
     break;
   }
   return value;
