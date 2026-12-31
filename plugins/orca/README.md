@@ -216,9 +216,9 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
   When Orca refused a named chat and `orca bot chats --bot <id> --all --json` no longer has it, the chat loses its name, and its notices go to the bot's Home Chat.
   Anything else: it stays unread and that chat is not told again. When the mailroom stops, a send that is under way is ended and its terminal closed;
   without a result it counts as "anything else".
-- `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --type handoff
-  --subject 'Heyfleet notice' --body-file <file> --json`, typed into a terminal opened in the
-  receiving bot's folder workspace. The notice text is only in the file.
+- `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --from 'Heyfleet'
+  --type handoff --subject 'Heyfleet notice' --body-file <file> --json`, typed into a terminal
+  opened in the receiving bot's folder workspace. The notice text is only in the file.
 - `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`, `log`, `show_choice`,
   and the page's own `choice_state` and `choice_press`), added to each bot (see Install). It runs no mailroom; its writes go through the outbox.
 - `src/panel.tsx`, `bin/panel.js` and `lib/panel.js`: the panel in Orca's right sidebar. For each request the worker starts

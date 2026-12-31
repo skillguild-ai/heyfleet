@@ -7,7 +7,12 @@
 // worker's terminal.create in the receiving bot's folder workspace. The
 // command line is typed into a login shell, so only fixed words, checked ids
 // and this module's own file paths reach it; the notice text goes only into
-// the body file. The send's standard output, standard error and exit code go
+// the body file. Passing `--from 'Heyfleet'` names Heyfleet on Orca's chat row
+// instead of Orca deriving a sender name from the background terminal's live
+// title (worked out from Orca 1.4.328, 2026-12-31: Orca drops `title` on a
+// background plugin terminal without `saveTitle` and stages >512-byte POSIX
+// startup commands as `. <script>`, so a shell title hook sets the live title
+// to `.`). The send's standard output, standard error and exit code go
 // to three files; the exit code file appears whole (written, then renamed).
 //
 // Outcomes, from the exit code and standard output only (a refused send
@@ -43,6 +48,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import timersPromises from 'node:timers/promises';
 
+export const FROM = 'Heyfleet';
 export const SUBJECT = 'Heyfleet notice';
 export const STOP_MS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -152,7 +158,7 @@ export async function deliverMail({
     }
     const chat = chatId ? ` --chat ${chatId}` : '';
     const command =
-      `${quote(orcaBin)} orchestration send --to bot:${botId}${chat} --type handoff --subject ${quote(SUBJECT)} ` +
+      `${quote(orcaBin)} orchestration send --to bot:${botId}${chat} --from ${quote(FROM)} --type handoff --subject ${quote(SUBJECT)} ` +
       `--body-file ${quote(files.body)} --json > ${quote(files.out)} 2> ${quote(files.err)}; ` +
       `echo $? > ${quote(`${files.exit}.tmp`)}; mv ${quote(`${files.exit}.tmp`)} ${quote(files.exit)}`;
     end = now() + timeoutMs;
