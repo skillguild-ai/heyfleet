@@ -934,12 +934,58 @@ describe('with a real notice', () => {
 
   // Stub worker channel for tests that omit `deps.input` (using process.stdin),
   // avoiding readline/workerChannel attaching its own listeners to process.stdin.
-  const stubChannel = (whenClosed = () => {}) => ({
-    whenClosed,
-    openTerminal: async () => ({ terminalId: null }),
-    closeTerminal: async () => {},
-    showStatus() {},
-  });
+  // Retains the whenClosed callback and exposes close() so cleanup can end
+  // main() independently of SIGTERM, AbortSignal, and input EOF (2026-12-31).
+  function stubChannel(onWhenClosed) {
+    let closed = false;
+    let onClose = null;
+    return {
+      whenClosed(fn) {
+        onClose = fn;
+        if (closed) {
+          onClose = null;
+          fn();
+          return;
+        }
+        onWhenClosed?.(fn);
+      },
+      close() {
+        closed = true;
+        const fn = onClose;
+        onClose = null;
+        fn?.();
+      },
+      openTerminal: async () => ({ terminalId: null }),
+      closeTerminal: async () => {},
+      showStatus() {},
+    };
+  }
+
+  // Stops a main() invocation across every independent shutdown path within
+  // STOP_LIMIT_MS without ever blocking on an unbounded `await done`, and
+  // always restores process/stdin listeners even if teardown fails (2026-12-31).
+  async function teardownMain({ clock, done, isEnded, bodyFailed, channel, stop, input, sigterm, stdinEnd }) {
+    try {
+      let stopped = isEnded();
+      if (!stopped) {
+        channel?.close?.();
+        stop?.abort();
+        input?.end();
+        if (sigterm) {
+          for (const fn of sigterm.added()) fn();
+        }
+        stopped = await clock.until(isEnded, STOP_LIMIT_MS, { stepMs: 20 });
+      }
+      if (stopped) {
+        await done.catch(() => {});
+      } else if (!bodyFailed) {
+        assert.fail('teardown could not stop main() within STOP_LIMIT_MS');
+      }
+    } finally {
+      sigterm?.cleanup();
+      stdinEnd?.cleanup();
+    }
+  }
 
   test('main() stops promptly when given an already-aborted signal', POSIX, async (t) => {
     const clock = ownClock(t);
@@ -950,6 +996,7 @@ describe('with a real notice', () => {
       stop.abort();
       let ended = false;
       let err = null;
+      let bodyOk = false;
       const done = main({
         home: w.home, input, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
@@ -959,12 +1006,9 @@ describe('with a real notice', () => {
         const finished = await clock.until(() => ended, 1000, { stepMs: 20 });
         assert.equal(finished, true, 'main() stopped promptly on an already-aborted signal');
         assert.equal(err, null);
+        bodyOk = true;
       } finally {
-        if (!ended) {
-          input.end();
-          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-        }
-        await done.catch(() => {});
+        await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, stop, input });
       }
     });
   });
@@ -981,6 +1025,7 @@ describe('with a real notice', () => {
       const stop = new AbortController();
       let ended = false;
       let err = null;
+      let bodyOk = false;
       const done = main({
         home: w.home, input, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
@@ -1004,14 +1049,9 @@ describe('with a real notice', () => {
           { sigterm: 0, inputEnd: 0, abort: 0 },
           'normal EOF leaves no shutdown listeners behind',
         );
+        bodyOk = true;
       } finally {
-        if (!ended) {
-          stop.abort();
-          input.end();
-          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-        }
-        await done.catch(() => {});
-        sigterm.cleanup();
+        await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, stop, input, sigterm });
       }
     });
   });
@@ -1023,12 +1063,14 @@ describe('with a real notice', () => {
       const stdinEnd = trackNewListeners(process.stdin, 'end');
       const output = new PassThrough();
       const stop = new AbortController();
+      const channel = stubChannel();
       let ended = false;
       let err = null;
+      let bodyOk = false;
       const done = main({
         home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
-        channel: stubChannel(),
+        channel,
         signal: stop.signal,
       }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
       try {
@@ -1051,14 +1093,9 @@ describe('with a real notice', () => {
           { sigterm: 0, stdinEnd: 0, abort: 0 },
           'SIGTERM leaves no shutdown listeners behind',
         );
+        bodyOk = true;
       } finally {
-        if (!ended) {
-          stop.abort();
-          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-        }
-        await done.catch(() => {});
-        sigterm.cleanup();
-        stdinEnd.cleanup();
+        await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, channel, stop, sigterm, stdinEnd });
       }
     });
   });
@@ -1070,13 +1107,15 @@ describe('with a real notice', () => {
       const stdinEnd = trackNewListeners(process.stdin, 'end');
       const output = new PassThrough();
       const stop = new AbortController();
+      const channel = stubChannel();
       stop.abort();
       let ended = false;
       let err = null;
+      let bodyOk = false;
       const done = main({
         home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
-        channel: stubChannel(),
+        channel,
         signal: stop.signal,
       }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
       try {
@@ -1091,14 +1130,9 @@ describe('with a real notice', () => {
           { sigterm: 0, stdinEnd: 0, abort: 0 },
           'already-aborted signal leaves no shutdown listeners behind',
         );
+        bodyOk = true;
       } finally {
-        if (!ended) {
-          for (const fn of sigterm.added()) fn();
-          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-        }
-        await done.catch(() => {});
-        sigterm.cleanup();
-        stdinEnd.cleanup();
+        await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, channel, stop, sigterm, stdinEnd });
       }
     });
   });
@@ -1110,12 +1144,14 @@ describe('with a real notice', () => {
       const stdinEnd = trackNewListeners(process.stdin, 'end');
       const output = new PassThrough();
       const stop = new AbortController();
+      const channel = stubChannel();
       let ended = false;
       let err = null;
+      let bodyOk = false;
       const done = main({
         home: w.home, output, orca: w.orca, orcaBin: w.bin.bin, tokens: TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
-        channel: stubChannel(),
+        channel,
         signal: stop.signal,
       }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
       try {
@@ -1136,14 +1172,9 @@ describe('with a real notice', () => {
           { sigterm: 0, stdinEnd: 0, abort: 0 },
           'later signal abort leaves no shutdown listeners behind',
         );
+        bodyOk = true;
       } finally {
-        if (!ended) {
-          for (const fn of sigterm.added()) fn();
-          await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-        }
-        await done.catch(() => {});
-        sigterm.cleanup();
-        stdinEnd.cleanup();
+        await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, channel, stop, sigterm, stdinEnd });
       }
     });
   });
@@ -1157,8 +1188,10 @@ describe('with a real notice', () => {
         const input = injectInput ? new PassThrough() : undefined;
         const output = new PassThrough();
         const stop = new AbortController();
+        const channel = stubChannel((fn) => fn());
         let ended = false;
         let err = null;
+        let bodyOk = false;
         const done = main({
           home: w.home,
           ...(input ? { input } : {}),
@@ -1168,26 +1201,21 @@ describe('with a real notice', () => {
           tokens: TOKENS,
           certs,
           makePubSub: () => w.google.client('orca'),
-          channel: stubChannel((fn) => fn()),
+          channel,
           signal: stop.signal,
         }).then(() => { ended = true; }, (e) => { err = e; ended = true; });
         try {
           assert.equal(await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 }), true, 'main() stopped on synchronous channel.whenClosed');
           assert.equal(err, null);
-          return {
+          const counts = {
             sigterm: process.listenerCount('SIGTERM') - sigterm.beforeCount,
             end: input ? input.listenerCount('end') : process.stdin.listenerCount('end') - stdinEnd.beforeCount,
             abort: getEventListeners(stop.signal, 'abort').length,
           };
+          bodyOk = true;
+          return counts;
         } finally {
-          if (!ended) {
-            stop.abort();
-            input?.end();
-            await clock.until(() => ended, STOP_LIMIT_MS, { stepMs: 20 });
-          }
-          await done.catch(() => {});
-          sigterm.cleanup();
-          stdinEnd.cleanup();
+          await teardownMain({ clock, done, isEnded: () => ended, bodyFailed: !bodyOk, channel, stop, input, sigterm, stdinEnd });
         }
       };
 
