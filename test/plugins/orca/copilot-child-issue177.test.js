@@ -377,17 +377,19 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
   assert.equal(chat.tryAcquire(), true, 'set-up: a chat holds the lease');
   const turns = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
   let timersActive = false;
-  const stopWithClock = async (child) => {
+  let stopPromise = null;
+  const finishStopWithClock = async (child) => {
     let settled = false;
-    const done = child.stop().finally(() => { settled = true; });
+    const done = (stopPromise ??= child.stop());
+    done.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve();
     if (timersActive) {
-      for (let i = 0; i < 200 && !settled; i += 1) {
+      while (!settled) {
         t.mock.timers.tick(50);
         await turns();
       }
     }
     await done;
-    return settled;
   };
   // Reset mock timers after child.stop() settles (LIFO: registered before start).
   w.s.onCleanup(() => {
@@ -400,8 +402,8 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
   t.mock.timers.enable({ apis: ['setTimeout'] });
   timersActive = true;
   const child = await start(w.s, w.home, w.google, { mailroom: undefined });
-  // Advance mock timers during failure teardown so active fake pulls finish before reset().
-  w.s.onCleanup(() => stopWithClock(child));
+  // Advance mock timers during teardown until child.stop() settles, before reset().
+  w.s.onCleanup(() => finishStopWithClock(child));
   await turns();
   assert.equal(child.mailroom.state, 'standby');
   chat.release();
@@ -412,12 +414,18 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
   await turns();
   const then = child.mailroom.state;
   // What waits on this clock ends only while it moves.
-  const stopped = await stopWithClock(child);
-  t.mock.timers.reset();
-  timersActive = false;
+  let stopped = false;
+  stopPromise = child.stop();
+  stopPromise.then(() => { stopped = true; });
+  for (let i = 0; i < 200 && !stopped; i += 1) {
+    t.mock.timers.tick(50);
+    await turns();
+  }
   assert.equal(early, 'standby', 'not before 5 s');
   assert.equal(then, 'active', 'taken at the try after 5 s');
   assert.ok(stopped, 'the child stopped');
+  t.mock.timers.reset();
+  timersActive = false;
 });
 
 test('on standby the child wakes nobody, though a notice is due; once the lease is free it wakes for the notice that the last chat left', T, async (t) => {
