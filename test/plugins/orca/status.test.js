@@ -62,7 +62,7 @@ function world(t, now = NOON) {
   w.cameIn = (address, at) => w.row({ address, at });
   w.start = (options = {}) => {
     const status = startStatus({ store, show: (x) => w.shown.push(x), everyMs: NEVER, clock: () => w.now, ...options });
-    t.after(() => status.stop());
+    s.onCleanup(() => status.stop());
     w.status = status;
     return status;
   };
@@ -339,26 +339,28 @@ test('after the clock was set back, a notice from "later" is not shown as new an
   assert.equal(after.state, 'well');
 });
 
-test('it looks every everyMs, by default once a second, and a notice stays for 60 s by default; stop() ends both the timer and look()', (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const pass = (w, ms) => {
-    w.now += ms;
-    t.mock.timers.tick(ms);
-  };
+test('it looks every everyMs, by default once a second, and a notice stays for 60 s by default; stop() ends both the timer and look()', async (t) => {
   for (const [options, everyMs] of [[{ everyMs: undefined }, 1000], [{ everyMs: 50 }, 50]]) {
-    const w = world(t);
-    w.start(options);
-    w.cameIn(CODEX);
-    pass(w, everyMs - 1);
-    assert.deepEqual(w.shown, [well(0)], 'not yet');
-    pass(w, 1);
-    assert.deepEqual(w.shown, [well(0), from('Codex', 1)]);
-    w.status.stop();
-    w.cameIn(CLAUDE);
-    pass(w, 10 * everyMs);
-    w.status.look();
-    w.status.stop();
-    assert.equal(w.shown.length, 2, 'nothing after stop()');
+    await t.test(`everyMs=${everyMs}`, (st) => {
+      st.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+      const pass = (w, ms) => {
+        w.now += ms;
+        st.mock.timers.tick(ms);
+      };
+      const w = world(st);
+      w.start(options);
+      w.cameIn(CODEX);
+      pass(w, everyMs - 1);
+      assert.deepEqual(w.shown, [well(0)], 'not yet');
+      pass(w, 1);
+      assert.deepEqual(w.shown, [well(0), from('Codex', 1)]);
+      w.status.stop();
+      w.cameIn(CLAUDE);
+      pass(w, 10 * everyMs);
+      w.status.look();
+      w.status.stop();
+      assert.equal(w.shown.length, 2, 'nothing after stop()');
+    });
   }
 });
 
@@ -390,24 +392,28 @@ test('a show that throws stops nothing: the next status is shown', (t) => {
   assert.deepEqual(tried.at(-1), well(1));
 });
 
-test('a store that cannot be read stops nothing and shows nothing false; once it can be read, the item is right again', (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const w = world(t);
-  const rename = (a, b) => ['audit', 'messages', 'state'].forEach((x) => w.store.db.exec(`ALTER TABLE ${a}${x} RENAME TO ${b}${x}`));
-  w.cameIn(CODEX, NOON - HOUR);
-  w.start({ everyMs: 1000 });
-  assert.deepEqual(w.shown, [well(1)]);
-  rename('', 'away_');
-  t.mock.timers.tick(1000);
-  assert.deepEqual(w.at(NOON), []);
-  rename('away_', '');
-  w.cameIn(CLAUDE);
-  t.mock.timers.tick(1000);
-  assert.deepEqual(w.shown, [well(1), from('Claude Code', 2)]);
+test('a store that cannot be read stops nothing and shows nothing false; once it can be read, the item is right again', async (t) => {
+  await t.test('tables temporarily missing', (st) => {
+    st.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    const w = world(st);
+    const rename = (a, b) => ['audit', 'messages', 'state'].forEach((x) => w.store.db.exec(`ALTER TABLE ${a}${x} RENAME TO ${b}${x}`));
+    w.cameIn(CODEX, NOON - HOUR);
+    w.start({ everyMs: 1000 });
+    assert.deepEqual(w.shown, [well(1)]);
+    rename('', 'away_');
+    st.mock.timers.tick(1000);
+    assert.deepEqual(w.at(NOON), []);
+    rename('away_', '');
+    w.cameIn(CLAUDE);
+    st.mock.timers.tick(1000);
+    assert.deepEqual(w.shown, [well(1), from('Claude Code', 2)]);
+  });
 
-  const closed = world(t);
-  closed.store.close();
-  closed.start();
-  assert.deepEqual(closed.at(NOON), []);
-  assert.deepEqual(closed.shown, []);
+  await t.test('closed store', (st) => {
+    const closed = world(st);
+    closed.store.close();
+    closed.start();
+    assert.deepEqual(closed.at(NOON), []);
+    assert.deepEqual(closed.shown, []);
+  });
 });

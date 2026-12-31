@@ -232,7 +232,7 @@ test('startWaker hands the own address and the kick on to each round', T, async 
     store: w.store, lease: w.ctx.lease, deliver: w.deliverer(), getBots: async () => w.bots, everyMs: 10, log: () => {},
     onError: (e) => errors.push(e), address: OWN, kick: (requestId) => w.kicked.push(requestId),
   });
-  t.after(() => running.stop());
+  w.s.onCleanup(() => running.stop());
   await waitFor(() => w.waits(id).length === 1, { timeoutMs: 5000, what: 'the notice that the job waits' });
   await running.stop();
   assert.equal(w.waits(id)[0].payload.replyTo, `${OWN}/kq/home`);

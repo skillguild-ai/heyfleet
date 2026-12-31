@@ -27,7 +27,7 @@ import { startOrcaToolServer } from '../../../plugins/orca/bin/server.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { HOME_S, orcaStore, within } from './helpers.js';
+import { HOME_S, orcaStore } from './helpers.js';
 
 const APP = '/Applications/Orca.app/Contents/Resources/bin/orca';
 const SCREEN_READER = '/usr/bin/orca';
@@ -173,7 +173,7 @@ for (const [platform, name] of OWN_NAME) {
       await client.call('whoami', {});
     } finally {
       client.end();
-      await within(server.closed, 5000, 'the tool server to close');
+      await server.closed;
     }
     assert.deepEqual(fs.readFileSync(ran, 'utf8').split('\n').filter(Boolean), [name]);
   });

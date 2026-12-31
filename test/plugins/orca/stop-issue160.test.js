@@ -188,7 +188,8 @@ async function createHoldingHttpGoogle(t) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(() => resolve()));
   };
-  t.after(close);
+  if (typeof t.onCleanup === 'function') t.onCleanup(close);
+  else t.after(close);
 
   return {
     endpoint,
@@ -211,7 +212,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
-    const g = await createHoldingHttpGoogle(t);
+    const g = await createHoldingHttpGoogle(s);
     const tokens = fakeTokens();
     const pubsub = createPubSub({
       project: PROJECT,
@@ -259,7 +260,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
       assert.deepEqual(logs, [], `zero error lines logged: ${JSON.stringify(logs)}`);
     } finally {
       await g.close();
-      await within(running.stop(), 3000, 'cleanup startOrcaMailroom().stop()').catch(() => {});
+      await running.stop();
     }
   });
 
@@ -272,7 +273,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
-    const g = await createHoldingHttpGoogle(t);
+    const g = await createHoldingHttpGoogle(s);
     const tokens = fakeTokens();
     const errCap = captureStderr(t);
     const input = new PassThrough();
@@ -319,7 +320,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     } finally {
       await g.close();
       input.end();
-      await within(ended, 3000, 'cleanup mailroomMain').catch(() => {});
+      await ended;
     }
   });
 });
@@ -410,10 +411,11 @@ function setupWorker(t, { hostCall } = {}) {
     },
   });
 
-  t.after(async () => {
-    for (const { child } of spawned) child.end(null, 'SIGKILL');
+  s.onCleanup(async () => {
     t.mock.timers.reset();
-    await within(worker.stop(), 3000, 'cleanup worker.stop()').catch(() => {});
+    const stopped = worker.stop();
+    for (const { child } of spawned) child.end(null, 'SIGKILL');
+    await stopped;
   });
 
   const mailrooms = () => spawned.filter((x) => x.kind === 'mailroom');

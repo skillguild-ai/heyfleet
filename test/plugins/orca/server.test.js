@@ -85,9 +85,9 @@ async function world(t, { seed = [], orcaOptions } = {}) {
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 15_000 });
     const server = await startOrcaToolServer({ home: at, env, orca, input, output, submitTimeoutMs });
-    t.after(async () => {
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'the tool server to close');
+      await server.closed;
     });
     await client.initialize();
     return client;

@@ -55,7 +55,9 @@ test('the mailroom with config.json fallback triage mails a notice for an unknow
     ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)]), botHome(triage.path, 'triage', [ownChat(TRIAGE_S)]), botHome(ops.path, 'ops', [ownChat(OPS_S)])]),
   });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail' } }) + '\n' });
-  const term = terminals(t);
+  const term = terminals(s);
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -63,9 +65,7 @@ test('the mailroom with config.json fallback triage mails a notice for an unknow
     home, orcaBin: orcaBin.bin, orca: fake.orca, openTerminal: term.openTerminal, closeTerminal: term.closeTerminal,
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: FAST, wakeEveryMs: 20, botsEveryMs: 50, log: () => {},
   });
-  t.after(() => running.stop());
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
+  s.onCleanup(() => running.stop());
   const publish = async (n, toBot, body) => {
     const now = Date.now();
     const m = notice({ n, toBot, wake: true, body, created: now - 1000, expires: now + HOUR });
@@ -105,7 +105,9 @@ test('the mailroom with config.json fallback triage and no Orca bot triage: a no
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail' } }) + '\n' });
-  const term = terminals(t);
+  const term = terminals(s);
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -113,9 +115,7 @@ test('the mailroom with config.json fallback triage and no Orca bot triage: a no
     home, orcaBin: orcaBin.bin, orca: fake.orca, openTerminal: term.openTerminal, closeTerminal: term.closeTerminal,
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: FAST, wakeEveryMs: 20, botsEveryMs: 50, log: () => {},
   });
-  t.after(() => running.stop());
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
+  s.onCleanup(() => running.stop());
 
   const now = Date.now();
   const m = notice({ n: 1, toBot: 'kx', wake: true, body: 'for kx, nobody holds it', created: now - 1000, expires: now + HOUR });

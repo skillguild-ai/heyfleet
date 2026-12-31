@@ -120,9 +120,11 @@ function world(t, { nodePath = true } = {}) {
     workers.push(worker);
     return worker;
   };
-  t.after(async () => {
-    for (const x of workers) await within(x.stop(), 5000, 'stop()').catch(() => {});
+  s.onCleanup(async () => {
+    t.mock.timers.reset();
+    const stops = workers.map((x) => x.stop());
     for (const { child } of spawned) child.close(null, 'SIGKILL');
+    await Promise.all(stops);
   });
   const passes = () => spawned.filter((x) => x.kind === 'pass');
   Object.assign(w, { s, home, node, writeNodePath, mailroomScript, reopenScript, spawned, overlaps, logs, start, passes });
@@ -185,9 +187,10 @@ test('the default reopenScript is <plugin>/bin/reopen.js', T, async (t) => {
     checkEveryMs: 20,
     log: () => {},
   });
-  t.after(async () => {
-    await within(worker.stop(), 5000, 'stop()').catch(() => {});
+  w.s.onCleanup(async () => {
+    const stopped = worker.stop();
     for (const { child } of spawned) child.close(null, 'SIGKILL');
+    await stopped;
   });
   await waitFor(() => spawned.some((x) => x.args.includes(REOPEN_BIN)), { timeoutMs: 5000, what: 'a pass with the default script' });
   assert.equal(REOPEN_BIN, path.join(pluginDir, 'bin', 'reopen.js'));
@@ -208,9 +211,11 @@ test('the default reopenEveryMs is 300 000 ms (mock clock): no pass at 299 999 m
     w.spawned.push({ command, args, options, child, kind: args.includes(w.reopenScript) ? 'pass' : 'mailroom' });
     return child;
   }, restartMs: 100, checkEveryMs: 20, log: () => {} });
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     t.mock.timers.reset();
-    await within(worker.stop(), 5000, 'stop()').catch(() => {});
+    const stopped = worker.stop();
+    for (const { child } of w.spawned) child.close(null, 'SIGKILL');
+    await stopped;
   });
   await turns(50);
   t.mock.timers.tick(299_999);
@@ -342,7 +347,7 @@ async function parseInChild(t, samples) {
   child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
   child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
   const exited = new Promise((resolve) => child.once('close', (c, sig) => resolve({ code: c, signal: sig })));
-  t.after(async () => {
+  s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
   });

@@ -304,7 +304,7 @@ test('wakeDue with real deliverMail: stalled openTerminal for kq stays uncertain
   const mailDir = path.join(s.dir, 'mail');
   fs.mkdirSync(mailDir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: OK('orca-ops-1'), code: 0 });
-  const term = terminals(t);
+  const term = terminals(s);
   const kqOpen = deferred();
   const logged = [];
   holdDeadline(t); // for ops's real child; kq's stalled open ends by its real timer
@@ -547,7 +547,7 @@ test('command still running at timeoutMs and ending later leaves nothing in dir'
 
   let proc = null;
   let exited = null;
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     if (proc && proc.exitCode === null && proc.signalCode === null) {
       try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* already gone */ }
       await exited;

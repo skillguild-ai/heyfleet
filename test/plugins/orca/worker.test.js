@@ -107,9 +107,10 @@ function world(t, { nodePath = true, handlers = {} } = {}) {
     workers.push(worker);
     return worker;
   };
-  t.after(async () => {
-    for (const w of workers) await within(w.stop(), 5000, 'stop()').catch(() => {});
+  s.onCleanup(async () => {
+    const stops = workers.map((w) => w.stop());
     for (const { child } of spawned) child.exit(null, 'SIGKILL');
+    await Promise.all(stops);
   });
   return { s, home, node, nodePathFile, writeNodePath, mailroomScript, spawned, hostCalls, host, logs, start };
 }

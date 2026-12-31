@@ -22,7 +22,7 @@ import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
   KQ_ID, HOME_S, OWN_S, WORKER_S,
-  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows, within,
+  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows,
 } from './helpers.js';
 
 const T = { timeout: 60_000 };
@@ -51,9 +51,9 @@ async function world(t) {
     const client = mcpClient(input, output, { timeoutMs: 20_000 });
     const env = { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: id };
     const server = await startOrcaToolServer({ home, env, orca, input, output, submitTimeoutMs: 300 });
-    t.after(async () => {
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 10_000, 'the tool server to close');
+      await server.closed;
     });
     await client.initialize();
     return client;

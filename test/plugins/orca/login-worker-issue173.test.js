@@ -17,7 +17,7 @@ import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { PROBLEM } from '../../core/helpers/login-issue173.js';
-import { pluginDir, within } from './helpers.js';
+import { pluginDir } from './helpers.js';
 
 const T = { timeout: 20_000 };
 const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'orca-plugin.json'), 'utf8'));
@@ -48,10 +48,10 @@ async function world(t, statusBarUpdate) {
     });
     return true;
   };
-  t.after(async () => {
-    if (worker) await within(worker.stop(), 5000, 'stop()').catch(() => {});
-  });
   const s = scratch(t, 'issue173-worker-');
+  s.onCleanup(async () => {
+    if (worker) await worker.stop();
+  });
   const home = path.join(s.dir, 'home');
   const node = path.join(s.dir, 'node');
   fs.writeFileSync(node, '');

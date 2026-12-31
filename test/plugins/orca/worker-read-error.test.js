@@ -131,7 +131,7 @@ async function run(t, part, { reopenEveryMs = 600_000 } = {}) {
   program.stdout.on('data', (d) => { stdout += d; });
   program.stderr.on('data', (d) => { stderr += d; });
   const ended = new Promise((resolve) => program.once('close', (code, signal) => resolve({ code, signal })));
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     if (program.exitCode === null && program.signalCode === null) program.kill('SIGKILL');
     await ended;
   });
@@ -282,12 +282,13 @@ test('the real mailroom under the real worker: after a read error on its standar
       return child;
     },
   });
-  t.after(async () => {
+  s.onCleanup(async () => {
+    const stopped = worker.stop();
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null) child.realKill('SIGKILL');
       await child.exited;
     }
-    await worker.stop();
+    await stopped;
   });
 
   assert.equal(children.length, 1, 'set-up: only the mailroom');

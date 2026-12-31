@@ -52,7 +52,9 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n' });
-  const term = terminals(t, { noId: true });
+  const term = terminals(s, { noId: true });
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -60,9 +62,7 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
     home, orcaBin: orcaBin.bin, orca: fake.orca, openTerminal: term.openTerminal, closeTerminal: term.closeTerminal,
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: FAST, wakeEveryMs: 20, botsEveryMs: 50, log: () => {},
   });
-  t.after(() => running.stop());
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
+  s.onCleanup(() => running.stop());
 
   const now = Date.now();
   const m = notice({ n: 1, toBot: 'kq', wake: true, body: 'tests pass', created: now - 1000, expires: now + HOUR });
@@ -115,6 +115,8 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'from the child test' }], { now: Date.now() });
   ctx.lease.release();
   const fake = fakeOrcaForChild(path.join(s.dir, 'bin'), psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]));
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
 
   const child = spawn(process.execPath, [path.join(pluginDir, 'bin', 'mailroom.js')], {
     cwd: s.dir,
@@ -122,19 +124,21 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
+  child.stdin.on('error', () => {});
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const closed = new Promise((resolve) => child.once('close', resolve));
   const shells = [];
-  t.after(async () => {
-    for (const sh of shells) if (sh.exitCode === null) sh.kill('SIGKILL');
+  s.onCleanup(async () => {
+    for (const sh of shells) {
+      if (sh.exitCode === null && sh.signalCode === null) sh.kill('SIGKILL');
+      await sh.exited;
+    }
     if (child.exitCode === null && child.signalCode === null) {
       child.stdin.end();
-      child.kill('SIGTERM');
-      const quit = await Promise.race([exited.then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
-      if (!quit) child.kill('SIGKILL');
-      await exited;
+      child.kill('SIGKILL');
     }
+    await closed;
   });
   const requests = [];
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -154,11 +158,10 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   child.stdin.write(JSON.stringify({ id: open.id, ok: true }) + '\n');
   // The terminal runs the command.
   const sh = spawn('/bin/sh', ['-c', open.command], { cwd: open.path, env: { PATH: `${fake.dir}:/usr/bin:/bin`, HOME: home }, stdio: 'ignore' });
+  sh.exited = new Promise((r) => sh.once('exit', r));
   shells.push(sh);
-  await within(new Promise((r) => sh.once('exit', r)), 10_000, 'the command to finish');
+  await within(sh.exited, 10_000, 'the command to finish');
 
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
   await waitFor(() => messageState(check, made.id) === 'read', { timeoutMs: 10_000, what: `the notice to read as read (stderr: ${stderr.slice(0, 500)})` });
   const text = fake.body();
   assert.ok(text?.includes(WRAP) && split(text, LAST_MAIL).text === 'from the child test', `the mail text: ${text}`);

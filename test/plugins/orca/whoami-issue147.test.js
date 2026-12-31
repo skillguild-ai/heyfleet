@@ -26,7 +26,7 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, KQ_ID, HOME_S, OWN_S, WORKER_S, PROJECT_S, UNKNOWN_S, FAST, TOKENS,
-  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows, within,
+  makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows,
 } from './helpers.js';
 
 const T = { timeout: 60_000 };
@@ -50,9 +50,9 @@ async function world(t) {
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: 20_000 });
     const server = await start({ home, input, output, submitTimeoutMs: 300 });
-    t.after(async () => {
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 10_000, 'the tool server to close');
+      await server.closed;
     });
     await client.initialize();
     return client;

@@ -47,7 +47,9 @@ test('a notice from Google for kq is mailed to kq\'s Home Chat through a termina
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n', code: 0 });
-  const term = terminals(t);
+  const term = terminals(s);
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -68,14 +70,9 @@ test('a notice from Google for kq is mailed to kq\'s Home Chat through a termina
     botsEveryMs: 50,
     log: (...a) => logged.push(a),
   });
-  let stopped = false;
-  t.after(async () => {
-    if (!stopped) await running.stop();
-  });
+  s.onCleanup(() => running.stop());
   assert.ok(running.mailroom, 'a core mailroom');
 
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
   await waitFor(() => leaseHolder(check) !== null, { timeoutMs: 5000, what: 'the mailroom to take the lease' });
 
   const now = Date.now();
@@ -102,7 +99,6 @@ test('a notice from Google for kq is mailed to kq\'s Home Chat through a termina
   assert.deepEqual(listTree(path.join(orcaDir(home), 'mail')), [], 'no file left in the mail folder');
 
   await within(running.stop(), 10_000, 'stop()');
-  stopped = true;
   assert.equal(leaseHolder(check), null, 'stop() released the lease');
   assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
 });
@@ -116,7 +112,9 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'x' } }) + '\n' });
-  const term = terminals(t);
+  const term = terminals(s);
+  const check = openStore(ctx.file);
+  s.onCleanup(() => check.close());
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -124,9 +122,7 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
     home, orcaBin: orcaBin.bin, orca: fake.orca, openTerminal: term.openTerminal, closeTerminal: term.closeTerminal,
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: FAST, wakeEveryMs: 20, botsEveryMs: 50, log: () => {},
   });
-  t.after(() => running.stop());
-  const check = openStore(ctx.file);
-  s.onCleanup(() => check.close());
+  s.onCleanup(() => running.stop());
 
   const now = Date.now();
   const info = notice({ n: 1, toBot: 'kq', wake: false, body: 'the build is done', created: now - 1000, expires: now + HOUR });

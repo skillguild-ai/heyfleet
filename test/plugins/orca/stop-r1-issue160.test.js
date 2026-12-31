@@ -167,7 +167,8 @@ async function createChildHttpGoogle(t) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(() => resolve()));
   };
-  t.after(close);
+  if (typeof t.onCleanup === 'function') t.onCleanup(close);
+  else t.after(close);
 
   return {
     endpoint,
@@ -251,7 +252,7 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       const check = openStore(ctx.file);
       s.onCleanup(() => check.close());
 
-      const g = await createChildHttpGoogle(t);
+      const g = await createChildHttpGoogle(s);
       const { binDir, preloadUrl } = writeChildSupportFiles(s, kq);
 
       const child = spawn(
@@ -278,10 +279,7 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
           resolve({ code, signal });
         });
       });
-      s.onCleanup(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      });
-      t.after(async () => {
+      s.onCleanup(async () => {
         g.cardGate.resolve();
         await g.close();
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');

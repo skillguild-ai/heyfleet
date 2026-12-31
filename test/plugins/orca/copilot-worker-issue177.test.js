@@ -61,10 +61,12 @@ test('the default script is the plugin\'s own bin/copilot.js', T, async (t) => {
 
 test('any key that starts with heyfleet@ and is true turns it on, also beside another one that is false', T, async (t) => {
   for (const enabledPlugins of [{ 'heyfleet@some-marketplace': true }, { 'heyfleet@old': false, 'heyfleet@new': true }]) {
-    const w = world(t);
-    w.settings({ enabledPlugins });
-    w.start();
-    await w.childs(1, `a child for ${JSON.stringify(enabledPlugins)}`);
+    await t.test(JSON.stringify(enabledPlugins), async (st) => {
+      const w = world(st);
+      w.settings({ enabledPlugins });
+      w.start();
+      await w.childs(1, `a child for ${JSON.stringify(enabledPlugins)}`);
+    });
   }
 });
 
@@ -340,21 +342,25 @@ test('stop() signals all three children at the same time, waits for each, and gi
 });
 
 test('stop() while the Copilot child waits to be started again, or while Copilot is not served: no child starts afterwards', T, async (t) => {
-  const waiting = world(t);
-  const one = waiting.start({ restartMs: 200 });
-  await waiting.childs(1);
-  waiting.of('copilot')[0].child.close(1);
-  await turns();
-  await within(one.stop(), 5000, 'stop()');
+  await t.test('while waiting to be started again', async (st) => {
+    const waiting = world(st);
+    const one = waiting.start({ restartMs: 200 });
+    await waiting.childs(1);
+    waiting.of('copilot')[0].child.close(1);
+    await turns();
+    await within(one.stop(), 5000, 'stop()');
+    await sleep(400); // an absence: twice restartMs, many times copilotEveryMs
+    assert.equal(waiting.of('copilot').length, 1);
+  });
 
-  const unserved = world(t);
-  unserved.off();
-  const two = unserved.start();
-  await sleep(MANY / 5);
-  await within(two.stop(), 5000, 'stop()');
-  unserved.on();
-
-  await sleep(400); // an absence: twice restartMs, many times copilotEveryMs
-  assert.equal(waiting.of('copilot').length, 1);
-  assert.equal(unserved.of('copilot').length, 0);
+  await t.test('while Copilot is not served', async (st) => {
+    const unserved = world(st);
+    unserved.off();
+    const two = unserved.start();
+    await sleep(MANY / 5);
+    await within(two.stop(), 5000, 'stop()');
+    unserved.on();
+    await sleep(400); // an absence: twice restartMs, many times copilotEveryMs
+    assert.equal(unserved.of('copilot').length, 0);
+  });
 });

@@ -363,7 +363,7 @@ process.exit(0);
   child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
   child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
   const exited = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
-  t.after(async () => {
+  s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
     for (const x of tags) for (const pid of pids(`sleep ${x}`)) {

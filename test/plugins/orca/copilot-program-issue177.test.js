@@ -90,7 +90,7 @@ function run(t, w) {
     child.once('error', (error) => resolve({ error }));
     child.once('exit', (code, signal) => resolve({ code, signal }));
   });
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await p.ended;
   });
@@ -202,9 +202,15 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
     },
     log: (line) => logs.push(line),
   });
-  t.after(async () => {
-    await within(worker.stop(), 10_000, 'stop()').catch(() => {});
-    for (const { child } of started) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  w.s.onCleanup(async () => {
+    try {
+      await worker.stop();
+    } finally {
+      for (const { child, ended } of started) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await ended;
+      }
+    }
   });
   await waitFor(() => w.holder(), { timeoutMs: LONG, what: `the lease; log: ${JSON.stringify(logs)}` });
   assert.deepEqual(started.map(({ file, args }) => [file, args]), [[process.execPath, [PROGRAM]]], 'one child, on Copilot\'s own node-path');
@@ -254,9 +260,15 @@ test('another set-up under the running program: the old store\'s lease is given 
         },
         log: () => {},
       });
-      st.after(async () => {
-        await within(worker.stop(), 10_000, 'stop()').catch(() => {});
-        for (const { child } of started) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      w.s.onCleanup(async () => {
+        try {
+          await worker.stop();
+        } finally {
+          for (const { child, ended } of started) {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await ended;
+          }
+        }
       });
       // A connection for each look: the file at this path may be another one.
       const holderOf = (file) => {

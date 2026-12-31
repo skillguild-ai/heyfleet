@@ -425,7 +425,7 @@ test('startWaker asks its chatGone: the notice of a deleted chat is mailed to th
     assert.equal(chatIdentity(r.store, REVIEW), null);
     assert.deepEqual(r.errors, []);
   } finally {
-    await within(r.waker.stop(), 5000, 'stop()');
+    await r.waker.stop();
   }
 });
 
@@ -516,7 +516,7 @@ async function withMailroom(t, chats, use) {
     chats: { [KQ_ID]: (args) => chatsOf('kq', chats.filter((c) => args.includes('--all') || !c.closed)) },
   });
   const picky = pickyOrca(path.join(s.dir, 'picky-orca'));
-  const term = terminals(t);
+  const term = terminals(s);
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -550,7 +550,7 @@ async function withMailroom(t, chats, use) {
       },
     });
   } finally {
-    await within(running.stop(), 10_000, 'stop()');
+    await running.stop();
   }
 }
 
