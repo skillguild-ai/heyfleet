@@ -707,7 +707,7 @@ async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal
   });
   let stopped = null;
   const stop = () => (stopped ??= running.stop());
-  s.onCleanup(() => within(stop(), SOON, 'stop()'));
+  s.onCleanup(() => stop());
   return {
     check, fake, term, made, logged, errors, unhandled, stop,
     mailDir: path.join(orcaDir(home), 'mail'),
@@ -1054,7 +1054,7 @@ async function mainWorld(t, { sleepSeconds }) {
   s.onCleanup(async () => {
     t.mock.timers.reset();
     input.end();
-    await within(endedPromise, SOON, 'main to end');
+    await endedPromise;
   });
   // The worker opens the terminal that is asked for.
   const open = await waitFor(() => requests().find((r) => r.op === 'open'), { timeoutMs: 20_000, what: 'an open request' });

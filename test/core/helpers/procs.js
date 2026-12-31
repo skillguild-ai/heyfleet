@@ -157,7 +157,8 @@ export function scratch(t, prefix = 'issue9-') {
     for (const r of childResults) {
       if (r.status === 'rejected') errors.push(r.reason);
     }
-    for (const close of [...closers].reverse()) { // last opened, first closed
+    while (closers.length > 0) { // last opened, first closed (including nested registrations)
+      const close = closers.pop();
       try {
         await close();
       } catch (err) {

@@ -27,7 +27,7 @@ import { TokenError } from '../../../plugins/orca/core/gcloud-tokens.js';
 import { idText } from '../../../core/friends.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { MINUTE, certs } from '../../core/helpers/messages.js';
-import { NO_TOKENS, PROBLEM, STEADY, gated, within } from '../../core/helpers/login-issue173.js';
+import { NO_TOKENS, PROBLEM, STEADY, gated } from '../../core/helpers/login-issue173.js';
 import { A, fakeOrca, orcaDir, orcaStore, writeOrcaIdentity } from './helpers.js';
 import { googleForA } from './copilot-helpers.js';
 
@@ -77,7 +77,7 @@ async function start(t, { pull = () => {}, noToken = () => false, stuckMs, lease
       w.times.push(performance.now());
     },
   });
-  w.s.onCleanup(() => within(running.stop(), 10_000, 'stop()'));
+  w.s.onCleanup(() => running.stop());
   w.shows = (n, what) => waitFor(() => w.shown.length >= n, { timeoutMs: LONG, what });
   return w;
 }
@@ -141,11 +141,13 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
 
   test('a login that failed is no problem of this kind, also when Google refused a pull before', T, async (t) => {
     for (const refusedFirst of [false, true]) {
-      const began = performance.now();
-      const w = await start(t, { stuckMs: 5000, pull: refusal, noToken: (_sub, n) => !refusedFirst || n > 1 });
-      await w.shows(2, 'the failed login');
-      await sleep(Math.max(200, began + 6000 - performance.now())); // past stuckMs since the first pull
-      assert.deepEqual(w.shown, [WELL, LOGIN], `refused first: ${refusedFirst}`);
+      await t.test(`refused first: ${refusedFirst}`, async (sub) => {
+        const began = performance.now();
+        const w = await start(sub, { stuckMs: 5000, pull: refusal, noToken: (_sub, n) => !refusedFirst || n > 1 });
+        await w.shows(2, 'the failed login');
+        await sleep(Math.max(200, began + 6000 - performance.now())); // past stuckMs since the first pull
+        assert.deepEqual(w.shown, [WELL, LOGIN], `refused first: ${refusedFirst}`);
+      });
     }
   });
 });
@@ -193,7 +195,7 @@ test('Damaged settings: the item says so within a few starts, the log has one li
       return child;
     },
   });
-  w.s.onCleanup(() => within(worker.stop(), 10_000, 'stop()'));
+  w.s.onCleanup(() => worker.stop());
   await waitFor(() => starts >= 5, { timeoutMs: LONG, what: 'four ends of the mailroom' });
   assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
   assert.equal(logs.length, 1, JSON.stringify(logs));

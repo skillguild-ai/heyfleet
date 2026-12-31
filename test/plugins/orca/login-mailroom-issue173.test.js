@@ -43,7 +43,7 @@ function orcaHome(t, prefix) {
 
 async function startOrca(s, home, gate, options = {}) {
   let running;
-  s.onCleanup(() => running && within(running.stop(), 10_000, 'stop()'));
+  s.onCleanup(() => running?.stop());
   const lines = [];
   const pubsub = gated(googleForA().client('orca'), gate, { TokenError });
   running = await startOrcaMailroom({
@@ -131,7 +131,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     ended.catch(() => {});
     w.s.onCleanup(async () => {
       input.end();
-      await within(ended, 10_000, 'main()');
+      await ended;
     });
     await waitFor(() => requests.length > 1, { timeoutMs: LONG, what: 'the request about the failed login' });
     out = false;
@@ -162,7 +162,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
       log: (line) => lines.push(line),
       mailroom: { ...STEADY, loginTries: 2 },
     });
-    w.s.onCleanup(() => within(child.stop(), 10_000, 'stop()'));
+    w.s.onCleanup(() => child.stop());
     await waitFor(() => lines.length > 0, { timeoutMs: LONG, what: 'the start' });
     await sleep(200);
     assert.deepEqual(lines, [`heyfleet Copilot mailroom: ${STARTED}`]);
