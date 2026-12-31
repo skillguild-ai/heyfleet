@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fork } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
@@ -194,4 +194,89 @@ export function scratch(t, prefix = 'issue9-') {
     },
     onCleanup(fn) { closers.push(fn); },
   };
+}
+
+function formatProcFailure(res) {
+  const parts = [];
+  if (res?.error) {
+    const detail = res.error.code ? `${res.error.code}: ${res.error.message}` : String(res.error.message ?? res.error);
+    parts.push(`error=${JSON.stringify(detail)}`);
+  }
+  if (res?.status !== undefined) parts.push(`status=${res.status}`);
+  if (res?.signal) parts.push(`signal=${res.signal}`);
+  const stderr = (res?.stderr ?? '').trim();
+  if (stderr) parts.push(`stderr=${JSON.stringify(stderr)}`);
+  const stdout = (res?.stdout ?? '').trim();
+  if (stdout) parts.push(`stdout=${JSON.stringify(stdout)}`);
+  return parts.join(', ') || 'no details';
+}
+
+// Fail fast with an explicit "no result" error when this environment cannot
+// list processes with /bin/ps or /usr/bin/pgrep (e.g. EPERM or missing
+// sysmond in a sandboxed run), instead of giving a false pass, a silent skip,
+// or an unexplained downstream failure (2026-12-31).
+export function requireProcessList({
+  tool = 'ps',
+  pids,
+  pid = process.pid,
+  ppid = process.ppid,
+  run = spawnSync,
+} = {}) {
+  if (tool === 'ps') {
+    const targets = pids ?? [pid];
+    if (!Array.isArray(targets) || targets.length === 0) {
+      throw new RangeError('requireProcessList: pids must be a non-empty array');
+    }
+    for (const target of targets) {
+      const want = String(target);
+      const res = run('/bin/ps', ['-o', 'pid=', '-p', want], { encoding: 'utf8' });
+      const got = (res?.stdout ?? '').trim();
+      if (res?.error || res?.status !== 0 || got !== want) {
+        throw new Error(
+          `no result: this environment cannot list processes via /bin/ps (pid=${want}, ${formatProcFailure(res)})`,
+        );
+      }
+    }
+    return;
+  }
+  if (tool === 'pgrep') {
+    const want = String(pid);
+    const parent = String(ppid);
+    // On macOS BSD pgrep, -a is required so pgrep includes its ancestor
+    // process.pid; on Linux procps-ng, -a prints "<pid> <cmdline>" and also
+    // includes process.pid. Matching the first whitespace-separated token
+    // handles both formats cleanly.
+    const res = run('/usr/bin/pgrep', ['-a', '-P', parent], { encoding: 'utf8' });
+    const found = (res?.stdout ?? '')
+      .split(/\r?\n/)
+      .some((line) => line.trim().split(/\s+/)[0] === want);
+    if (res?.error || res?.status !== 0 || !found) {
+      throw new Error(
+        `no result: this environment cannot list processes via /usr/bin/pgrep (pid=${want}, ppid=${parent}, ${formatProcFailure(res)})`,
+      );
+    }
+    return;
+  }
+  throw new RangeError(`requireProcessList: unknown tool ${JSON.stringify(tool)}`);
+}
+
+// Run /usr/bin/pgrep -f <pattern> and return matching numeric PIDs.
+// Only exit status 1 with no spawn error and empty stderr counts as zero
+// matches; any other error throws a clear "no result" error (2026-12-31).
+export function pgrepPids(pattern, { run = spawnSync } = {}) {
+  const res = run('/usr/bin/pgrep', ['-f', pattern], { encoding: 'utf8' });
+  const stderr = (res?.stderr ?? '').trim();
+  if (!res?.error && res?.status === 0) {
+    return (res.stdout ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map(Number);
+  }
+  if (!res?.error && res?.status === 1 && stderr === '') {
+    return [];
+  }
+  throw new Error(
+    `no result: this environment cannot list processes via /usr/bin/pgrep (pattern=${JSON.stringify(pattern)}, ${formatProcFailure(res)})`,
+  );
 }

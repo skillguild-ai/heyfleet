@@ -21,9 +21,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { scratch, repoRoot } from '../../core/helpers/procs.js';
+import { scratch, repoRoot, requireProcessList, pgrepPids } from '../../core/helpers/procs.js';
 import { within } from './helpers.js';
 import {
   world, lib, assertNothing, assertOpened, CLAUDE, CHROME, TERMINAL, MIN, HOUR, GAP, RESTORE, T0,
@@ -319,15 +319,12 @@ test('after a pass abandoned for a clock jump, the chat is opened once by the ne
 // ============================================================ runTool and killTools
 
 const REOPEN_BIN = path.join(repoRoot, 'plugins', 'orca', 'bin', 'reopen.js');
+const PROCS_HELPER = path.join(repoRoot, 'test', 'core', 'helpers', 'procs.js');
 let seq = 0;
 const tag = () => `41.${process.pid}${(seq += 1)}`; // a sleep time unique to this run
 
 function pids(pattern) {
-  try {
-    return execFileSync('/usr/bin/pgrep', ['-f', pattern], { encoding: 'utf8' }).split('\n').filter(Boolean).map(Number);
-  } catch {
-    return []; // pgrep exits 1 when nothing matches
-  }
+  return pgrepPids(pattern);
 }
 
 // Runs `body` (module code with `m` = bin/reopen.js and `tools.pgrep`) in a
@@ -339,11 +336,11 @@ async function inChild(t, body, tags = []) {
   fs.mkdirSync(home);
   const file = path.join(s.dir, 'scenario.mjs');
   fs.writeFileSync(file, `
-import { execFileSync } from 'node:child_process';
+import { pgrepPids } from ${JSON.stringify(pathToFileURL(PROCS_HELPER).href)};
 const m = await import(${JSON.stringify(pathToFileURL(REOPEN_BIN).href)});
 const tools = {
   pgrep(pattern) {
-    try { return execFileSync('/usr/bin/pgrep', ['-f', pattern], { encoding: 'utf8' }).split('\\n').filter(Boolean).length; } catch { return 0; }
+    return pgrepPids(pattern).length;
   },
   async until(fn, ms = 3000) {
     const end = Date.now() + ms;
@@ -399,6 +396,7 @@ test('runTool rejects on a non-zero exit and on a spawn error', T, async (t) => 
 });
 
 test('runTool at its time limit kills the process and rejects soon, also one that ignores SIGTERM', T, async (t) => {
+  requireProcessList({ tool: 'pgrep' });
   const plain = tag();
   const stubborn = tag();
   const out = await inChild(t, `
@@ -422,6 +420,7 @@ test('runTool at its time limit kills the process and rejects soon, also one tha
 });
 
 test('killTools kills every process runTool started that still runs, returns how many, and their promises reject', T, async (t) => {
+  requireProcessList({ tool: 'pgrep' });
   const one = tag();
   const two = tag();
   const out = await inChild(t, `

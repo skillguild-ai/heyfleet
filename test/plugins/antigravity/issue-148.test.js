@@ -29,7 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/procs.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
@@ -1959,6 +1959,7 @@ test('startAntigravityMailroom.stop() releases lease within 1 s and resolves wit
 // ============================================================ /bin/ps in Antigravity gate
 
 test('Antigravity gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
+  requireProcessList({ tool: 'ps', pids: [process.pid, process.ppid] });
   const s = scratch(t, 'issue148-agy-gate-');
   const probe = path.join(s.dir, 'probe.mjs');
   const exitedPid = spawnSync(REAL_NODE, ['-e', '']).pid;
