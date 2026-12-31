@@ -152,11 +152,26 @@ export function scratch(t, prefix = 'issue9-') {
   const children = [];
   const closers = [];
   t.after(async () => {
-    await Promise.all(children.map((c) => c.destroy()));
-    for (const close of closers.reverse()) { // last opened, first closed
-      try { close(); } catch { /* already closed or a stub */ }
+    const errors = [];
+    const childResults = await Promise.allSettled(children.map((c) => c.destroy()));
+    for (const r of childResults) {
+      if (r.status === 'rejected') errors.push(r.reason);
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    while (closers.length > 0) { // last opened, first closed (including nested registrations)
+      const close = closers.pop();
+      try {
+        await close();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'scratch cleanup failed');
   });
   return {
     dir,

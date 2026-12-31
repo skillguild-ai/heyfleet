@@ -415,7 +415,7 @@ async function wakeWorld(t, { base = T0 } = {}) {
   holdHome(ctx.store, 'kq');
   holdHome(ctx.store, 'ops');
   const made = await ctx.seed(NOTICES, { now: base + 1000 });
-  return { ...ctx, made };
+  return { ...ctx, s, made };
 }
 const attempts = (store, id, chat = 'orca-home:kq') => attemptCount(store, { messageId: id, chat, channel: 'orca-mail' });
 
@@ -517,7 +517,7 @@ async function runWaker(t, options) {
   const w = await wakeWorld(t, { base: Date.now() - MINUTE });
   const logged = logRecorder();
   const waker = startWaker({ store: w.store, lease: w.lease, everyMs: 10, getBots: async () => BOTS, log: logged.log, onError: () => {}, ...options });
-  t.after(() => { waker.stop(); });
+  w.s.onCleanup(() => waker.stop());
   return { ...w, waker, logged };
 }
 
@@ -614,7 +614,7 @@ for (const stop of [true, false]) {
       gone: (name) => name === 'old',
       deliver: async () => ({ outcome: 'uncertain' }),
     });
-    t.after(() => { waker.stop(); });
+    w.s.onCleanup(() => waker.stop());
     await waitFor(() => asked.length === 1, { what: 'getBots to be called' });
     const before = snapshot(w.store);
     // A home to add (new), a home to take (ops) and a named chat to take (old).
@@ -707,7 +707,7 @@ async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal
   });
   let stopped = null;
   const stop = () => (stopped ??= running.stop());
-  t.after(() => within(stop(), SOON, 'stop()').catch(() => {}));
+  s.onCleanup(() => stop());
   return {
     check, fake, term, made, logged, errors, unhandled, stop,
     mailDir: path.join(orcaDir(home), 'mail'),
@@ -857,8 +857,7 @@ function startChild(t, w, onRequest) {
   child.stderr.on('data', (d) => { out.stderr += d; });
   child.stdin.on('error', () => {}); // an answer to a child that has gone
   const closed = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
-  w.s.onCleanup(() => child.kill('SIGKILL')); // before its home goes; nothing when it has ended
-  t.after(async () => {
+  w.s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
   });
@@ -1046,15 +1045,16 @@ async function mainWorld(t, { sleepSeconds }) {
     return write(chunk, ...rest);
   };
   const requests = () => writes.join('').split('\n').filter(Boolean).map((line) => JSON.parse(line));
-  const ended = follow(mailroomMain({
+  const endedPromise = mailroomMain({
     home, input, output, orcaBin: fake.bin, tokens: TOKENS, certs,
     orca: async () => psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
     makePubSub: () => google.client('orca'),
-  }));
-  t.after(async () => {
+  });
+  const ended = follow(endedPromise);
+  s.onCleanup(async () => {
     t.mock.timers.reset();
     input.end();
-    await waitFor(() => ended.settled, { timeoutMs: SOON, what: 'main to end' }).catch(() => {});
+    await endedPromise;
   });
   // The worker opens the terminal that is asked for.
   const open = await waitFor(() => requests().find((r) => r.op === 'open'), { timeoutMs: 20_000, what: 'an open request' });
@@ -1136,7 +1136,7 @@ function workerWorld(t, host) {
       return child;
     },
   });
-  t.after(async () => {
+  s.onCleanup(async () => {
     child.end(null, 'SIGKILL');
     await worker.stop();
   });
@@ -1212,18 +1212,15 @@ test('the worker and the real mailroom child: stop() during a send has Orca clos
       const child = spawn(node, args, { ...options, env: w.env });
       child.gone = new Promise((resolve) => child.once('close', resolve));
       children.push(child);
-      w.s.onCleanup(() => child.kill('SIGKILL')); // before its home goes; nothing when it has ended
+      w.s.onCleanup(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await child.gone;
+      });
       return child;
     },
     log: (line) => logs.push(line),
   });
-  t.after(async () => {
-    for (const child of children) {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      await child.gone;
-    }
-    await worker.stop();
-  });
+  w.s.onCleanup(() => worker.stop());
   await waitFor(() => w.sends() === 1, { timeoutMs: 30_000, what: 'the send to run' });
   await within(worker.stop(), 20_000, 'the worker to stop');
   assert.deepEqual(w.term.closed, ['term-1'], 'Orca closed the terminal of the send');

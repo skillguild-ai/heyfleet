@@ -42,7 +42,7 @@ import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, HOUR, notice, KQ_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
   makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, writeOrcaIdentity,
-  messageState, leaseHolder, within,
+  messageState, leaseHolder,
 } from './helpers.js';
 
 const { syncHomes } = botsLib;
@@ -264,7 +264,7 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
     fallback: 'shop-helper',
     log: () => {},
   });
-  t.after(() => waker.stop());
+  s.onCleanup(() => waker.stop());
   await waitFor(() => messageState(ctx.store, made.id) === 'read', { timeoutMs: 8000, what: 'the notice for gone/review to be delivered' });
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
   assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kq', name: 'review' }, 'kq/review stays');
@@ -304,12 +304,30 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
   const seen = [];
-  const orca = async (args) => {
+  const orca = async (args, { signal } = {}) => {
     assert.deepEqual(args.filter((a) => a !== '--json'), ['worktree', 'ps'], 'only lookups of the list');
     const i = seen.length;
     seen.push(new Set(chatRows(check).map((r) => r.chat_id)));
     // From the second answer on the mailroom holds the lease, so its rounds write.
-    if (i === 1) await waitFor(() => leaseHolder(check) !== null, { timeoutMs: 20_000, what: 'the mailroom to take the lease' });
+    // Honor abort so shutdown settles cleanly even when the lease is unavailable.
+    if (i === 1) {
+      const deadline = performance.now() + 20_000;
+      while (leaseHolder(check) === null) {
+        signal?.throwIfAborted();
+        if (performance.now() > deadline) throw new Error('timed out after 20000 ms waiting for the mailroom to take the lease');
+        await new Promise((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal.reason ?? new Error('aborted'));
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, 20);
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+    }
     const given = await answer(i, { store: check, lists });
     if (given instanceof Error) throw given;
     return structuredClone(given);
@@ -324,7 +342,7 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
     wakeEveryMs: 10, botsEveryMs: 10, goneAfterLists, log: () => {},
   });
-  t.after(() => within(running.stop(), 10_000, 'stop()').catch(() => {}));
+  s.onCleanup(() => running.stop());
   return {
     check,
     seen,
