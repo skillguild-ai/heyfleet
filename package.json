@@ -38,7 +38,7 @@
     "build": "node scripts/build.js",
     "test": "node --test \"test/**/*.test.js\"",
     "test:live": "node --test \"test/**/*.live.js\"",
-    "spec:validate": "node scripts/openspec.js validate --all"
+    "spec:validate": "node scripts/openspec.js validate --all && node scripts/openspec.js validate --changes --strict"
   },
   "repository": {
     "type": "git",
