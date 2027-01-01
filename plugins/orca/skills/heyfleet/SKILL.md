@@ -22,21 +22,11 @@ again. When the request is clear, just do it.
 
 ## This chat's identity
 
-A chat receives notices under a **name** matching `[a-z0-9-]{1,32}`. Your Orca
-bot's name is its folder name under `~/.orca/bots`.
+A chat receives notices under a **name** (`[a-z0-9-]{1,32}`), your Orca bot's folder name under `~/.orca/bots`.
 
-- **Your Home Chat** holds `<name>/home` by itself. Your full
-  address is `person/machine/orca/<name>/home`; `whoami` prints it and this
-  identity's friend code.
-- **Another chat of your Orca bot** (for a lasting job) gets its
-  name from `whoami` with `name` set to your Orca bot's name and
-  `chat` set to a chat name such as `review`: it then holds `<name>/review`.
-  That name stays until moved to another chat or freed with `friends` `free` or
-  the panel's `Free` button; in Orca, `home` stays with the Home Chat and
-  cannot be freed while the bot exists.
-- **A worker**, or another chat with no name, is temporary and receives
-  nothing. It can send, with `from`, the name you work for, and a `reply_to`:
-  an address that a chat really holds. A worker never takes a name.
+- **Your Home Chat** holds `<name>/home` by itself (`person/machine/orca/<name>/home`; `whoami` prints it and the friend code).
+- **Another chat** takes `<name>/<chat>` (e.g. `review`) with `whoami` (`name` = your bot's name, `chat` = chat name). It stays until moved or freed with `friends` `free` or the panel's `Free` button; in Orca, `home` stays with the Home Chat and cannot be freed while the bot exists.
+- **A worker** or nameless chat is temporary (receives nothing; workers never take a name) and sends with `from` and a `reply_to` address that a chat really holds.
 
 ## Receiving
 

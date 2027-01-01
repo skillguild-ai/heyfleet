@@ -28,21 +28,10 @@ again. When the request is clear, just do it.
 
 ## This chat's identity
 
-A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for
-example a project name, `reviewer`, `main`, or a bot name if your user runs a
-bot system — a bot system is one way to use Heyfleet).
+A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (such as a project, `reviewer` or `main`).
 
-- `whoami` with `name` gives this chat its name (and an optional `chat` name;
-  the default is `home`, the persistent chat for that name). From then on this
-  chat gets the hints and wakes for its notices, and `inbox` reads them. A
-  chat's name stays until moved to another chat or freed with `friends` `free`
-  or the panel's `Free` button (in Orca, `<bot>/home` stays with the Home Chat
-  and cannot be freed while the bot exists). Your full
-  address is `person/machine/codex/<name>/<chat>`; `whoami` prints it and the
-  friend code of this Codex identity.
-- A chat with no name is temporary. It receives nothing: no hints, no wakes, no
-  inbox. It can send, with `from` and a `reply_to`: an address that a chat
-  really holds, written `person/machine/harness/name` or with `/chat` added.
+- `whoami` with `name` (optional `chat`, default `home`) gives this chat its name for hints, wakes and `inbox` (address `person/machine/codex/<name>/<chat>`; `whoami` prints it and the friend code). A name stays until moved or freed with `friends` `free` or the panel's `Free` button (in Orca, `<bot>/home` stays with the Home Chat and cannot be freed while the bot exists).
+- A chat with no name is temporary (no hints, wakes or inbox); it sends with `from` and a `reply_to` address (`person/machine/harness/name[/chat]`) that a chat really holds.
 
 ## On a hint
 
