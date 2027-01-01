@@ -24,7 +24,7 @@ import { Lease } from '../../core/lease.js';
 import { enqueue, waitForResult } from '../../core/outbox.js';
 import { readCard, getCard, storeCard } from '../../core/directory.js';
 import { listUnread } from '../../core/notices.js';
-import { scratch, sleep, waitFor, holdLeaseClock, moveLeaseClock, keepsLease } from './helpers/procs.js';
+import { scratch, sleep, waitFor, holdLeaseClock, keepsLease } from './helpers/procs.js';
 import { A, B, C, NOW, ACCOUNT_A, ACCOUNT_C, certs, notice } from './helpers/messages.js';
 import { idText, codeOf, cardOf, befriendOn } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
@@ -179,31 +179,102 @@ test('the directory loop stores cards it pulls', T, async (t) => {
 
 // ------------------------------------------------------------ two mailrooms
 
-// The lease ages and renews on one clock, which the test moves (holdLeaseClock),
-// so a process that stands still does not make a renewal late. The clock goes
-// over twice takeoverMs: a first that does not renew, or renews too late, loses
-// the lease. keepsLease moves it in 10 ms steps with no real time, and at each
-// step it kicks the second, which on standby then tries for the lease once at
-// that clock reading (2027-01-01).
-test('two mailrooms on one store: one is active, the other waits and takes over after the first stops', T, async (t) => {
-  await withRooms(t, async ({ store, make }) => {
-    holdLeaseClock(t);
-    const one = make({ label: 'one' });
-    await active(one, 'the first mailroom to be active');
-    const two = make({ label: 'two' });
-    await keepsLease(t, store, one.m.lease, FAST.takeoverMs, { waiting: [two.m] });
-    assert.equal(one.m.state, 'active');
-    assert.equal(two.m.state, 'standby', 'the second stays on standby');
-    assert.equal(two.pubsub.calls.length, 0, 'the standby mailroom never talks to Google');
+// The real setImmediate, kept before a test puts the timers on its own clock.
+const realSetImmediate = setImmediate;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+// How far a test moves its clock at most while it waits for a mailroom: a
+// safety limit, far above acquireEveryMs and the emptyWaitMs that a stop needs.
+const CLOCK_LIMIT_MS = 1000;
 
-    await within(one.m.stop(), 5000, 'stop()');
-    assert.equal(one.m.state, 'stopped');
-    await active(two, 'the second mailroom to take over');
-    assert.ok(two.states.includes('active'));
-    await waitFor(() => pullsOf(two) > 0, { timeoutMs: 3000, what: 'the second to pull' });
-    const pullsAfterStop = pullsOf(one);
-    await moveLeaseClock(t, 200);
-    assert.equal(pullsOf(one), pullsAfterStop, 'the stopped mailroom pulls no more');
+// Puts Date, setTimeout and setInterval of this process on one clock that only
+// the test moves, as mailroom-standby.test.js does (put back when the test
+// ends). Call it before the first mailroom starts (2027-01-01).
+function heldClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: NOW });
+  const clock = {
+    // Lets what is already due run, without moving the clock.
+    async settle() {
+      for (let i = 0; i < 4; i += 1) await turn();
+    },
+    // Moves the clock by ms, one millisecond at a time; after each one, when
+    // all that it started has run, calls each(milliseconds moved in this call).
+    async advance(ms, each = () => {}) {
+      for (let i = 1; i <= ms; i += 1) {
+        t.mock.timers.tick(1);
+        await clock.settle();
+        each(i);
+      }
+    },
+    // Moves the clock until done() or by limitMs at most; says whether done().
+    async until(done, limitMs = CLOCK_LIMIT_MS) {
+      await clock.settle();
+      for (let i = 0; i < limitMs && !done(); i += 1) await clock.advance(1);
+      return Boolean(done());
+    },
+  };
+  return clock;
+}
+
+// Stops the rooms while the clock moves on: a stop waits for a pull in
+// flight, which ends on that clock. Says whether all of them have stopped.
+async function stopOnClock(clock, rooms) {
+  let running = rooms.length;
+  const ended = () => { running -= 1; };
+  for (const r of rooms) Promise.resolve().then(() => r.m.stop()).then(ended, ended);
+  return clock.until(() => running === 0);
+}
+
+// One clock for Date, setTimeout and setInterval, which only the test moves
+// (heldClock). The lease ages and renews on it, so a process that stands still
+// does not make a renewal late. The clock goes over twice takeoverMs: a first
+// that does not renew, or renews too late, loses the lease. keepsLease moves it
+// in 10 ms steps, and at each step it kicks the second, which on standby then
+// tries for the lease once at that clock reading. The mailrooms' own waits and
+// the fake Google's empty pulls run on it too, so the stop, the takeover, the
+// 200 ms after it and the clean-up all pass on that clock, with no real time:
+// a pull that the stopped mailroom makes later, on a timer, comes due in that
+// window and shows (2027-01-01).
+test('two mailrooms on one store: one is active, the other waits and takes over after the first stops', T, async (t) => {
+  const clock = heldClock(t);
+  await withRooms(t, async ({ store, make }) => {
+    const rooms = [];
+    const room = (label) => {
+      const r = make({ label });
+      rooms.push(r);
+      return r;
+    };
+    try {
+      const one = room('one');
+      assert.equal(await clock.until(() => one.m.state === 'active'), true, 'the first mailroom to be active');
+      const two = room('two');
+      await keepsLease(t, store, one.m.lease, FAST.takeoverMs, { waiting: [two.m] });
+      assert.equal(one.m.state, 'active');
+      assert.equal(two.m.state, 'standby', 'the second stays on standby');
+      assert.equal(two.pubsub.calls.length, 0, 'the standby mailroom never talks to Google');
+
+      let pullsAtStop = null; // the first's pulls when its stop() resolved
+      let stopError = null;
+      one.m.stop().then(() => { pullsAtStop = pullsOf(one); }, (e) => { stopError = e; });
+      assert.equal(await clock.until(() => pullsAtStop !== null || stopError !== null), true, 'stop() ends on the test\'s clock');
+      assert.equal(stopError, null, `stop() resolves: ${stopError?.message}`);
+      assert.equal(one.m.state, 'stopped');
+      const stillStopped = (when) => assert.equal(pullsOf(one), pullsAtStop, `the stopped mailroom pulls no more (${when})`);
+
+      assert.equal(await clock.until(() => two.m.state === 'active'), true, 'the second mailroom to take over');
+      assert.ok(two.states.includes('active'));
+      assert.equal(await clock.until(() => pullsOf(two) > 0), true, 'the second to pull');
+      stillStopped('once the second has taken over');
+
+      const twoBefore = pullsOf(two);
+      await clock.advance(200, (ms) => stillStopped(`${ms} ms after the takeover`));
+      assert.ok(pullsOf(two) > twoBefore, `the second goes on pulling: ${twoBefore} pulls, 200 ms later ${pullsOf(two)}`);
+
+      assert.equal(await stopOnClock(clock, rooms), true, 'both mailrooms stop on the test\'s clock');
+      stillStopped('after the clean-up');
+    } finally {
+      // Also after a failure: no stop is left to wait on a clock that nobody moves.
+      await stopOnClock(clock, rooms);
+    }
   });
 });
 

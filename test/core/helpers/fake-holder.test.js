@@ -250,3 +250,71 @@ test('as before: the holder takes the lease as test-holder, and stop() releases 
   assert.equal(h.lease.held, false);
   assert.equal(store.db.prepare('SELECT holder FROM lease WHERE one = 1').get().holder, null);
 });
+
+const leaseOf = (store) => ({ ...store.db.prepare('SELECT holder, generation, heartbeat FROM lease WHERE one = 1').get() });
+
+// A run that is kicked while it goes on is run again one event-loop turn after
+// it, not inside it: a run whose handler kicks each time could else run on and
+// on without the event loop ever turning. Each run queues a setImmediate
+// marker while it goes on; the run after it must come after that marker
+// (2027-01-01).
+test('a rerun starts one event-loop turn after the run it follows, not inside it', T, async (t) => {
+  const { s, store } = holderStore(t, 'holder-next-turn-');
+  enqueue(store, { kind: 'job', payload: { n: 9 } });
+  const KICKS = 5; // the handler kicks in its first five runs: six runs in all
+  const events = [];
+  let runs = 0;
+  const h = fakeHolder(s, store, async () => {
+    runs += 1;
+    const n = runs;
+    events.push(`run ${n}`);
+    realSetImmediate(() => events.push(`turn after run ${n}`));
+    if (n <= KICKS) h.kick(); // during the run: one more run after it
+    return DEFER; // the row stays pending: each run hands it over again
+  }, { everyMs: null });
+
+  h.kick();
+  const w = await within(h.idle(), 'idle()');
+  assert.equal(w.ok, true, `idle() resolved: ${w.error}`);
+  await turns(2); // the marker of the last run
+  const expected = [];
+  for (let n = 1; n <= KICKS + 1; n++) expected.push(`run ${n}`, `turn after run ${n}`);
+  assert.deepEqual(events, expected, 'each run after the first starts after the event-loop turn that its run queued');
+  assert.deepEqual(h.errors, []);
+});
+
+// A run that was kicked while it went on queues its rerun for the next turn.
+// When stop() comes in between, that rerun must not run: stop() released the
+// lease, and a run on it would fail with a lost lease (2027-01-01).
+test('a rerun queued when stop() is called does not run: no handler call, the released lease untouched, no error', T, async (t) => {
+  const { s, store } = holderStore(t, 'holder-stop-queued-');
+  const id = enqueue(store, { kind: 'job', payload: { n: 10 } });
+  const gate = deferred();
+  let calls = 0;
+  const h = fakeHolder(s, store, async () => {
+    calls += 1;
+    if (calls === 1) await gate.promise;
+    return DEFER; // the row stays pending: a rerun would hand it over again
+  }, { everyMs: null });
+
+  h.kick();
+  assert.equal(calls, 1, 'set-up: the first run got the row and is held');
+  h.kick(); // during the run: a rerun is due once it ends
+  let leaseAtStop = null;
+  gate.resolve();
+  // Queued in this turn, before the first run ends and queues its rerun for
+  // the next turn: stop() comes first, with the rerun queued.
+  realSetImmediate(() => {
+    h.stop();
+    leaseAtStop = leaseOf(store);
+  });
+  const w = await within(h.idle(), 'idle()');
+  assert.equal(w.ok, true, `idle() resolved: ${w.error}`);
+  await turns(200);
+  assert.notEqual(leaseAtStop, null, 'set-up: stop() ran');
+  assert.equal(leaseAtStop.holder, null, 'stop() released the lease');
+  assert.equal(calls, 1, 'the rerun queued before stop() did not run');
+  assert.deepEqual(leaseOf(store), leaseAtStop, 'the released lease is not touched');
+  assert.deepEqual(h.errors, [], 'no error: no run on the released lease (it would fail with a lost lease)');
+  assert.equal(rowOf(store, id).status, 'pending');
+});

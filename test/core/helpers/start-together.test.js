@@ -8,11 +8,13 @@
 // sends no armed. Written from the requirement and the public interface,
 // before the code (2027-01-01).
 //
-// The barrier is checked without a clock: one child of a group is stopped
-// with SIGSTOP, so it cannot arm, and the other must not run meanwhile. A
-// request without `at` to the armed child is answered over the same ordered
-// channel, so when its reply is in, the armed message of the earlier request
-// is in too, and a child that ran on its own would have replied before it.
+// The barrier is checked without a clock: the test holds back the request
+// of one child of a group (holdBack), so that child cannot arm, and the other
+// must not run meanwhile. A request without `at` to the armed child is
+// answered over the same ordered channel, so when its reply is in, the armed
+// message of the earlier request is in too, and a child that ran on its own
+// would have replied before it. Holding back the request stands in for
+// stopping the child with SIGSTOP, which Windows does not have (2027-01-01).
 // Reading taken: a child sends armed as soon as it gets the request, before
 // it handles a later message, and once released runs its operation with no
 // further wait on the event loop.
@@ -53,6 +55,32 @@ function nextArmed(child) {
   });
 }
 
+// Holds back each request with an `at` that the test gives to `child`, at the
+// test's end of the channel: the child does not get it, so it cannot arm for
+// it. Every other message (a request without at, a release) goes through.
+// send() sends the held requests on in their order, with the child's own
+// send; drop() puts that send back and forgets them.
+function holdBack(child) {
+  const send = child.proc.send;
+  const held = [];
+  child.proc.send = function holding(message, ...rest) {
+    if (message?.at === undefined || message?.at === null) return Reflect.apply(send, this, [message, ...rest]);
+    held.push([message, rest]);
+    return true;
+  };
+  const drop = () => {
+    child.proc.send = send;
+    return held.splice(0);
+  };
+  return {
+    get count() { return held.length; },
+    send() {
+      for (const [message, rest] of drop()) Reflect.apply(send, child.proc, [message, ...rest]);
+    },
+    drop,
+  };
+}
+
 function assertReplied(w, what) {
   assert.equal(w.settled, true, `${what}: replied`);
   assert.equal(w.ok, true, `${what}: the request resolved: ${w.error?.message}`);
@@ -65,12 +93,12 @@ test('identity children: an armed child does not run while its partner has not a
   const file = path.join(dir, 'identity.json');
   const a = await s.identityChild(dir);
   const b = await s.identityChild(dir);
-  assert.equal(b.kill('SIGSTOP'), true, 'set-up: b is stopped and cannot arm');
-  let stopped = true;
+  const heldB = holdBack(b);
   try {
     const at = Date.now() - 60_000; // in the past: still waits for the partner
     const ra = watch(a.request('go', { at }));
     const rb = watch(b.request('go', { at }));
+    assert.equal(heldB.count, 1, 'set-up: b\'s request is held back, so b cannot arm');
 
     const first = await Promise.race([nextArmed(a).then(() => 'armed'), ra.done.then(() => 'reply')]);
     assert.equal(first, 'armed', 'a sends armed before anything else for this request');
@@ -83,8 +111,7 @@ test('identity children: an armed child does not run while its partner has not a
     assert.equal(ra.settled, false, 'the armed request has still not replied while b has not armed');
     assert.equal(armedOf(a).length, 1, 'no armed for the request without at');
 
-    assert.equal(b.kill('SIGCONT'), true);
-    stopped = false;
+    heldB.send();
     await Promise.all([ra.done, rb.done]);
     assertReplied(ra, 'a');
     assertReplied(rb, 'b');
@@ -99,7 +126,7 @@ test('identity children: an armed child does not run while its partner has not a
     assert.deepEqual(await a.waitMessage('armed'), armedOf(a)[0], 'visible through waitMessage');
     assert.deepEqual(fs.readdirSync(dir), ['identity.json'], 'one file, no leftovers');
   } finally {
-    if (stopped) b.kill('SIGCONT');
+    heldB.drop();
   }
 });
 
@@ -108,12 +135,12 @@ test('open children: an armed child waits for its partner, also with an at far i
   const file = path.join(s.dir, 'race.db');
   const a = await s.openChild();
   const b = await s.openChild();
-  assert.equal(b.kill('SIGSTOP'), true, 'set-up: b is stopped and cannot arm');
-  let stopped = true;
+  const heldB = holdBack(b);
   try {
     const at = Date.now() + 3_600_000; // an hour ahead: not read as a time
     const ra = watch(a.request('open', { file, at }));
     const rb = watch(b.request('open', { file, at }));
+    assert.equal(heldB.count, 1, 'set-up: b\'s request is held back, so b cannot arm');
     // Over the same channel, after the group request: runs at once.
     const witness = await a.request('open', { file: path.join(s.dir, 'witness-1.db') });
     assert.equal(witness.ok, true, `a request without at runs at once: ${JSON.stringify(witness.error)}`);
@@ -128,8 +155,7 @@ test('open children: an armed child waits for its partner, also with an at far i
     assert.equal(fs.existsSync(file), false, 'still no store file while b has not armed');
     assert.equal(ra.settled, false, 'still no reply while b has not armed');
 
-    assert.equal(b.kill('SIGCONT'), true);
-    stopped = false;
+    heldB.send();
     await Promise.all([ra.done, rb.done]);
     assertReplied(ra, 'a');
     assertReplied(rb, 'b');
@@ -141,7 +167,7 @@ test('open children: an armed child waits for its partner, also with an at far i
     assert.equal(armedOf(b)[0].of, rb.value.rid);
     assert.equal(fs.existsSync(file), true);
   } finally {
-    if (stopped) b.kill('SIGCONT');
+    heldB.drop();
   }
 });
 
@@ -186,16 +212,16 @@ test('requests with the same at in two turns form two groups: the first does not
   const b = await s.openChild();
   const firstFile = path.join(s.dir, 'first.db');
   const secondFile = path.join(s.dir, 'second.db');
-  // Both stopped, so neither can arm before both requests are given.
-  assert.equal(a.kill('SIGSTOP'), true);
-  assert.equal(b.kill('SIGSTOP'), true);
-  const stopped = new Set([a, b]);
+  // Both requests held back, so neither child can arm before both are given.
+  const heldA = holdBack(a);
+  const heldB = holdBack(b);
   try {
     const ra = watch(a.request('open', { file: firstFile, at: 7 }));
     await new Promise((resolve) => setImmediate(resolve)); // a later turn
     const rb = watch(b.request('open', { file: secondFile, at: 7 }));
-    assert.equal(a.kill('SIGCONT'), true);
-    stopped.delete(a);
+    assert.equal(heldA.count, 1, 'set-up: a\'s request is held back');
+    assert.equal(heldB.count, 1, 'set-up: b\'s request is held back');
+    heldA.send();
     const first = await Promise.race([nextArmed(a).then(() => 'armed'), ra.done.then(() => 'reply')]);
     assert.equal(first, 'armed', 'a sends armed for its request before its reply');
     // Two round trips over a's channel after its armed: by the reply of the
@@ -205,15 +231,15 @@ test('requests with the same at in two turns form two groups: the first does not
     assert.equal(ra.settled, true, 'a, alone in its group, was released without waiting for b');
     assertReplied(ra, 'a');
     assert.equal(fs.existsSync(firstFile), true);
-    assert.equal(rb.settled, false, 'b is stopped and has not replied');
+    assert.equal(rb.settled, false, 'b, whose request is held back, has not replied');
 
-    assert.equal(b.kill('SIGCONT'), true);
-    stopped.delete(b);
+    heldB.send();
     await rb.done;
     assertReplied(rb, 'b');
     assert.equal(armedOf(b).length, 1);
     assert.equal(armedOf(b)[0].of, rb.value.rid);
   } finally {
-    for (const c of stopped) c.kill('SIGCONT');
+    heldA.drop();
+    heldB.drop();
   }
 });
