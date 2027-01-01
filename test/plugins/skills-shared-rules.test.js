@@ -225,7 +225,7 @@ const addsByItself = (text) =>
   sentencesAndLines(text).flatMap((s) => s.split(/[;:]\s*/)).filter(
     (c) =>
       /(?:^|[,(]\s*|\b(?:then|and|or|to|you|can|may|just)\s+)(?:re-?)?add\b[^.]*\b(?:codes?|friends?|them|it)\b/i.test(c) &&
-      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?\b|\b(?:user|owner)\s+(?:explicitly\s+)?asks?\s+(?:you\s+)?to\s+add\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
+      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
   );
 
 const SHARED_RULES = [
@@ -707,6 +707,7 @@ test('the rule on the states of a friend takes other good words and refuses each
     [good.replace(WAIT, `${WAIT} For both, ask your user.`), /only when they stay/],
     [good.replace(WAIT, 'For both, wait; if it stays like that, tell your user, and add the code again.'), /does not add a code by itself/],
     [good.replace(WAIT, `${WAIT} Then add their code again.`), /does not add a code by itself/],
+    [`${good}\n- When your user asks for a list, add them.`, /does not add a code by itself/],
     [good.replace('the whole new friend code', 'the new friend code'), /whole code/],
   ]) assert.throws(check(text), problem, text);
 });

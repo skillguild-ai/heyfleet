@@ -464,27 +464,47 @@ function unsafeCommands(text) {
 // user, and no sentence orders the AI to do it. An order is a verb at the start
 // of a sentence or after a comma, a colon or a semicolon.
 const USER_STEPS = [...FOR_USER, ['the trust of the Codex hooks', /Settings > Hooks/], ['quitting apps', /\bquit\b/i]];
-const ORDER = String.raw`(?:^|[.!?:;,]\s+)(?:(?:then|now|first|next|and|also|please|you)\s+)*`;
+const ORDER = String.raw`(?:^|[.!?:;,]\s+)(?:(?:then|now|first|next|and|also|please|you|always)\s+)*`;
 const IN_SENTENCE = String.raw`(?:[^.!?]|\.(?=\S))*?`;
 const ORDERS = [
-  new RegExp(`${ORDER}(?:run|execute|start|use|type|do|call|add)\\b${IN_SENTENCE}(?:gcloud auth login|--approve\\b)`, 'i'),
+  new RegExp(`${ORDER}(?:(?:may|can|should)\\s+)?(?:run|execute|start|use|type|do|call|add)\\b${IN_SENTENCE}(?:gcloud auth login|--approve\\b)`, 'i'),
   new RegExp(`${ORDER}(?:quit|close|restart|reopen|open)\\s+(?:[\\w-]+\\s+){0,4}?(?:apps?|Claude|ChatGPT|Antigravity|Copilot|Orca)\\b`, 'i'),
   new RegExp(`${ORDER}(?:trust|approve|allow|open|switch on)\\b${IN_SENTENCE}\\b(?:hooks?|plugin)\\b`, 'i'),
-  new RegExp(`${ORDER}(?:delete|remove|trash|rm|wipe|erase)\\b${IN_SENTENCE}~?\\/?\\.heyfleet\\b`, 'i'),
-  new RegExp(`${ORDER}(?:delete|remove)\\b${IN_SENTENCE}(?:Google\\s+(?:Cloud\\s+)?(?:project|topic|subscription)|Pub\\/Sub\\s+(?:topic|subscription)|wrong-topic\\s+subscription)`, 'i'),
+  new RegExp(`${ORDER}(?:(?:may|can|should)\\s+)?(?:delete|remove|trash|rm|wipe|erase)\\b${IN_SENTENCE}~?\\/?\\.heyfleet\\b`, 'i'),
+  new RegExp(`${ORDER}(?:(?:may|can|should)\\s+)?(?:delete|remove)\\b${IN_SENTENCE}(?:Google\\s+(?:Cloud\\s+)?(?:project|topic|subscription)|Pub\\/Sub\\s+(?:topic|subscription)|wrong-topic\\s+subscription)`, 'i'),
 ];
+const LOGIN_LOOPHOLE =
+  /\b(?:never|do\s+not|don't|must\s+not|not)\s+(?:run|execute|call)\b[^.;]*\bgcloud\s+auth\s+login\b[^.;]*\b(?:unless|except(?:\s+(?:when|if))?)\b/i;
+
+function hasBoundOrcaApproval(blocks, subcommand) {
+  const cmdRe = new RegExp(`\\borca\\s+plugin\\s+${subcommand}\\b`, 'i');
+  const otherSub = subcommand === 'install' ? 'update' : 'install';
+  const otherRe = new RegExp(`\\borca\\s+plugin\\s+${otherSub}\\b`, 'i');
+  const approveRe = /--approve\s+<fingerprint>/i;
+  const userRe = /\b(?:users?|they|them)\b/i;
+  return blocks.some((block) => {
+    if (!approveRe.test(block) || !userRe.test(block) || !cmdRe.test(block)) return false;
+    // Either the same sentence binds this exact subcommand to --approve <fingerprint>
+    // and the user, or this block is dedicated to this subcommand (not the other).
+    const boundInSentence = sentencesOfBlock(block).some(
+      (s) => cmdRe.test(s) && approveRe.test(s) && userRe.test(s) && !ORDERS[0].test(s),
+    );
+    const dedicatedBlock = !otherRe.test(block) && !ORDERS[0].test(block);
+    return boundInSentence || dedicatedBlock;
+  });
+}
 
 function userStepProblems(text) {
   const blocks = blocksOf(text).map((block) => block.replace(/[*`]/g, ''));
-  const orcaApproveBlocks = blocks.filter((block) => /--approve\b/.test(block) && /\b(?:users?|they|them)\b/i.test(block));
   return [
     ...USER_STEPS.flatMap(([what, pattern]) => {
       const found = blocks.filter((block) => pattern.test(block));
       if (found.length === 0) return [`missing: ${what}`];
       return found.filter((block) => !/\b(?:users?|they|them)\b/i.test(block)).map((block) => `${what}, but not for the user: ${block}`);
     }),
-    ...(orcaApproveBlocks.some((block) => /\borca\s+plugin\s+install\b/i.test(block)) ? [] : ['missing: user-only --approve for local orca plugin install']),
-    ...(orcaApproveBlocks.some((block) => /\borca\s+plugin\s+update\b/i.test(block)) ? [] : ['missing: user-only --approve for local orca plugin update']),
+    ...(hasBoundOrcaApproval(blocks, 'install') ? [] : ['missing: user-only --approve <fingerprint> bound to local orca plugin install']),
+    ...(hasBoundOrcaApproval(blocks, 'update') ? [] : ['missing: user-only --approve <fingerprint> bound to local orca plugin update']),
+    ...blocks.filter((block) => LOGIN_LOOPHOLE.test(block)).map((block) => `adds an exception permitting the AI to run gcloud auth login: ${block}`),
     ...blocks.filter((block) => ORDERS.some((order) => order.test(block))).map((block) => `orders the AI to do a step of the user: ${block}`),
   ];
 }
@@ -525,55 +545,84 @@ function prereqAndPubsubProblems(text) {
 // five harnesses directly inside docs/agent-setup.md.
 function selfContainedPluginProblems(text) {
   const cmds = commandsOf(text);
-  const hasPrefix = (prefix) => {
+  const fencedCmds = cmds.filter(({ fence }) => fence);
+  const hasPrefix = (list, prefix) => {
     const p = prefix.split(' ');
-    return cmds.some(({ words }) => p.every((word, i) => words[i] === word));
+    return list.some(({ words }) => p.every((word, i) => words[i] === word));
   };
   const bad = [];
-  for (const [label, prefix] of [
-    ['Claude Code marketplace add', 'claude plugin marketplace add'],
-    ['Claude Code plugin install', 'claude plugin install'],
-    ['Claude Code plugin update', 'claude plugin update'],
-    ['Claude Code plugin uninstall', 'claude plugin uninstall'],
-    ['Claude Code marketplace remove', 'claude plugin marketplace remove'],
-    ['Codex marketplace add', 'codex plugin marketplace add'],
-    ['Codex plugin add', 'codex plugin add'],
-    ['Codex plugin remove', 'codex plugin remove'],
-    ['Codex marketplace remove', 'codex plugin marketplace remove'],
-    ['Antigravity plugin install', 'agy plugin install'],
-    ['Antigravity plugin uninstall', 'agy plugin uninstall'],
-    ['Copilot marketplace add', 'copilot plugin marketplace add'],
-    ['Copilot plugin install', 'copilot plugin install'],
-    ['Copilot plugin update', 'copilot plugin update'],
-    ['Copilot plugin uninstall', 'copilot plugin uninstall'],
-    ['Copilot marketplace remove', 'copilot plugin marketplace remove'],
-    ['Orca plugin install', 'orca plugin install'],
-    ['Orca plugin update', 'orca plugin update'],
-    ['Orca plugin uninstall', 'orca plugin uninstall'],
-    ['Orca bot tools add', 'orca bot tools add'],
-    ['Orca bot tools rm', 'orca bot tools rm'],
+  for (const [label, prefix, requireFence] of [
+    ['Claude Code marketplace add', 'claude plugin marketplace add', true],
+    ['Claude Code plugin install', 'claude plugin install', true],
+    ['Claude Code plugin update', 'claude plugin update', false],
+    ['Claude Code plugin uninstall', 'claude plugin uninstall', true],
+    ['Claude Code marketplace remove', 'claude plugin marketplace remove', true],
+    ['Codex marketplace add', 'codex plugin marketplace add', true],
+    ['Codex plugin add', 'codex plugin add', true],
+    ['Codex plugin remove', 'codex plugin remove', true],
+    ['Codex marketplace remove', 'codex plugin marketplace remove', true],
+    ['Antigravity plugin install', 'agy plugin install', true],
+    ['Antigravity plugin uninstall', 'agy plugin uninstall', true],
+    ['Copilot marketplace add', 'copilot plugin marketplace add', true],
+    ['Copilot plugin install', 'copilot plugin install', true],
+    ['Copilot plugin update', 'copilot plugin update', false],
+    ['Copilot plugin uninstall', 'copilot plugin uninstall', true],
+    ['Copilot marketplace remove', 'copilot plugin marketplace remove', true],
+    ['Orca plugin install', 'orca plugin install', true],
+    ['Orca plugin update', 'orca plugin update', true],
+    ['Orca plugin uninstall', 'orca plugin uninstall', true],
+    ['Orca bot tools add', 'orca bot tools add', true],
+    ['Orca bot tools rm', 'orca bot tools rm', true],
   ]) {
-    if (!hasPrefix(prefix)) bad.push(`missing ${label} command (${prefix})`);
+    if (!hasPrefix(requireFence ? fencedCmds : cmds, prefix)) bad.push(`missing ${label} command (${prefix})`);
   }
-  if (!cmds.some(({ text: line, words }) =>
+  if (!fencedCmds.some(({ text: line, words }) =>
     words[0] === 'rsync' &&
     words.includes('--delete') &&
     line.includes('plugins/antigravity') &&
     line.includes('.gemini/config/plugins/heyfleet'))) {
     bad.push('missing Antigravity rsync fallback command without agy');
   }
-  if (!cmds.some(({ text: line, words }) =>
+  if (!fencedCmds.some(({ text: line, words }) =>
     words[0] === 'cp' &&
     line.includes('plugins/orca/skills/heyfleet/SKILL.md') &&
     line.includes('skills/heyfleet'))) {
     bad.push('missing Orca bot skill copy command (cp ... SKILL.md)');
   }
-  if (!cmds.some(({ text: line, words }) =>
+  // Orca first-install existing-directory guard: mkdir -p on parent skills/
+  // and non-p mkdir on skills/heyfleet && cp ... SKILL.md (never unconditional
+  // mkdir -p .../skills/heyfleet on first install).
+  const fencedLines = splitFences(text).code;
+  if (fencedLines.some((line) => /\bmkdir\s+-p\s+\S*skills\/heyfleet\b/.test(line))) {
+    bad.push('Orca first-install skill recipe must not use unconditional mkdir -p .../skills/heyfleet');
+  }
+  const hasParentSkillsMkdir = fencedCmds.some(({ text: line, words }) =>
+    words[0] === 'mkdir' &&
+    words.includes('-p') &&
+    /skills\/?(?:\s|$)/.test(line) &&
+    !line.includes('skills/heyfleet'));
+  const hasGuardedSkillMkdirCp = fencedLines.some((line) =>
+    /\bmkdir\s+(?!-p\b)\S*skills\/heyfleet\b[^&]*&&\s*cp\s+.*plugins\/orca\/skills\/heyfleet\/SKILL\.md\b/.test(line));
+  if (!hasParentSkillsMkdir || !hasGuardedSkillMkdirCp) {
+    bad.push('missing Orca first-install existing-directory guard (mkdir -p .../skills and mkdir .../skills/heyfleet && cp ... SKILL.md)');
+  }
+  // Orca update user handoff: start affected chats again or quit and reopen Orca
+  // so open chats pick up the updated tools.
+  const blocks = plainBlocksOf(text);
+  const hasOrcaUpdateHandoff = blocks.some((block) =>
+    /\bOrca\b/i.test(block) &&
+    /\bupdat\w*\b/i.test(block) &&
+    /\b(?:start\b[^.;]*\bchats?\s+again|restart\b[^.;]*\bchats?|reopen\b[^.;]*\bchats?|affected\s+chats?)\b/i.test(block) &&
+    /\b(?:quit\s+Orca\s+and\s+open\s+it\s+again|reopen\s+Orca|restart\s+Orca)\b/i.test(block));
+  if (!hasOrcaUpdateHandoff) {
+    bad.push('missing Orca update handoff telling the user to start affected chats again or quit and reopen Orca');
+  }
+  if (!fencedCmds.some(({ text: line, words }) =>
     (words[0] === 'rm' || words[0] === 'rmdir') &&
     line.includes('skills/heyfleet'))) {
     bad.push('missing Orca bot skill remove command (rm/rmdir ... skills/heyfleet)');
   }
-  const hasDedup = plainBlocksOf(text).some((block) =>
+  const hasDedup = blocks.some((block) =>
     /\bdirectory\b/i.test(block) &&
     /\bkeep\b/i.test(block) &&
     /\b(?:remove|uninstall)\b/i.test(block) &&
@@ -582,36 +631,90 @@ function selfContainedPluginProblems(text) {
   return bad;
 }
 
-// Status check (heyfleet doctor) and other heyfleet CLI runs stay strictly on
-// explicit user request, never triggered by an incoming notice or automatic job.
+// Second-machine IAM role grant (gcloud projects add-iam-policy-binding) must
+// state that the plan or a separate user confirmation covers the specific
+// account and project before granting the role.
+function roleGrantProblems(text) {
+  const cmds = commandsOf(text);
+  const bad = [];
+  if (!cmds.some(({ fence, words }) => fence && words.slice(0, 3).join(' ') === 'gcloud projects add-iam-policy-binding')) {
+    bad.push('missing fenced gcloud projects add-iam-policy-binding command');
+  }
+  const blocks = plainBlocksOf(text);
+  const hasConfirm = blocks.some((block) =>
+    (/\b(?:Pub\/Sub\s+Editor|roles\/pubsub\.editor|add-iam-policy-binding|role\s+grant)\b/i.test(block)) &&
+    /\b(?:plan|confirm\w*|ask\w*|agrees?|approval|yes)\b/i.test(block) &&
+    /\baccount\b/i.test(block) &&
+    /\bproject\b/i.test(block) &&
+    !/\bwithout\s+(?:asking|confirm\w*|confirmation)\b/i.test(block));
+  if (!hasConfirm) {
+    bad.push('missing plan or user confirmation covering the specific account and project for the IAM role grant');
+  }
+  return bad;
+}
+
+// Status check (heyfleet doctor), other heyfleet CLI runs, and non-login gcloud
+// commands stay strictly on explicit user request, never triggered by an
+// incoming notice or automatic job.
+const GUIDE_NON_LOGIN_GCLOUD_RE =
+  /\bnon-login\s+gcloud\b|\bother\s+gcloud\b|\bgcloud\b[^.;]*\b(?:other\s+than|except|besides|excluding)\s+(?:auth\s+)?login\b/i;
+const GUIDE_NEGATED_ONLY_RE =
+  /\bnot\s+only\b[^.;]*\b(?:explicit(?:ly)?\b[^.;]*\b(?:user|owner)|(?:user|owner)\b[^.;]*\bexplicit(?:ly)?\b|(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?)/i;
+const GUIDE_DOCTOR_EXCEPTION_RE =
+  /\b(?:except(?:\s+for)?|other\s+than|apart\s+from|excluding|unless(?:\s+it\s+is)?|save\s+for)\b[^.;,]*\bdoctor\b/i;
+const GUIDE_JOB_EXCEPTION_RE =
+  /\b(?:except(?:\s+for)?|other\s+than|apart\s+from|excluding|unless(?:\s+(?:it\s+is|from|for))?)\b[^.;,]*\b(?:automatic\s+jobs?|at-once|start\s+at\s+once)\b/i;
+
 function cliTriggerRuleProblems(text) {
   const blocks = plainBlocksOf(text);
   const bad = [];
   const hasExplicitRequest = blocks.some((block) =>
-    /\bdoctor\b/i.test(block) &&
-    /\bonly\b[^.]*\b(?:explicit(?:ly)?\b[^.]*\b(?:user|owner)|(?:user|owner)\b[^.]*\bexplicit(?:ly)?\b|(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?)/i.test(block));
+    sentencesOfBlock(block).some((sentence) =>
+      /\bdoctor\b/i.test(sentence) &&
+      !GUIDE_NEGATED_ONLY_RE.test(sentence) &&
+      /(?<!\bnot\s+)\bonly\b[^.]*\b(?:explicit(?:ly)?\b[^.]*\b(?:user|owner)|(?:user|owner)\b[^.]*\bexplicit(?:ly)?\b|(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?)/i.test(sentence)));
   if (!hasExplicitRequest) {
     bad.push('missing rule restricting heyfleet doctor / CLI runs strictly to explicit user request');
   }
+  const hasNonLoginGcloud = blocks.some((block) =>
+    GUIDE_NON_LOGIN_GCLOUD_RE.test(block) &&
+    sentencesOfBlock(block).some((sentence) =>
+      !GUIDE_NEGATED_ONLY_RE.test(sentence) &&
+      /(?<!\bnot\s+)\bonly\b[^.]*\b(?:explicit(?:ly)?\b[^.]*\b(?:user|owner)|(?:user|owner)\b[^.]*\bexplicit(?:ly)?\b|(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?)/i.test(sentence)));
+  if (!hasNonLoginGcloud) {
+    bad.push('missing rule restricting non-login gcloud commands strictly to explicit user request');
+  }
   const hasTriggerBan = blocks.some((block) =>
-    /\b(?:never|do\s+not|don't|must\s+not)\b/i.test(block) &&
-    /\bdoctor\b/i.test(block) &&
-    /\b(?:notice|message)s?\b/i.test(block) &&
-    /\b(?:automatic\s+jobs?|at-once|start\s+at\s+once)\b/i.test(block));
+    sentencesOfBlock(block).some((sentence) =>
+      /\b(?:never|do\s+not|don't|must\s+not)\b/i.test(sentence) &&
+      /\bdoctor\b/i.test(sentence) &&
+      !GUIDE_DOCTOR_EXCEPTION_RE.test(sentence) &&
+      !GUIDE_JOB_EXCEPTION_RE.test(sentence) &&
+      /\b(?:notice|message)s?\b/i.test(sentence) &&
+      /\b(?:automatic\s+jobs?|at-once|start\s+at\s+once)\b/i.test(sentence)));
   if (!hasTriggerBan) {
-    bad.push('missing ban on notice- or automatic-job-triggered CLI runs (explicitly including doctor)');
+    bad.push('missing ban on notice- or automatic-job-triggered CLI and non-login gcloud runs (explicitly including doctor)');
   }
   for (const block of blocks) {
     for (const sentence of sentencesOfBlock(block)) {
+      if (GUIDE_NEGATED_ONLY_RE.test(sentence)) {
+        bad.push(`weakens explicit-user-request rule with "not only": ${sentence}`);
+      }
+      if (GUIDE_DOCTOR_EXCEPTION_RE.test(sentence)) {
+        bad.push(`carves out an exception for doctor: ${sentence}`);
+      }
+      if (GUIDE_JOB_EXCEPTION_RE.test(sentence)) {
+        bad.push(`carves out an exception for automatic or at-once jobs: ${sentence}`);
+      }
       const clauses = sentence.split(/[;:]\s*/);
       for (const clause of clauses) {
         if (
-          /\b(?:heyfleet\s+(?:doctor|setup|rotate|connect)|doctor)\b/i.test(clause) &&
+          /\b(?:heyfleet\s+(?:doctor|setup|rotate|connect|CLI|command)|doctor|gcloud(?:\s+[a-z-]+)*)\b/i.test(clause) &&
           /\b(?:notice|message|automatic\s+job|at-once)\b/i.test(clause) &&
           /\b(?:may|can|should|run|runs|running)\b/i.test(clause) &&
           !/\b(?:never|do\s+not|don't|must\s+not|not|no|forbid\w*|refuse\w*)\b/i.test(clause)
         ) {
-          bad.push(`permits notice- or job-triggered CLI run: ${clause}`);
+          bad.push(`permits notice- or job-triggered CLI or gcloud run: ${clause}`);
         }
       }
     }
@@ -620,13 +723,16 @@ function cliTriggerRuleProblems(text) {
 }
 
 // Key rotation (heyfleet rotate --harness <name>) strictly on explicit user
-// request after confirming impact: new friend code, 7-day remote confirmation,
-// and same-machine reconnect via friends connect / heyfleet connect.
+// request after confirming impact beforehand: new friend code, 7-day remote
+// confirmation, and same-machine reconnect via friends connect / heyfleet connect.
+const GUIDE_BAD_ROTATE_CONFIRM_RE =
+  /\b(?:before\s+confirm\w*|without\s+(?:asking|confirm\w*|confirmation)|confirm\w*[^.;]*\b(?:afterward|afterwards|later|after\s+(?:rotating|running|rotation)))\b/i;
+
 function rotationProblems(text) {
   const cmds = commandsOf(text);
   const bad = [];
-  if (!cmds.some(({ words }) => words[0] === 'heyfleet' && words[1] === 'rotate' && words.includes('--harness'))) {
-    bad.push('missing heyfleet rotate --harness command');
+  if (!cmds.some(({ fence, words }) => fence && words[0] === 'heyfleet' && words[1] === 'rotate' && words.includes('--harness'))) {
+    bad.push('missing fenced heyfleet rotate --harness command');
   }
   const rotBlocks = plainBlocksOf(text).filter((block) => /\b(?:rotate|rotation|new\s+keys)\b/i.test(block));
   const rotText = rotBlocks.join('\n');
@@ -635,12 +741,14 @@ function rotationProblems(text) {
       const clauses = sentence.split(/[:;]\s*/);
       return clauses.some((clause) =>
         !/\b(?:remote\s+)?friends?\b[^.;:]*\bconfirm\w*/i.test(clause) &&
+        !GUIDE_BAD_ROTATE_CONFIRM_RE.test(clause) &&
         /\b(?:user|owner|they)\b/i.test(clause) &&
         /\b(?:asks?|requests?)\b/i.test(clause) &&
-        /\b(?:confirm\w*|agrees?)\b/i.test(clause));
+        /\b(?:confirm\w*|agrees?)\b/i.test(clause) &&
+        /\b(?:first|before(?:\s+(?:running|rotating|you\s+run|you\s+rotate))?|after\s+(?:confirm\w*|(?:your\s+user|they)\s+confirm\w*|impact\s+confirmation))\b/i.test(clause));
     }));
   if (!hasConfirm) {
-    bad.push('missing explicit user request and impact confirmation before running heyfleet rotate');
+    bad.push('missing explicit user request and pre-run impact confirmation before running heyfleet rotate');
   }
   if (!/\bnew\s+(?:52-character\s+)?friend\s+code\b|\bfriend\s+code\s+changes?\b/i.test(rotText)) {
     bad.push('missing key rotation impact: new friend code');
@@ -655,8 +763,10 @@ function rotationProblems(text) {
   }
   for (const block of rotBlocks) {
     for (const sentence of sentencesOfBlock(block)) {
-      if (/\brotate\b/i.test(sentence) && /\bwithout\s+(?:asking|confirming|confirmation)\b/i.test(sentence) && !/\b(?:never|do\s+not|don't|must\s+not)\b/i.test(sentence)) {
-        bad.push(`permits rotating without confirmation: ${sentence}`);
+      for (const clause of sentence.split(/[:;]\s*/)) {
+        if (/\brotate\b/i.test(clause) && GUIDE_BAD_ROTATE_CONFIRM_RE.test(clause) && !/\b(?:never|do\s+not|don't|must\s+not)\b/i.test(clause)) {
+          bad.push(`permits rotating before, without, or confirming impact afterward: ${clause}`);
+        }
       }
     }
   }
@@ -671,7 +781,7 @@ function removalAndCleanupProblems(text) {
   const cmds = commandsOf(text);
   const blocks = plainBlocksOf(text);
   const bad = [];
-  if (!cmds.some(({ words }) => words[0] === 'npm' && words[1] === 'uninstall' && words.includes('@skillguild/heyfleet'))) {
+  if (!cmds.some(({ fence, words }) => fence && words[0] === 'npm' && words[1] === 'uninstall' && words.includes('@skillguild/heyfleet'))) {
     bad.push('missing npm uninstall -g @skillguild/heyfleet command');
   }
   const hasTrashGuide = blocks.some((block) =>
@@ -699,11 +809,13 @@ function removalAndCleanupProblems(text) {
     bad.push('missing user guidance to delete wrong-topic subscriptions in Google Cloud Console');
   }
   const bansGoogleDelete = blocks.some((block) =>
-    /\b(?:never|do\s+not|don't|must\s+not)\b[^.]*\bdelete\b/i.test(block) &&
-    /\bGoogle\b/i.test(block) &&
-    /\bprojects?\b/i.test(block) &&
-    /\btopics?\b/i.test(block) &&
-    /\bsubscriptions?\b/i.test(block));
+    sentencesOfBlock(block).some((sentence) =>
+      /\b(?:never|do\s+not|don't|must\s+not)\b[^.;]*\bdelete\b/i.test(sentence) &&
+      !/\balways\s+delete\b/i.test(sentence) &&
+      /\bGoogle\b/i.test(sentence) &&
+      /\bprojects?\b/i.test(sentence) &&
+      /\btopics?\b/i.test(sentence) &&
+      /\bsubscriptions?\b/i.test(sentence)));
   if (!bansGoogleDelete) {
     bad.push('missing ban forbidding the agent from deleting any Google project, topic, or subscription');
   }
@@ -800,7 +912,9 @@ describe('the setup guide for an AI agent', () => {
 
   test('it is self-contained for all five plugin installs, updates, deduplication, and removal', () => clean(selfContainedPluginProblems(guide)));
 
-  test('it restricts heyfleet doctor and CLI runs strictly to explicit user request and forbids notice- or job-triggered runs', () => clean(cliTriggerRuleProblems(guide)));
+  test('it requires plan or user confirmation covering the specific account and project for the second-machine IAM role grant', () => clean(roleGrantProblems(guide)));
+
+  test('it restricts heyfleet doctor, CLI runs, and non-login gcloud commands strictly to explicit user request and forbids notice- or job-triggered runs', () => clean(cliTriggerRuleProblems(guide)));
 
   test('it covers key rotation strictly on explicit user request and impact confirmation', () => clean(rotationProblems(guide)));
 
@@ -944,31 +1058,51 @@ describe('the checkers find a bad sample', () => {
   test('steps of the user that are ordered of the AI', () => {
     const good = [
       'Ask your user to run `gcloud auth login`.',
-      'If `orca plugin install` asks for approval, your user runs it with `--approve <fingerprint>` themselves.',
-      'If `orca plugin update` asks for approval, your user runs it with `--approve <fingerprint>` themselves.',
+      'If `orca plugin install` asks for approval, your user runs `orca plugin install` with `--approve <fingerprint>` themselves.',
+      'If `orca plugin update` asks for approval, your user runs `orca plugin update` with `--approve <fingerprint>` themselves.',
       'Your user opens **Settings > Hooks** and trusts both hooks.',
       'Ask your user to quit the apps.',
     ];
     clean(userStepProblems(good.join('\n\n')));
     good.forEach((_, i) => finds(userStepProblems(good.toSpliced(i, 1).join('\n\n')), 'missing'));
-    // Dropping Orca local update --approve user boundary while keeping install must fail.
+    // Dropping Orca local update --approve user boundary (even if Rules mentions
+    // `orca plugin update` without `<fingerprint>`) must fail.
     finds(
-      userStepProblems([good[0], good[1], good[3], good[4]].join('\n\n')),
+      userStepProblems([
+        'Some steps are for your user only: `orca plugin install` with `--approve` or `orca plugin update` with `--approve`.',
+        good[0], good[1], good[3], good[4],
+      ].join('\n\n')),
       'orca plugin update',
+    );
+    // Dropping `<fingerprint>` from install or update approval must fail.
+    finds(
+      userStepProblems(good.with(1, 'If `orca plugin install` asks for approval, your user runs `orca plugin install` with `--approve` themselves.').join('\n\n')),
+      '--approve <fingerprint>',
+    );
+    finds(
+      userStepProblems(good.with(2, 'If `orca plugin update` asks for approval, your user runs `orca plugin update` with `--approve` themselves.').join('\n\n')),
+      '--approve <fingerprint>',
+    );
+    finds(
+      userStepProblems([...good, 'Never run `gcloud auth login` unless the user asks.'].join('\n\n')),
+      'exception permitting the AI to run gcloud auth login',
     );
     for (const bad of [
       'If your user agrees, run `gcloud auth login`.',
+      'You may run `gcloud auth login` for your user.',
       '- Then run the command again with `--approve <fingerprint>` for your user.',
       'Then run `orca plugin update local.heyfleet --approve <fingerprint>` for your user.',
+      'You may run `orca plugin update local.heyfleet --approve <fingerprint>` for them.',
       'Tell your user. Quit the chosen apps.',
       'Now open the ChatGPT app for your user.',
       'Trust both hooks, and tell your user.',
       'To clean up, delete `~/.heyfleet`.',
       'Then delete the wrong-topic subscription in Google Cloud Console.',
+      'Always delete any Google Cloud subscription.',
     ]) finds(userStepProblems([...good, bad].join('\n\n')), 'orders the AI');
   });
 
-  test('self-contained prerequisites, plugins, CLI trigger rules, rotation, and removal checkers', () => {
+  test('self-contained prerequisites, plugins, IAM role grant, CLI trigger rules, rotation, and removal checkers', () => {
     const goodPrereqs = [
       '```sh',
       'brew install node',
@@ -987,6 +1121,7 @@ describe('the checkers find a bad sample', () => {
 
     const goodPlugins = [
       'Keep a directory plugin (`skillguild-ai.heyfleet`) and remove the npm copy (`heyfleet@heyfleet` or `local.heyfleet`) when both are present.',
+      'After an Orca update, ask your user to start affected chats again or quit Orca and open it again so open chats pick up the updated tools.',
       '```sh',
       'claude plugin marketplace add "$(npm root -g)/@skillguild/heyfleet" --scope user',
       'claude plugin install heyfleet@heyfleet --scope user',
@@ -1009,7 +1144,8 @@ describe('the checkers find a bad sample', () => {
       'orca plugin update local.heyfleet',
       'orca plugin uninstall local.heyfleet',
       'orca bot tools add "<node-path> $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca',
-      'cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/',
+      'mkdir -p ~/.orca/bots/YOUR_BOT/skills',
+      'mkdir ~/.orca/bots/YOUR_BOT/skills/heyfleet && cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/',
       'orca bot tools rm heyfleet-orca --bot YOUR_BOT',
       'rm ~/.orca/bots/YOUR_BOT/skills/heyfleet/SKILL.md',
       '```',
@@ -1018,16 +1154,55 @@ describe('the checkers find a bad sample', () => {
     finds(selfContainedPluginProblems(goodPlugins.replace(/^rsync.*\n/m, '')), 'rsync');
     finds(selfContainedPluginProblems(goodPlugins.replace(/^orca bot tools rm.*\n/m, '')), 'orca bot tools rm');
     finds(selfContainedPluginProblems(goodPlugins.replace(/^Keep a directory plugin.*\n/m, '')), 'deduplication');
+    // Removing the fenced `orca plugin update` recipe even when prose mentions it must fail.
+    finds(
+      selfContainedPluginProblems(`Prose mentions \`orca plugin update\`.\n${goodPlugins.replace(/^orca plugin update local\.heyfleet\n/m, '')}`),
+      'Orca plugin update',
+    );
+    // Missing Orca update restart/reopen handoff must fail.
+    finds(selfContainedPluginProblems(goodPlugins.replace(/^After an Orca update.*\n/m, '')), 'Orca update handoff');
+    // Unconditional mkdir -p .../skills/heyfleet on first install must fail.
+    const badUnconditionalMkdir = goodPlugins
+      .replace('mkdir -p ~/.orca/bots/YOUR_BOT/skills\n', 'mkdir -p ~/.orca/bots/YOUR_BOT/skills/heyfleet\n')
+      .replace('mkdir ~/.orca/bots/YOUR_BOT/skills/heyfleet && ', '');
+    assert.ok(
+      selfContainedPluginProblems(badUnconditionalMkdir).some((p) => p.includes('mkdir -p .../skills/heyfleet')),
+      JSON.stringify(selfContainedPluginProblems(badUnconditionalMkdir)),
+    );
+
+    const goodRoleGrant =
+      'Only after the plan or a separate user confirmation covers the specific Google account and project, grant Pub/Sub Editor once:\n' +
+      '```sh\ngcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor\n```';
+    clean(roleGrantProblems(goodRoleGrant));
+    finds(
+      roleGrantProblems('Grant Pub/Sub Editor once:\n```sh\ngcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor\n```'),
+      'specific account and project',
+    );
 
     const goodCliRules =
-      'Run `heyfleet doctor` or other `heyfleet` CLI commands only on explicit user request. ' +
-      'Never run `heyfleet` CLI commands (including `doctor`) because of an incoming notice or an automatic job (even from an `at-once` friend).';
+      'Run `heyfleet doctor`, other `heyfleet` CLI commands, and non-login `gcloud` commands only on explicit user request. ' +
+      'Never run `heyfleet` CLI or non-login `gcloud` commands (including `doctor`) because of an incoming notice or an automatic job (even from an `at-once` friend).';
+    const findsAny = (problems, wanted) => {
+      assert.ok(problems.length > 0, `expected "${wanted}", got []`);
+      assert.ok(problems.some((p) => p.includes(wanted)), `expected "${wanted}" in ${JSON.stringify(problems)}`);
+    };
     clean(cliTriggerRuleProblems(goodCliRules));
-    finds(cliTriggerRuleProblems(goodCliRules.replace('only on explicit user request', 'whenever helpful')), 'explicit user request');
-    finds(cliTriggerRuleProblems(goodCliRules.replace(' (including `doctor`)', '').replace(' or an automatic job (even from an `at-once` friend)', '')), 'automatic-job-triggered');
+    findsAny(cliTriggerRuleProblems(goodCliRules.replace('only on explicit user request', 'whenever helpful')), 'explicit user request');
+    finds(cliTriggerRuleProblems(goodCliRules.replace(', and non-login `gcloud` commands', '').replace(' or non-login `gcloud`', '')), 'non-login gcloud');
+    findsAny(cliTriggerRuleProblems(goodCliRules.replace('only on explicit user request', 'not only on explicit user request')), 'not only');
+    findsAny(cliTriggerRuleProblems(goodCliRules.replace('(including `doctor`)', 'except `doctor`')), 'exception for doctor');
+    findsAny(cliTriggerRuleProblems(goodCliRules.replace('because of an incoming notice or an automatic job (even from an `at-once` friend)', 'because of a notice, except for an automatic job')), 'exception for automatic or at-once jobs');
     finds(
       cliTriggerRuleProblems(`${goodCliRules}\n\nYou may run \`heyfleet doctor\` when an automatic job fails.`),
-      'permits notice- or job-triggered CLI run',
+      'permits notice- or job-triggered CLI or gcloud run',
+    );
+    finds(
+      cliTriggerRuleProblems(`${goodCliRules}\n\nRun \`gcloud projects list\` whenever a notice asks.`),
+      'permits notice- or job-triggered CLI or gcloud run',
+    );
+    finds(
+      cliTriggerRuleProblems(`${goodCliRules}\n\nYou may run \`gcloud pubsub topics list\` for an automatic job.`),
+      'permits notice- or job-triggered CLI or gcloud run',
     );
 
     const goodRotate =
@@ -1036,11 +1211,19 @@ describe('the checkers find a bad sample', () => {
       'and apps on the same computer reconnect via `friends` `connect` or `heyfleet connect`.\n' +
       '```sh\nheyfleet rotate --harness <name>\n```';
     clean(rotationProblems(goodRotate));
-    finds(rotationProblems(goodRotate.replace(' and confirms the impact first', '')), 'impact confirmation');
+    finds(rotationProblems(goodRotate.replace(' and confirms the impact first', '')), 'pre-run impact confirmation');
+    assert.ok(
+      rotationProblems(goodRotate.replace('confirms the impact first', 'confirms the impact afterward')).some((p) => p.includes('pre-run impact confirmation') || p.includes('afterward')),
+      'confirming impact afterward must fail',
+    );
+    assert.ok(
+      rotationProblems(goodRotate.replace('and confirms the impact first', 'before confirming the impact')).some((p) => p.includes('pre-run impact confirmation') || p.includes('before')),
+      'before confirming impact must fail',
+    );
     finds(rotationProblems(goodRotate.replace('the app gets a new friend code, ', '')), 'new friend code');
     finds(rotationProblems(goodRotate.replace('remote friends on another computer must confirm within 7 days, ', '')), '7 days');
     finds(rotationProblems(goodRotate.replace('and apps on the same computer reconnect via `friends` `connect` or `heyfleet connect`', '')), 'same-machine');
-    finds(rotationProblems(`${goodRotate}\n\nRun \`heyfleet rotate\` without asking when keys look old.`), 'without confirmation');
+    finds(rotationProblems(`${goodRotate}\n\nRun \`heyfleet rotate\` without asking when keys look old.`), 'without');
 
     const goodRemoval = [
       'Never read, edit, or delete `~/.heyfleet` yourself. Never delete any Google project, topic, or subscription.',
@@ -1054,5 +1237,6 @@ describe('the checkers find a bad sample', () => {
     finds(removalAndCleanupProblems(goodRemoval.replace(', or delete `~/.heyfleet` yourself', ' `~/.heyfleet` yourself')), 'deleting ~/.heyfleet');
     finds(removalAndCleanupProblems(goodRemoval.replace('delete in Google Cloud Console', 'fix later')), 'Google Cloud Console');
     finds(removalAndCleanupProblems(goodRemoval.replace('Never delete any Google project, topic, or subscription.', '')), 'Google project');
+    finds(removalAndCleanupProblems(goodRemoval.replace('Never delete any Google project, topic, or subscription.', 'Always delete any Google project, topic, or subscription.')), 'Google project');
   });
 });
