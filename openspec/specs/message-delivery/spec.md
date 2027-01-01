@@ -35,7 +35,7 @@ Setup SHALL create, with the owner's Google login, two subscriptions per identit
 
 ### Requirement: One mailroom per identity
 
-Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and in the apps only it talks to Google; besides it, `setup`, `rotate` and `doctor` do, when the owner runs them. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another program of that identity (another open chat's process, for Copilot also the one in the Orca plugin) SHALL take over within one minute when the active one stops, and about one minute after it crashed. In Codex the mailroom runs in the plugin's background process, and the tool servers of open chats SHALL take over the same way when that process stops or crashed.
+Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and in the apps only it talks to Google; besides it, `setup`, `rotate` and `doctor` do when run by the user or an agent. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what chats send and what changes. In each harness it runs where docs/design.md says. A process that lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while pulls wait on Google, for a token, or between retries, it SHALL end them at once without reporting an error; other errors SHALL still be reported. A stop SHALL let a publish under way (notice or card) finish within the harness stop time. Where the mailroom runs in open chats' processes, another process of that identity (another open chat, or for Copilot the Orca plugin) SHALL take over within one minute on stop, and about one minute after a crash. In Codex the mailroom runs in the plugin's background process, and open chats' tool servers SHALL take over the same way if it stops or crashes.
 
 #### Scenario: Two chats open
 
@@ -504,18 +504,18 @@ The report SHALL be one unread message of heyfleet itself for the chat that wait
 
 ### Requirement: A mailroom that fails says so once
 
-In Claude Code, Codex and GitHub Copilot, the tool server that runs the mailroom SHALL write one line to its standard error for each new problem that the mailroom reports, and SHALL NOT write it again for each new try. A problem that has not come back for 10 minutes SHALL count as over, so that the next one is new. The line SHALL say what failed and name `heyfleet doctor` for that harness. It SHALL carry no token, no key, no account, no path of a folder and no text of a message: an error that can quote such a thing SHALL be named by its kind only. A `config.json` that cannot be read, is no valid JSON or holds topics that cannot be used SHALL get such a line too, once until it can be read again. The line for changed settings and the lines for a Google login that ran out stay as their own requirements say.
+In Claude Code, Codex and GitHub Copilot, the tool server running the mailroom SHALL write one stderr line per new mailroom problem (not per retry). A problem absent for 10 minutes SHALL count as over, making its next return new. The line SHALL state what failed, name the app, and tell the user to ask their agent to check Heyfleet's status (no command to type). It SHALL carry no token, key, account, folder path or message text: errors that could quote such data SHALL be named by kind only. Unreadable, invalid, or bad-topic `config.json` SHALL get one line until readable again. Lines for changed settings and failed Google login follow their own requirements.
 
-The mailroom of the Orca plugin, the one for Copilot in the Orca plugin and the one of the Antigravity plugin SHALL write such lines to their logs by the same rules, each with its own beginning; Orca's has a second one for a start that fails. There, the line for changed settings SHALL say to quit the app and open it again, except in the mailroom for Copilot, which ends without a line and is started again with the new settings. There, a damaged `config.json` counts as over by the same 10 minutes. When a mailroom in the Orca plugin ends at each start with the same line, because of a damaged settings file for example, Orca's log SHALL get that line once and not for each start. The Antigravity plugin SHALL also write such a line when it finds a set-up after its start and cannot start the mailroom with it.
+Orca's mailroom, Copilot's mailroom in Orca, and Antigravity's mailroom SHALL log by the same rules, each with its own prefix; Orca has a second for a failed start. Changed settings SHALL say to quit and reopen the app (except Copilot's mailroom in Orca, which ends silently and restarts with new settings). Damaged `config.json` counts as over by the same 10 minutes. An Orca mailroom exiting with the same line each start SHALL log once, not every start. Antigravity SHALL also log if it finds setup after start and cannot start the mailroom.
 
-In Codex, Orca, Antigravity and both mailrooms of GitHub Copilot, a round of waking chats that fails SHALL get a line by the same rules, and the line SHALL say that waking chats failed. The lines about a single wake that failed stay as they are.
+In Codex, Orca, Antigravity and both Copilot mailrooms, a failing wake round SHALL log by the same rules, stating waking chats failed; single-wake lines stay as they are.
 
-In every app, a message of a pull that fails for a temporary reason SHALL be reported once for each new problem and not for each delivery, by the same 10 minutes and with the same words: with no token, key, account, path of a folder or text of a message. A message that is only left for the next pull because the time for its batch ran out is no problem and SHALL get no line. The report SHALL change nothing in what is stored or acknowledged, also when the report itself fails.
+In every app, a message failing temporarily during a pull SHALL log once per new problem (same 10 minutes, same redaction). Messages left for the next pull due to batch timeout are not problems and SHALL get no line. Reporting SHALL NOT alter storing or acknowledging, even if reporting fails.
 
 #### Scenario: Google refuses the pulls
 
 - **WHEN** Google answers each pull of a running mailroom of any app with 403
-- **THEN** its standard error or log SHALL get one line for each subscription that is refused, with the refusal and `heyfleet doctor`, however often the mailroom tries again
+- **THEN** its standard error or log SHALL get one line for each subscription that is refused, with the refusal and telling the user to ask their agent to check Heyfleet's status (naming no command), however often the mailroom tries again
 
 #### Scenario: The same problem on another day
 
@@ -535,7 +535,7 @@ In every app, a message of a pull that fails for a temporary reason SHALL be rep
 #### Scenario: Waking fails in every round
 
 - **WHEN** each round of waking chats in Codex, Copilot, Orca or Antigravity fails for the same reason, such as a `store.db` that cannot be written
-- **THEN** standard error or the log SHALL get one line that says that waking chats failed, with the reason and `heyfleet doctor`, however many rounds fail
+- **THEN** standard error or the log SHALL get one line that says that waking chats failed, with the reason and telling the user to ask their agent to check Heyfleet's status (naming no command), however many rounds fail
 
 #### Scenario: Google's public keys cannot be reached
 
@@ -550,7 +550,7 @@ In every app, a message of a pull that fails for a temporary reason SHALL be rep
 #### Scenario: Damaged identity while the mailroom runs
 
 - **WHEN** `identity.json` is damaged while the mailroom of any app runs
-- **THEN** its standard error or log SHALL get one line that names the file without its folder, and `heyfleet doctor`
+- **THEN** its standard error or log SHALL get one line that names the file without its folder and tells the user to ask their agent to check Heyfleet's status (naming no command)
 
 #### Scenario: Changed settings in Orca or Antigravity
 
@@ -560,16 +560,16 @@ In every app, a message of a pull that fails for a temporary reason SHALL be rep
 #### Scenario: The Orca mailroom ends at each start
 
 - **WHEN** `config.json` or `identity.json` of Orca is damaged, and the plugin starts the mailroom again every few seconds
-- **THEN** Orca's log SHALL get one line that names the file and `heyfleet doctor --harness orca`
+- **THEN** Orca's log SHALL get one line that names the file and tells the user to ask an Orca bot or agent to check Heyfleet's status (naming no command)
 
 ### Requirement: Damaged settings are named and never quoted
 
-When `config.json` cannot be read, is no valid JSON, holds no setup (it is no object, or it has no project, no account, no person or no machine) or holds topics that cannot be used, what a program of Heyfleet says about it in a log, in the terminal or in the answer of a tool SHALL hold no piece of that file. (A file that can be read is not damaged: `doctor` and `whoami` still show its address and its account, because that is what they are for, and `setup` and `rotate` name a person or computer name in it that is not valid, so that the user sees which word to repair.) A tool server or mailroom that cannot start because of it SHALL write one line that names `config.json` and `heyfleet doctor` with that harness, and no path of a folder. An `identity.json` that is damaged, or gone while a program runs, SHALL be named in the same way, without the path of its folder, in that line and in the answer of a tool that needs it. `setup`, `doctor` and `rotate` SHALL name the file and the step. For a `config.json` that is damaged it SHALL be: repair it, or delete it and run setup; for one that only lacks a value: run setup. For a damaged `identity.json` it SHALL be the step that harness-plugins names under "Each problem of setup and doctor names a step", which never says to delete that file alone.
+When `config.json` cannot be read, is no valid JSON, holds no setup (no object, or missing project, account, person or machine) or holds unusable topics, Heyfleet logs, CLI output, panels, and tool answers SHALL quote no piece of it. (Readable files are not damaged: `doctor` and `whoami` still show address and account; `setup` and `rotate` name an invalid person or machine word.) A tool server or mailroom unable to start because of it SHALL write one line naming `config.json` and telling the user to ask their agent to check Heyfleet's status for that app (no path, no command); open-chat tools (`whoami`, `send`) SHALL tell the user to ask their agent to check Heyfleet's status and restart the app. An `identity.json` that is damaged, or gone while a program runs, SHALL be named the same way (no path, no command) in logs, panels, and tool answers, keeping `"not set up"` on first install. `setup`, `doctor` and `rotate` SHALL name the file and plain recovery step (have the user repair or delete `config.json` and set up again; set up again for a missing value; or harness-plugins' damaged `identity.json` step, never deleting that file alone), without ordering a command.
 
 #### Scenario: A tool server starts with a damaged file
 
 - **WHEN** the quote before the Google account in `config.json` is missing, and an app starts the tool server of its plugin
-- **THEN** standard error SHALL get one line with `config.json` and `heyfleet doctor` for that harness, and nothing of the account, the project or any other value of the file
+- **THEN** standard error SHALL get one line with `config.json` telling the user to ask their agent to check Heyfleet's status for that app (naming no command), and nothing of the account, the project or any other value of the file
 
 #### Scenario: A mailroom starts with a damaged file
 
@@ -579,17 +579,22 @@ When `config.json` cannot be read, is no valid JSON, holds no setup (it is no ob
 #### Scenario: A damaged identity
 
 - **WHEN** `identity.json` is damaged and a tool server or mailroom starts, or the file is damaged or gone and a chat calls `whoami` of a tool server that already runs
-- **THEN** the line, or the answer, SHALL name `identity.json` and `heyfleet doctor` for that harness, and hold no path
+- **THEN** the line, or the answer, SHALL name `identity.json`, tell the user to ask their agent to check Heyfleet's status for that app (naming no command), and hold no path
 
 #### Scenario: Commands in the terminal
 
-- **WHEN** the user runs `setup`, `doctor`, `rotate` or `connect` with a damaged `config.json`
-- **THEN** the terminal SHALL show nothing of the file
+- **WHEN** `setup`, `doctor`, `rotate` or `connect` runs with a damaged `config.json`
+- **THEN** the output SHALL show nothing of the file
 
 #### Scenario: Settings without the values of a setup
 
 - **WHEN** `config.json` is `{}`, or lacks the project, the account, the person or the machine, and a tool server or mailroom starts
-- **THEN** it SHALL write one line that names `config.json` and `heyfleet doctor` for that harness, and `doctor` SHALL report the missing value as a problem
+- **THEN** it SHALL write one line naming `config.json` and telling the user to ask their agent to check Heyfleet's status for that app (naming no command), and `doctor` SHALL report the missing value as a problem
+
+#### Scenario: Open chat tools see damaged config.json
+
+- **WHEN** `config.json` becomes damaged or unreadable while a chat's tool server is running, and the chat calls `whoami` or `send`
+- **THEN** the answer SHALL name `config.json`, tell the user to ask their agent to check Heyfleet's status and restart the app (naming no command to type), and quote nothing of the file
 
 ### Requirement: A job travels in the message
 
