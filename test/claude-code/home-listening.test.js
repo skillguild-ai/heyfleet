@@ -13,19 +13,20 @@
 // made up and isAlive injected. Where a test must show that only the waiter's
 // last check at its lifetime end catches a change, pollMs is far longer than
 // lifetimeMs, so no poll falls between the change and the end.
-// Where a test acts while a waiter waits, or checks when it ends, the waiter is
-// on the test's clock (helpers holdClock): on a real clock the act
-// had to land inside a few hundred ms of the waiter's lifetime.
+// Every waiter here is on the test's clock (helpers holdClock), and the test
+// moves that clock to the waiter's lifetime end: on a real clock an act had to
+// land inside a few hundred ms of the lifetime, and a waiter waited it out in
+// real time (2027-01-01: the last three such waiters moved onto the clock).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync, constants } from 'node:sqlite';
 import {
   plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile, PLUGIN_DIR,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, identityOf,
-  timed, within, turn, turnsUntil, holdClock, advance, follow, endsIn,
+  timed, turn, turnsUntil, holdClock, advance, follow, endsIn, settlesTo,
 } from './helpers.js';
 
 const P1 = 70001; // the chats' Claude Code process
@@ -68,6 +69,18 @@ function renewLine(P) {
 }
 const renewal = (P) => ({ code: 2, stderr: renewLine(P) + '\n' });
 
+// endsIn for waiters started at the same moment: moves the clock over `ms` in
+// steps of one fast poll; each must still wait 1 ms before the end and end
+// with it. Returns what each gave.
+async function bothEndIn(t, waiters, ms, what) {
+  await advance(t, ms - 1, FAST.pollMs);
+  assert.deepEqual(waiters.map((seen) => seen.settled), waiters.map(() => false), `${what} still wait 1 ms before their lifetime ends`);
+  await advance(t, 1);
+  assert.deepEqual(waiters.map((seen) => seen.settled), waiters.map(() => true), `${what} ended at their lifetime end`);
+  for (const seen of waiters) if (seen.error) throw seen.error;
+  return waiters.map((seen) => seen.value);
+}
+
 // ============================================================ the renewal
 
 // Spec "Idle for a day" (with a short lifetime): the renewal comes at the end
@@ -96,11 +109,10 @@ test('RENEW_LINE is one line starting with "heyfleet:", the same for two bots\' 
   await db.put({ bot: 'kq7q', wake: false, body: 'BODY-one for kq7q' });
   await db.put({ bot: 'kq7q', wake: false, body: 'BODY-two for kq7q' });
   assert.equal(await prompt('chat-1'), promptHint('kq7q', 2), 'set-up: both hinted');
-  const [one, two] = await within(
-    Promise.all([waiter('chat-1', W1, { lifetimeMs: LIFE }), waiter('chat-2', W2, { lifetimeMs: LIFE })]),
-    5000,
-    'both waiters to end at their lifetime',
-  );
+  await srv.end();
+  holdClock(t);
+  const waiters = [follow(waiter('chat-1', W1, { lifetimeMs: LIFE })), follow(waiter('chat-2', W2, { lifetimeMs: LIFE }))];
+  const [one, two] = await bothEndIn(t, waiters, LIFE, 'both waiters');
   assert.deepEqual(one, renewal(P), 'kq7q/home: the renewal, not the hint for its two unread');
   assert.deepEqual(two, renewal(P), 'wx9z/home: the same line');
   for (const bot of ['kq7q', 'wx9z']) assert.ok(!line.includes(bot), `no bot name (${bot})`);
@@ -113,10 +125,12 @@ test('a named chat (kq/review) gets { code: 0, stderr: "" } at its lifetime end,
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-home', 'kq');
   await whoamiAs(ctx, srv, 'chat-rev', 'kq', 'review');
-  const rev = waiter('chat-rev', W1, { lifetimeMs: LIFE });
-  const home = waiter('chat-home', W2, { lifetimeMs: LIFE });
-  assert.deepEqual(await within(rev, 5000, 'kq/review\'s waiter'), { code: 0, stderr: '' }, 'no renewal for a named chat');
-  assert.deepEqual(await within(home, 5000, 'kq/home\'s waiter'), renewal(P), 'the contrast: kq/home is renewed');
+  await srv.end();
+  holdClock(t);
+  const waiters = [follow(waiter('chat-rev', W1, { lifetimeMs: LIFE })), follow(waiter('chat-home', W2, { lifetimeMs: LIFE }))];
+  const [rev, home] = await bothEndIn(t, waiters, LIFE, 'kq/review\'s and kq/home\'s waiters');
+  assert.deepEqual(rev, { code: 0, stderr: '' }, 'no renewal for a named chat');
+  assert.deepEqual(home, renewal(P), 'the contrast: kq/home is renewed');
   assert.deepEqual(db.announced(), []);
 });
 
@@ -161,8 +175,7 @@ test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }
   await advance(t, 150, FAST.pollMs);
   assert.equal(running.settled, false, 'armed');
   controller.abort();
-  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
-  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
+  await settlesTo(running, { code: 0, stderr: '' }, 'the waiter ends on abort, with no timer');
   await advance(t, 600, FAST.pollMs); // past where its lifetime would have ended
   assert.deepEqual(db.announced(), []);
 });
@@ -192,7 +205,9 @@ test('the renewal claims and reads nothing: the announced table is unchanged and
   assert.equal(await prompt('chat-1'), promptHint('kq', 2), 'set-up: both notices already claimed for chat 1');
   const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no fallback chat
   const before = db.announced();
-  assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
+  await srv.end();
+  holdClock(t);
+  assert.deepEqual(await endsIn(t, follow(waiter('chat-1', W1, { lifetimeMs: LIFE })), LIFE, FAST.pollMs), renewal(P));
   assert.deepEqual(db.announced(), before, 'the announced table is unchanged');
   for (const id of [...claimedBefore, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
 });
@@ -261,20 +276,229 @@ test('the check at the lifetime end reads the chat\'s identity and liveness insi
 // transaction. Here another connection takes the store's write lock as soon as
 // that look's transaction lets go (a microtask queued from inside it, through
 // isAlive) and holds it; the waiter's result must not wait for that lock.
+// Only a write can wait for it (SQLite's busy wait, a real-time wait inside
+// the write), so the tests watch every statement that a connection of this
+// process runs, and SQLite itself judges whether each one is a read: between
+// the lock and the result, no connection but the test's own runs a statement
+// that is not a read (2027-01-01: this replaced a check of the real time
+// between the two; a first spy that looked for five leading keywords missed a
+// write with a comment before it). The waiter gets busyTimeoutMs 0, so a wrong
+// write fails at once instead of blocking 5 s.
 // Limit: a second write that follows the look in the same synchronous stretch
 // (no await between) runs before any microtask, so in one process these tests
 // cannot tell it from a write in the look's own transaction; only another
 // process racing for the lock could. They catch a waiter that yields (awaits)
 // between its deciding look and a further write.
 const waiterKey = (chat) => `claude-code/waiter/${chat}`;
-const realNow = Date.now; // the real clock, kept before holdClock
+
+// The actions of SQLite's authorizer that only read.
+const READ_ACTIONS = new Set([constants.SQLITE_SELECT, constants.SQLITE_READ, constants.SQLITE_FUNCTION, constants.SQLITE_RECURSIVE]);
+const onlyReads = (actions) => actions.length > 0 && actions.every(([code]) => READ_ACTIONS.has(code));
+
+// Notes every statement that a connection of this process runs, through
+// DatabaseSync exec and StatementSync run, get, all and iterate, with its
+// connection, its text, and the actions SQLite compiled it into: each
+// connection gets an authorizer that notes them and answers as the
+// connection's own authorizer does (SQLITE_OK when it has none). `read` is
+// true only when every action only reads; anything else is not a read: a
+// write, a transaction, a pragma, or a statement the spy did not see compiled.
+// A statement is noted before it runs, so a write that waits for a lock is
+// noted too: through run, get and all when it is called, and through iterate
+// at the first step of its iterator, since SQLite runs the statement only
+// then (a write happens at the first step); an iterator that is never stepped
+// runs nothing and is not noted. An exec text is compiled statement by
+// statement as it runs, so it is noted, with the actions of all its
+// statements, when it ends or fails. Put back when the test ends.
+function spyStatements(t) {
+  const D = DatabaseSync.prototype;
+  const S = StatementSync.prototype;
+  const kept = { exec: D.exec, prepare: D.prepare, setAuthorizer: D.setAuthorizer, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
+  const seen = [];
+  const compiled = new WeakMap(); // statement -> { db, actions }
+  const theirs = new Map(); // connection -> its own authorizer
+  let actions = null; // the actions of what SQLite compiles now
+  const authorizer = (db) => (...args) => {
+    actions?.push([args[0], args[1]]);
+    const own = theirs.get(db);
+    return typeof own === 'function' ? own(...args) : constants.SQLITE_OK;
+  };
+  const watch = (db) => {
+    if (theirs.has(db)) return;
+    theirs.set(db, null);
+    kept.setAuthorizer.call(db, authorizer(db));
+  };
+  const note = (db, sql, of) => seen.push({ db, sql: String(sql), actions: of, read: onlyReads(of) });
+  D.setAuthorizer = function setAuthorizer(own) {
+    theirs.set(this, own);
+    return kept.setAuthorizer.call(this, authorizer(this));
+  };
+  D.prepare = function prepare(sql, ...rest) {
+    watch(this);
+    const of = (actions = []);
+    try {
+      const statement = kept.prepare.call(this, sql, ...rest);
+      compiled.set(statement, { db: this, actions: of });
+      return statement;
+    } finally {
+      actions = null;
+    }
+  };
+  D.exec = function exec(sql, ...rest) {
+    watch(this);
+    const of = (actions = []);
+    try {
+      return kept.exec.call(this, sql, ...rest);
+    } finally {
+      actions = null;
+      note(this, sql, of);
+    }
+  };
+  for (const name of ['run', 'get', 'all']) {
+    S[name] = function (...args) {
+      const statement = compiled.get(this);
+      note(statement?.db, this.sourceSQL, statement?.actions ?? []);
+      return kept[name].apply(this, args);
+    };
+  }
+  S.iterate = function iterate(...args) {
+    const statement = compiled.get(this);
+    const sql = this.sourceSQL;
+    return notedAtFirstStep(kept.iterate.apply(this, args), () => note(statement?.db, sql, statement?.actions ?? []));
+  };
+  t.after(() => {
+    Object.assign(D, { exec: kept.exec, prepare: kept.prepare, setAuthorizer: kept.setAuthorizer });
+    Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
+    for (const [db, own] of theirs) if (db.isOpen) kept.setAuthorizer.call(db, own ?? null);
+  });
+  return seen;
+}
+
+// `inner`, an iterator of StatementSync iterate, as an iterator that calls
+// `first` once, just before its first step. next and return (and throw, had the
+// original one) are passed on, so values, early exit and the clean-up that
+// return does stay as they were; it is an Iterator, as the original is, so
+// spreading, for-of and the iterator helpers step it through its own next.
+function notedAtFirstStep(inner, first) {
+  let stepped = false;
+  const methods = {
+    next(...args) {
+      if (!stepped) {
+        stepped = true;
+        first();
+      }
+      return inner.next(...args);
+    },
+  };
+  for (const name of ['return', 'throw']) {
+    if (typeof inner[name] === 'function') methods[name] = (...args) => inner[name](...args);
+  }
+  const own = Object.fromEntries(Object.entries(methods).map(([name, value]) => [name, { value, writable: true, configurable: true }]));
+  return Object.create(Object.create(Iterator.prototype, own));
+}
+
+// The spy's judgement, on a connection of its own: every way a write can be
+// written counts as not a read, as does a statement compiled before the spy;
+// plain reads count as reads.
+test('the statement spy: writes with a comment, in lower case, after spaces, under WITH or with RETURNING are not reads; plain SELECTs are', (t) => {
+  const d = new DatabaseSync(':memory:');
+  t.after(() => d.close());
+  d.exec('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)');
+  const early = d.prepare('SELECT value FROM state');
+  const seen = spyStatements(t);
+  const writes = [
+    "/* cleanup */ DELETE FROM state WHERE key = 'x'",
+    "-- note\nUPDATE state SET value = 'v' WHERE key = 'x'",
+    "delete from state where key = 'x'",
+    " \n\tDELETE FROM state WHERE key = 'x'",
+    "WITH gone(key) AS (SELECT 'x') DELETE FROM state WHERE key IN (SELECT key FROM gone)",
+    "DELETE FROM state WHERE key = 'x' RETURNING key",
+    "INSERT OR IGNORE INTO state VALUES ('a', 'b')",
+    "REPLACE INTO state VALUES ('a', 'c')",
+  ];
+  const reads = ["SELECT value FROM state WHERE key = 'x'", 'select count(*) from state', "  /* why */ SELECT key FROM state"];
+  const judged = [];
+  const judge = (sql, how, fn) => {
+    const before = seen.length;
+    fn();
+    assert.equal(seen.length, before + 1, `${how} of ${JSON.stringify(sql)} adds one note of its own`);
+    const last = seen.at(-1);
+    judged.push([sql, how, last.sql === sql ? last.read : `noted as ${last.sql}`]);
+  };
+  for (const sql of [...writes, ...reads]) {
+    for (const how of ['run', 'get', 'all']) judge(sql, how, () => d.prepare(sql)[how]());
+    judge(sql, 'iterate', () => [...d.prepare(sql).iterate()]);
+    judge(sql, 'exec', () => d.exec(sql));
+  }
+  for (const sql of ["SELECT 1; /* x */ delete from state where key = 'x'", 'SELECT 1; SELECT 2', 'BEGIN IMMEDIATE', 'COMMIT']) judge(sql, 'exec', () => d.exec(sql));
+  judge(early.sourceSQL, 'all, compiled before the spy', () => early.all());
+  assert.deepEqual(judged, [
+    ...writes.flatMap((sql) => ['run', 'get', 'all', 'iterate', 'exec'].map((how) => [sql, how, false])),
+    ...reads.flatMap((sql) => ['run', 'get', 'all', 'iterate', 'exec'].map((how) => [sql, how, true])),
+    ["SELECT 1; /* x */ delete from state where key = 'x'", 'exec', false],
+    ['SELECT 1; SELECT 2', 'exec', true],
+    ['BEGIN IMMEDIATE', 'exec', false],
+    ['COMMIT', 'exec', false],
+    ['SELECT value FROM state', 'all, compiled before the spy', false],
+  ]);
+});
+
+// An iterator is noted when it is first stepped, where SQLite runs its
+// statement, not when it is made: a write made into an iterator before the
+// lock and stepped under it must fall in the lock's window. The wrapped
+// iterator gives what the original gives, however it is used.
+test('the statement spy notes an iterator at its first step, not when it is made, and the iterator works as the original does', (t) => {
+  const d = new DatabaseSync(':memory:');
+  t.after(() => d.close());
+  d.exec("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT); INSERT INTO state VALUES ('a', '1'), ('b', '2'), ('c', '3')");
+  const SELECT = 'SELECT key FROM state ORDER BY key';
+  const uses = (statement) => {
+    const out = {};
+    let it = statement.iterate();
+    out.self = it[Symbol.iterator]() === it;
+    out.tag = Object.prototype.toString.call(it);
+    out.spread = [...it];
+    it = statement.iterate();
+    out.steps = [it.next(), typeof it.return === 'function' ? it.return() : 'no return', it.next()];
+    it = statement.iterate();
+    out.early = [];
+    for (const row of it) {
+      out.early.push(row);
+      break;
+    }
+    out.afterBreak = it.next();
+    out.again = [...statement.iterate()];
+    out.helpers = statement.iterate().map((row) => row.key).take(2).toArray();
+    out.hasThrow = typeof statement.iterate().throw;
+    return out;
+  };
+  const original = uses(d.prepare(SELECT));
+  const seen = spyStatements(t);
+  assert.deepEqual(uses(d.prepare(SELECT)), original, 'the wrapped iterator gives what the original gives');
+
+  const write = d.prepare("DELETE FROM state WHERE key = 'b' RETURNING key");
+  const before = seen.length;
+  const made = write.iterate();
+  assert.equal(seen.length, before, 'making the iterator notes nothing');
+  const marker = seen.length; // the marker: the iterator was made before it, and is first stepped after it
+  const step = made.next();
+  assert.deepEqual([step.done, { ...step.value }], [false, { key: 'b' }], 'its first step runs the DELETE');
+  assert.deepEqual(seen.slice(marker).map((entry) => [entry.sql, entry.read]), [[write.sourceSQL, false]], 'the first step, after the marker, is noted, and as not a read');
+  made.next();
+  assert.equal(seen.length, marker + 1, 'a later step adds no note');
+  const unused = d.prepare("DELETE FROM state WHERE key = 'c'").iterate();
+  assert.equal(seen.length, marker + 1, 'an iterator that is never stepped is never noted');
+  assert.equal(typeof unused.next, 'function');
+  assert.deepEqual(d.prepare('SELECT key FROM state ORDER BY key').all().map((row) => row.key), ['a', 'c'], 'the unstepped DELETE ran nothing');
+});
 
 async function lockedAfterLastLook(t, { path: route }) {
+  const seen = spyStatements(t); // before the test opens any connection
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const other = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
+  const mine = (connection) => connection === other || connection === db.store.db;
   let holding = false;
   const release = () => {
     if (holding) other.exec('ROLLBACK');
@@ -286,18 +510,24 @@ async function lockedAfterLastLook(t, { path: route }) {
   });
   const record = () => db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(waiterKey('chat-1'))?.value;
 
+  // The connection whose write transaction isAlive is called in: the waiter's.
+  const looking = () => [...new Set(seen.map((entry) => entry.db))].find((c) => c !== undefined && !mine(c) && c.isOpen && c.isTransaction) ?? null;
+  const began = (connection) => seen.some((entry) => entry.db === connection && entry.actions.some(([code, op]) => code === constants.SQLITE_TRANSACTION && op === 'BEGIN'));
+
   let armed = false;
   let queued = false;
-  let lockedAt = null;
+  let lastLook = null; // the waiter's connection, in its deciding look
+  let atLock = null; // how many statements were noted when the lock was taken
   let lockError = null;
   const isAlive = () => {
     if (armed && !queued) {
       queued = true;
+      lastLook = looking();
       queueMicrotask(() => {
         try {
           other.exec('BEGIN IMMEDIATE');
           holding = true;
-          lockedAt = realNow();
+          atLock = seen.length;
         } catch (error) {
           lockError = error;
         }
@@ -305,14 +535,25 @@ async function lockedAfterLastLook(t, { path: route }) {
     }
     return true;
   };
-  const extra = route === 'renewal' ? { ...SLOW, lifetimeMs: 600, isAlive } : { isAlive };
-  let resolvedAt = null;
+  const extra = { busyTimeoutMs: 0, ...(route === 'renewal' ? { ...SLOW, lifetimeMs: 600, isAlive } : { isAlive }) };
+  let atResult = null;
+  let heldAtResult = false;
   let recordAtResolve;
-  const running = follow(waiter('chat-1', W1, extra).then((value) => {
-    resolvedAt = realNow();
-    recordAtResolve = record();
-    return value;
-  }));
+  const atEnd = () => {
+    atResult = seen.length;
+    heldAtResult = holding;
+  };
+  const running = follow(waiter('chat-1', W1, extra).then(
+    (value) => {
+      atEnd();
+      recordAtResolve = record();
+      return value;
+    },
+    (error) => {
+      atEnd();
+      throw error;
+    },
+  ));
   await advance(t, 160, FAST.pollMs);
   assert.equal(running.settled, false, 'armed');
   assert.notEqual(record(), undefined, 'set-up: the armed waiter has its record');
@@ -320,13 +561,25 @@ async function lockedAfterLastLook(t, { path: route }) {
   if (route === 'hint') id = await db.put({ bot: 'kq', wake: true });
   armed = true;
 
-  const value = await endsIn(t, running, route === 'renewal' ? 600 - 160 : FAST.pollMs); // the lifetime end, or the next poll
+  let value;
+  try {
+    value = await endsIn(t, running, route === 'renewal' ? 600 - 160 : FAST.pollMs); // the lifetime end, or the next poll
+  } catch (error) {
+    if (!running.error) throw error; // endsIn's own check; the waiter's error is thrown below
+  }
   release();
   assert.equal(lockError, null, `the other connection took the write lock right after the last look (${lockError?.message})`);
-  assert.notEqual(lockedAt, null, 'the lock was taken before the waiter resolved');
+  assert.equal(heldAtResult, true, 'the lock was taken before the waiter resolved');
+  assert.ok(lastLook !== null && began(lastLook), 'contrast: the spy saw the waiter\'s connection begin the write transaction of its last look, before the lock');
+  const whileHeld = seen.slice(atLock, atResult).filter((entry) => !mine(entry.db));
+  assert.deepEqual(
+    whileHeld.filter((entry) => !entry.read).map((entry) => entry.sql),
+    [],
+    `the held lock did not delay the result: no connection but the test's ran a statement that is not a read between the lock and the result (all they ran then: ${JSON.stringify(whileHeld.map((entry) => entry.sql))})`,
+  );
+  if (running.error) throw running.error;
   if (route === 'renewal') assert.deepEqual(value, renewal(P));
   else assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` });
-  assert.ok(resolvedAt - lockedAt < 1000, `the held lock did not delay the result (${resolvedAt - lockedAt} ms after the lock was taken)`);
   assert.equal(recordAtResolve, undefined, 'the waiter\'s record is gone when it resolves');
   if (route === 'hint') assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 }

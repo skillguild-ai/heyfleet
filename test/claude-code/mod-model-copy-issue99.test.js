@@ -33,7 +33,7 @@
 
 process.env.TZ = 'UTC';
 
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startToolServer } from '../../core/tool-server.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
@@ -41,6 +41,15 @@ import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs } from '../core/helpers/messages.js';
 import { jobHome, waitingJobs, readerChat, jobRow, within } from '../plugins/choice-home.js';
 import { engine, isPassed, allText, buttonsOf, press, result, errorResult, AGENT_TOOL } from './mod-engine.js';
+
+// Each test holds Date where it stands (Node's mock timers, Date only, so the
+// real tool server's timers and setImmediate stay real). The mod counts a read
+// as fresh for FRESH_MS by Date.now, and on the real clock a slow run that
+// passed FRESH_MS between a press and the next drawing made the mod read
+// again, which hid a mod that dropped what the press answered (2027-01-01).
+// No test here has subtests: one would hold Date a second time and fail at
+// once.
+beforeEach((t) => t.mock.timers.enable({ apis: ['Date'], now: Date.now() }));
 
 const T = { timeout: 120_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
@@ -128,7 +137,7 @@ test('with every answer the model\'s copy: the mod draws the choice under show_c
   const { en, seen } = await copyingEngine((tool, args) => client.call(tool, args));
   const s = en.session({ id: readerChat(HARNESS) });
 
-  const drawn = await en.settled(s, 'ToolUse', choiceUse(id), {}, 4000);
+  const drawn = await en.settled(s, 'ToolUse', choiceUse(id));
   assert.ok(!isPassed(drawn), `the mod draws nothing under the show_choice call: ${summary(s, seen)}`);
   assert.ok(s.callsOf('choice_state').length > 0, `the mod never asks choice_state: ${summary(s, seen)}`);
   assert.deepEqual(choiceButtons(drawn), CHOICE_KEYS, `the choice's buttons:\n${allText(drawn)}`);
@@ -156,7 +165,7 @@ test('with every answer the model\'s copy: after an agent call the button stands
   const s = en.session({ id: 'chat-that-called-send' });
   await en.toolCall(s, AGENT_TOOL('send'), { input: {} });
   await en.idle(s);
-  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }, {}, 3000);
+  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false });
   assert.ok(buttonsOf(band).heyfleet, `no Heyfleet button above the prompt after the agent called send: ${summary(s, seen)}`);
 
   const codex = h.me('codex');
@@ -216,7 +225,7 @@ test('with every answer the model\'s copy: a panel_state answer saved to a file 
   ]) {
     let drawn;
     await assert.doesNotReject(async () => {
-      drawn = await en.settled(s, component, props, options, 3000);
+      drawn = await en.settled(s, component, props, options);
     }, `${component}: the drawing fails`);
     const text = allText(drawn);
     for (const part of ['owner/mac-b/codex', 'CODEFRIEND', 'CODEME', 'bot1/', 'Connected', 'No friends yet']) {
@@ -248,11 +257,11 @@ test('with panel_state and choice_state answered by {"redacted":true}: for a set
   await en.toolCall(s, AGENT_TOOL('send'), { input: {} });
   await en.idle(s);
 
-  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }, {}, 3000);
+  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false });
   assert.ok(s.callsOf('panel_state').length > 0, `set-up: the mod asks panel_state: ${summary(s, seen)}`);
   assert.ok(!buttonsOf(band).heyfleet, `the mod draws its button from ${REDACTED}, which is no answer of panel_state: ${summary(s, seen)}`);
 
-  const use = await en.settled(s, 'ToolUse', choiceUse(id), {}, 3000);
+  const use = await en.settled(s, 'ToolUse', choiceUse(id));
   assert.deepEqual(choiceButtons(use), [], `the mod draws the choice's buttons from no state: ${summary(s, seen)}\n${allText(use)}`);
   assert.deepEqual(hasAny(allText(use), [...NO_STATE_WORDS, 'started', 'waits']), [], `under the show_choice call the mod shows a state it never got:\n${allText(use)}`);
   assert.ok(isPassed(use), `the mod draws under the show_choice call although it is not on: ${summary(s, seen)}\n${allText(use)}`);
@@ -261,7 +270,7 @@ test('with panel_state and choice_state answered by {"redacted":true}: for a set
   await en.settled(s, 'ToolGroup', { calls: [{ tool: AGENT_TOOL('show_choice'), input: { id } }] });
   assert.notEqual(lastGroup(en)?.e?.props?.isExpanded, true, `the mod unfolds the group: it switched on from ${REDACTED}: ${summary(s, seen)}`);
 
-  const pane = await en.settled(s, 'Pane', {}, { requestId: PANE }, 3000);
+  const pane = await en.settled(s, 'Pane', {}, { requestId: PANE });
   assert.deepEqual(hasAny(allText(pane), NO_STATE_WORDS), [], `the pane shows a state the server never gave: ${summary(s, seen)}\n${allText(pane)}`);
 });
 
@@ -271,7 +280,7 @@ test('with only choice_state answered by {"redacted":true}: the mod, on from a r
   const client = await serveReal(t, h);
   const { en, seen } = await copyingEngine((tool, args) => client.call(tool, args), { replace: { choice_state: REDACTED } });
   const s = en.session({ id: readerChat(HARNESS) });
-  const use = await en.settled(s, 'ToolUse', choiceUse(id), {}, 3000);
+  const use = await en.settled(s, 'ToolUse', choiceUse(id));
   assert.ok(s.callsOf('choice_state').length > 0, `set-up: the mod is on and asks choice_state: ${summary(s, seen)}`);
   assert.deepEqual(choiceButtons(use), [], `the mod draws the choice's buttons from no state:\n${allText(use)}`);
   assert.deepEqual(hasAny(allText(use), ['please run the tests', 'started', 'waits for your answer']), [], `the mod shows a state of the job it never got:\n${allText(use)}`);

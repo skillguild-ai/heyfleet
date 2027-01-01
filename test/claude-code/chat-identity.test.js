@@ -18,17 +18,25 @@
 // promptHook and the waiter. Notices are stored through core receiveBatch
 // under a lease the test holds (helpers.js). Expected texts are written out
 // here, never computed by the plugin.
+// Where a waiter has to wait (for a poll, a notice or its lifetime end), it is
+// on the test's clock (helpers holdClock): no real time decides a result
+// (2027-01-01). The tool server is ended first, unless the test needs it
+// while a waiter waits (whoami needs none of its timers). That a waiter is
+// armed is seen from its record in the store (docs/design.md "When a home
+// chat has stopped listening") and from its not ending while the clock moves
+// over some of its polls.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readClaudeWaiter } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, ON_ENV, storeFile, snapshot,
   promptInput, stopInput, promptHint, hintText, assertNoBody,
   preToolInput, hooked, callAs, textAs, textOf, identityOf, whoamiAs, chatsLog, PREFIX, HEX32,
-  settlesWithin, timed, within,
+  within, holdClock, advance, follow, endsIn, atOnce, turnsUntil,
 } from './helpers.js';
 
 const P1 = 70001;
@@ -56,10 +64,10 @@ async function world(t, opts = {}) {
 const logLines = (home) =>
   fs.existsSync(chatsLog(home)) ? fs.readFileSync(chatsLog(home), 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
 
-async function atOnce(promise, what) {
-  const { value, ms } = await timed(() => within(promise, 5000, what));
-  assert.ok(ms < 5000, `${what}: at once (${ms} ms)`);
-  return value;
+// Waiters of these chats have armed: each record { pid } is in the store.
+async function armed(db, pids, what) {
+  const all = () => Object.entries(pids).every(([chat, pid]) => readClaudeWaiter(db.store, chat)?.pid === pid);
+  assert.ok(await turnsUntil(all), `${what}: the records ${JSON.stringify(pids)} are in the store`);
 }
 
 // ============================================================ chatHook
@@ -255,13 +263,18 @@ test('two chats at once each get their own identity; a third chat taking kq/home
 test('an armed waiter ends without claiming when its chat\'s pair moves to another chat; the new holder gets the wake', T, async (t) => {
   const { ctx, srv, db, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
-  const running = waiter('chat-1', W1);
-  assert.equal((await settlesWithin(running, 200)).settled, false, 'armed for kq/home');
+  holdClock(t); // the tool server stays: whoami below needs none of its timers
+  const running = follow(waiter('chat-1', W1));
+  await armed(db, { 'chat-1': W1 }, 'chat 1\'s waiter arms');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(running.settled, false, 'armed for kq/home');
   await whoamiAs(ctx, srv, 'chat-2', 'kq');
-  assert.deepEqual(await within(running, 3000, 'chat 1\'s waiter to end'), { code: 0, stderr: '' });
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } }, 'chat 1\'s waiter ends at its next poll');
 
+  // The notice is there before chat 2's waiter starts: its first look wakes it.
   const id = await db.put({ bot: 'kq', wake: true });
-  const two = await within(waiter('chat-2', W2), 5000, 'chat 2\'s waiter');
+  const two = await atOnce(waiter('chat-2', W2), 'chat 2\'s waiter');
   assert.deepEqual(two, { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-2' }], 'claimed for chat 2 only');
 });
@@ -284,10 +297,14 @@ test('a chat with no identity arms no waiter: it resolves 0 at once and claims n
   const { ctx, srv, db, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await db.put({ bot: 'kq', wake: true });
+  await srv.end();
+  holdClock(t);
+  // With no clock advance it settles only if it does not wait for even one of
+  // its polls.
   assert.deepEqual(await atOnce(waiter('chat-t', W1), 'the waiter of chat-t'), { code: 0, stderr: '' });
   assert.deepEqual(db.announced(), []);
-  // The contrast: chat 1's waiter wakes.
-  assert.equal((await within(waiter('chat-1', W2), 5000, 'chat 1\'s waiter')).code, 2);
+  // The contrast: chat 1's waiter wakes (at its first look: the notice is there).
+  assert.equal((await atOnce(waiter('chat-1', W2), 'chat 1\'s waiter')).code, 2);
 });
 
 // Spec scenario "A temporary chat names another chat's identity".
@@ -360,16 +377,23 @@ test('waiters per receiving chat: a notice for kq/review wakes only kq/review\'s
   const { ctx, srv, db, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-home', 'kq');
   await whoamiAs(ctx, srv, 'chat-rev', 'kq', 'review');
-  const home = waiter('chat-home', W1);
-  const rev = waiter('chat-rev', W2);
-  assert.equal((await settlesWithin(Promise.race([home, rev]), 200)).settled, false, 'both armed');
+  await srv.end();
+  holdClock(t);
+  const home = follow(waiter('chat-home', W1));
+  const rev = follow(waiter('chat-rev', W2));
+  await armed(db, { 'chat-home': W1, 'chat-rev': W2 }, 'both waiters arm');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(home.settled || rev.settled, false, 'both armed');
 
   const forReview = await db.put({ bot: 'kq', chat: 'review', wake: true });
-  assert.deepEqual(await within(rev, 5000, 'kq/review\'s waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
-  assert.equal((await settlesWithin(home, 300)).settled, false, 'kq/home\'s waiter still waits');
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(rev, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'kq/review\'s waiter wakes at its next poll');
+  await advance(t, 15 * FAST.pollMs, FAST.pollMs);
+  assert.equal(home.settled, false, 'kq/home\'s waiter still waits');
 
   const forKq = await db.put({ bot: 'kq', wake: true });
-  assert.deepEqual(await within(home, 5000, 'kq/home\'s waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(home, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'kq/home\'s waiter wakes at its next poll');
   assert.deepEqual(
     db.announced().map((r) => [r.chat_id, r.message_id]).sort(),
     [['chat-home', forKq], ['chat-rev', forReview]].sort(),
@@ -435,14 +459,20 @@ test('an armed waiter follows a change of config.json fallback from boss to chie
   const { ctx, srv, db, waiter } = await world(t, { config: { fallback: 'boss' } });
   await whoamiAs(ctx, srv, 'chat-boss', 'boss');
   await whoamiAs(ctx, srv, 'chat-chief', 'chief');
-  const boss = waiter('chat-boss', W1);
-  const chief = waiter('chat-chief', W2);
-  assert.equal((await settlesWithin(Promise.race([boss, chief]), 200)).settled, false, 'both armed');
+  await srv.end();
+  holdClock(t);
+  const boss = follow(waiter('chat-boss', W1));
+  const chief = follow(waiter('chat-chief', W2));
+  await armed(db, { 'chat-boss': W1, 'chat-chief': W2 }, 'both waiters arm');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(boss.settled || chief.settled, false, 'both armed');
 
   writeFallback(ctx, 'chief');
   const id = await db.put({ bot: 'kx', wake: true });
-  assert.deepEqual(await within(chief, 5000, 'chief/home\'s waiter'), { code: 2, stderr: `${hintText('chief', 1)}\n` });
-  assert.equal((await settlesWithin(boss, 300)).settled, false, 'boss/home\'s waiter still waits');
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(chief, { settled: true, value: { code: 2, stderr: `${hintText('chief', 1)}\n` } }, 'chief/home\'s waiter wakes at its next poll');
+  await advance(t, 15 * FAST.pollMs, FAST.pollMs);
+  assert.equal(boss.settled, false, 'boss/home\'s waiter still waits');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-chief' }], 'claimed for chief/home\'s chat only');
 });
 
@@ -471,7 +501,11 @@ test('a notice for a bot nobody set up, with no fallback chat either, tells no c
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const id = await db.put({ bot: 'kx', wake: true });
   assert.equal(await prompt('chat-1'), '');
-  const w = await within(waiter('chat-1', W3, { lifetimeMs: 300 }), 3000, 'chat 1\'s waiter');
+  await srv.end();
+  holdClock(t);
+  // Its lifetime is 300 ms: it still waits 1 ms before the end of it (no wake
+  // at any poll before), and ends with the last ms.
+  const w = await endsIn(t, follow(waiter('chat-1', W3, { lifetimeMs: 300 })), 300, FAST.pollMs);
   assert.deepEqual(w, { code: 2, stderr: `${RENEW_LINE}\n` }, 'no wake for the notice: only the home renewal');
   assert.deepEqual(db.announced(), []);
   assert.equal(db.stateOf(id), 'unread');
@@ -500,10 +534,15 @@ test('the waiter reads the chat\'s identity and claims inside one write transact
       throw error;
     }
   };
-  const running = waiter('chat-1', W1, { isAlive: () => { seen.push(tryWrite()); return true; } });
-  assert.equal((await settlesWithin(running, 200)).settled, false);
+  await srv.end();
+  holdClock(t);
+  const running = follow(waiter('chat-1', W1, { isAlive: () => { seen.push(tryWrite()); return true; } }));
+  await armed(db, { 'chat-1': W1 }, 'the waiter arms');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(running.settled, false);
   await db.put({ wake: true });
-  assert.deepEqual(await within(running, 5000, 'the waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(running, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'its next poll wakes it');
   assert.ok(seen.length > 0, 'the waiter called isAlive');
   assert.deepEqual([...new Set(seen)], ['busy'], 'every isAlive call came inside a write transaction');
   assertNoBody(JSON.stringify(seen), db.bodies());
