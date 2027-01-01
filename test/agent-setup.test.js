@@ -476,6 +476,17 @@ const ORDERS = [
 const LOGIN_LOOPHOLE =
   /\b(?:never|do\s+not|don't|must\s+not|not)\s+(?:run|execute|call)\b[^.;]*\bgcloud\s+auth\s+login\b[^.;]*\b(?:unless|except(?:\s+(?:when|if))?)\b/i;
 
+function sentenceBindsOrcaApproval(sentence, cmdRe, otherRe, approveRe) {
+  const globalCmd = new RegExp(cmdRe.source, 'gi');
+  for (const m of sentence.matchAll(globalCmd)) {
+    let tail = sentence.slice(m.index + m[0].length);
+    const stop = [tail.search(otherRe), tail.indexOf(';'), tail.indexOf(')')].filter((i) => i >= 0);
+    if (stop.length > 0) tail = tail.slice(0, Math.min(...stop));
+    if (approveRe.test(tail)) return true;
+  }
+  return false;
+}
+
 function hasBoundOrcaApproval(blocks, subcommand) {
   const cmdRe = new RegExp(`\\borca\\s+plugin\\s+${subcommand}\\b`, 'i');
   const otherSub = subcommand === 'install' ? 'update' : 'install';
@@ -484,10 +495,11 @@ function hasBoundOrcaApproval(blocks, subcommand) {
   const userRe = /\b(?:users?|they|them)\b/i;
   return blocks.some((block) => {
     if (!approveRe.test(block) || !userRe.test(block) || !cmdRe.test(block)) return false;
-    // Either the same sentence binds this exact subcommand to --approve <fingerprint>
-    // and the user, or this block is dedicated to this subcommand (not the other).
+    // Either a sentence binds this exact subcommand directly to --approve <fingerprint>
+    // (without crossing the other subcommand or a clause boundary) and the user,
+    // or this block is dedicated to this subcommand (not the other).
     const boundInSentence = sentencesOfBlock(block).some(
-      (s) => cmdRe.test(s) && approveRe.test(s) && userRe.test(s) && !ORDERS[0].test(s),
+      (s) => userRe.test(s) && !ORDERS[0].test(s) && sentenceBindsOrcaApproval(s, cmdRe, otherRe, approveRe),
     );
     const dedicatedBlock = !otherRe.test(block) && !ORDERS[0].test(block);
     return boundInSentence || dedicatedBlock;
@@ -1074,7 +1086,8 @@ describe('the checkers find a bad sample', () => {
       ].join('\n\n')),
       'orca plugin update',
     );
-    // Dropping `<fingerprint>` from install or update approval must fail.
+    // Dropping `<fingerprint>` from install or update approval must fail, even
+    // when one sentence mentions both subcommands and the other still has `<fingerprint>`.
     finds(
       userStepProblems(good.with(1, 'If `orca plugin install` asks for approval, your user runs `orca plugin install` with `--approve` themselves.').join('\n\n')),
       '--approve <fingerprint>',
@@ -1082,6 +1095,13 @@ describe('the checkers find a bad sample', () => {
     finds(
       userStepProblems(good.with(2, 'If `orca plugin update` asks for approval, your user runs `orca plugin update` with `--approve` themselves.').join('\n\n')),
       '--approve <fingerprint>',
+    );
+    finds(
+      userStepProblems([
+        'Some steps are for your user only: approving a local Orca plugin install (`orca plugin install` with `--approve <fingerprint>`) or update (`orca plugin update` with `--approve`).',
+        good[0], good[1], good[3], good[4],
+      ].join('\n\n')),
+      'orca plugin update',
     );
     finds(
       userStepProblems([...good, 'Never run `gcloud auth login` unless the user asks.'].join('\n\n')),
