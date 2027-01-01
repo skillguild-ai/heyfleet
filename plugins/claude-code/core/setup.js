@@ -45,6 +45,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { heyfleetDir, loadOrCreateIdentity, readIdentity, IDENTITY_FILE } from './identity.js';
 import { createTokenHelper, runCommand } from './gcloud-tokens.js';
 import {
+  appNameFor,
   createPubSub,
   inboxFilter,
   MESSAGES_TOPIC,
@@ -65,6 +66,7 @@ import {
   sameAddressCard,
   CARD_IN_USE_MS,
   CARD_REFRESH_MS,
+  SUBSCRIPTION,
 } from './directory.js';
 import { subscriptionProblems } from './subscriptions.js';
 import { friendCode } from './friend-code.js';
@@ -177,8 +179,33 @@ function needHarness(harness, fn) {
   if (!HARNESSES.includes(harness)) throw new TypeError(`${fn} needs a harness: one of ${HARNESSES.join(', ')}`);
 }
 
-const runSetup = (harness) => `run heyfleet setup --harness ${harness}`;
-const runDoctor = (harness) => `run heyfleet doctor --harness ${harness}`;
+const appName = (harness) => appNameFor(harness) ?? harness;
+
+function setupDetails({
+  project,
+  explicitProject,
+  messagesTopic,
+  directoryTopic,
+  explicitMessagesTopic,
+  explicitDirectoryTopic,
+} = {}) {
+  const details = [];
+  if (project && explicitProject) details.push(`project ${project}`);
+  if (messagesTopic && (messagesTopic !== MESSAGES_TOPIC || explicitMessagesTopic)) {
+    details.push(`messages topic ${messagesTopic}`);
+  }
+  if (directoryTopic && (directoryTopic !== DIRECTORY_TOPIC || explicitDirectoryTopic)) {
+    details.push(`directory topic ${directoryTopic}`);
+  }
+  return details.length > 0 ? ` with ${details.join(', ')}` : '';
+}
+
+const setUpAppAgain = (harness, details) =>
+  `ask your agent to set up ${appName(harness)} again${setupDetails(details)}`;
+const finishSetupApp = (harness, details) =>
+  `ask your agent to finish setup for ${appName(harness)}${setupDetails(details)}`;
+const checkStatusAgain = (harness) =>
+  `ask your agent to check Heyfleet's status for ${appName(harness)} again`;
 
 // ------------------------------------------------------------ small helpers
 
@@ -248,40 +275,28 @@ async function findNode(env, platform) {
   return null;
 }
 
-function setupAgain(
-  harness,
-  { project, explicitProject, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic } = {},
-) {
-  const parts = [runSetup(harness)];
-  if (project && explicitProject) {
-    parts.push(`--project ${project}`);
-  }
-  if (messagesTopic && (messagesTopic !== MESSAGES_TOPIC || explicitMessagesTopic)) {
-    parts.push(`--messages-topic ${messagesTopic}`);
-  }
-  if (directoryTopic && (directoryTopic !== DIRECTORY_TOPIC || explicitDirectoryTopic)) {
-    parts.push(`--directory-topic ${directoryTopic}`);
-  }
-  return parts.join(' ');
-}
-
-const topicCreateCommand = (name, { project, directory }) =>
-  directory
-    ? `gcloud pubsub topics create ${name} --message-retention-duration=31d --project ${project}`
-    : `gcloud pubsub topics create ${name} --project ${project}`;
-
-const missingTopicProblem = (kind, name, { project, directory, retry }) =>
-  `${kind} topic ${name} does not exist in project ${project}. Create it ` +
-  `(${topicCreateCommand(name, { project, directory })}) and ${retry} again.`;
+const missingTopicProblem = (kind, name, { project, directory, harness, retryDetails }) =>
+  `${kind} topic ${name} does not exist in project ${project}. ` +
+  (directory
+    ? 'Create it with 31-day message retention (or ask your agent to create it), '
+    : 'Create it (or ask your agent to create it), ') +
+  `then ${setUpAppAgain(harness, retryDetails)}.`;
 
 const subscriptionProblem = (
   name,
   wrong,
   { project, explicitProject, harness, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic },
 ) =>
-  `subscription ${name} is not right: ${wrong.join('; ')}. Delete it ` +
-  `(gcloud pubsub subscriptions delete ${name} --project ${project}) and ` +
-  `${setupAgain(harness, { project, explicitProject, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic })} again.`;
+  `subscription ${name} in project ${project} is not right: ${wrong.join('; ')}. ` +
+  'Deleting a subscription loses waiting inbox messages; have the user delete it ' +
+  `(for example in Google Cloud Console, never by an agent), then ${setUpAppAgain(harness, {
+    project,
+    explicitProject,
+    messagesTopic,
+    directoryTopic,
+    explicitMessagesTopic,
+    explicitDirectoryTopic,
+  })}.`;
 
 // A subscription that answered 404 right after its create may still exist:
 // Google can answer 404 for about 10 s (docs/design.md). Read it again every
@@ -295,17 +310,18 @@ async function readAgain(pubsub, name, { sleep, waitMs, pollMs }) {
   }
 }
 
-export function readConfig(dir) {
+export function readConfig(dir, harness) {
   const file = path.join(dir, CONFIG_FILE);
   if (!fs.existsSync(file)) return { config: null };
+  const again = harness ? setUpAppAgain(harness) : 'ask your agent to set up Heyfleet again';
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
-    return { damaged: `${file} is not valid JSON: fix or delete it, then run setup again.` };
+    return { damaged: `${file} is not valid JSON: have the user fix or delete it (never by an agent), then ${again}.` };
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { damaged: `${file} does not hold a setup: fix or delete it, then run setup again.` };
+    return { damaged: `${file} does not hold a setup: have the user fix or delete it (never by an agent), then ${again}.` };
   }
   return { config: parsed };
 }
@@ -371,14 +387,14 @@ function pubsubFactory(makePubSub, tokens) {
   return makePubSub ?? (({ project, account, impersonate }) => createPubSub({ project, account, impersonate, tokens }));
 }
 
-const gcloudMissing = (gcloud, again = 'run setup') =>
-  `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then ${again} again.`;
+const gcloudMissing = (gcloud, again = 'ask your agent to set up Heyfleet again') =>
+  `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then ${again}.`;
 const nodeTooOld = (version) => `this is Node ${version}; Heyfleet needs Node 26 or newer.`;
 // gcloud ran and refused (reason 'exit') is a login or role problem; anything
 // else (could not start, stopped, an unsafe argument, unreadable output) is
 // gcloud itself not running, with its reason.
-const gcloudBroken = (error, again = 'run setup') =>
-  `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then ${again} again.`;
+const gcloudBroken = (error, again = 'ask your agent to set up Heyfleet again') =>
+  `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then ${again}.`;
 
 // What a card says, and what the store recorded as last published.
 const topicOf = (card) => (Object.hasOwn(card, 'topic') ? card.topic : DIRECTORY_TOPIC);
@@ -429,7 +445,7 @@ function rightsStep(paths, need, what) {
       fs.accessSync(file, folder ? need | fs.constants.X_OK : need);
     } catch {
       const mode = folder ? 700 : 600;
-      return `your user has no right to ${what} ${file}: make your user its owner, run chmod ${mode} on it, and try again.`;
+      return `your user has no right to ${what} ${file}: make your user its owner with owner-only permissions (mode ${mode}, for example in Finder or your file manager), and try again.`;
     }
   }
   return null;
@@ -439,7 +455,8 @@ export const identityProblem = (error, { harness, dir }) =>
   rightsStep([path.join(dir, IDENTITY_FILE)], fs.constants.R_OK, 'read') ??
   `${error.message}: the identity is damaged, and setup does not replace it. Put the file back from a backup. Without one, ` +
     `this app's friends, chat names and unread notices are lost, and it gets a new friend code: quit your agent apps, ` +
-    `delete the folder ${dir}, and ${runSetup(harness)} with the options you gave it the first time. Then add each other ` +
+    `have the user delete the folder ${dir} (for example by moving it to Trash in Finder or your file manager; never deleted by an agent), ` +
+    `and ${setUpAppAgain(harness)} with the options you gave it the first time. Then add each other ` +
     `again on both sides: each friend removes the old code and adds the new one, and you add each friend here.`;
 
 // Every file here is made or replaced in the folder, and SQLite writes to the
@@ -458,16 +475,18 @@ const STORE_ERRORS = new Set(['ERR_SQLITE_ERROR', 'HEYFLEET_UTF8', 'HEYFLEET_LIF
 const SQLITE_DAMAGED = new Set([11, 26]); // SQLITE_CORRUPT, SQLITE_NOTADB
 
 // The step for an error of the store, or of our own card in it. `again` is the
-// command that met it. Only what is damaged is ever to be deleted.
+// plain recovery action for the check that met it. Only what is damaged is ever
+// to be deleted, and always by the user.
 function storeStep(error, { dir, harness, again }) {
-  const retry = `quit your agent apps and ${again} again.`;
+  const retry = `quit your agent apps and ${again}.`;
   if (error?.code === 'ERR_SQLITE_ERROR' && !SQLITE_DAMAGED.has(error.errcode & 0xff)) {
-    return `${retry} If this problem stays, look whether the disk is full.`;
+    return `${retry} If this problem stays, check whether the disk is full.`;
   }
   return (
-    `${retry} If this problem stays, delete ${STORE_FILE}, ${STORE_FILE}-wal and ${STORE_FILE}-shm in ${dir}, and ` +
-    `${runSetup(harness)}. Your friend code stays the same, but the friends, chat names and unread notices of this app ` +
-    `are lost: add the friends again.`
+    `${retry} Only if the problem stays (stop if trying again succeeds), have the user delete ${STORE_FILE}, ` +
+    `${STORE_FILE}-wal and ${STORE_FILE}-shm in ${dir} (for example by moving them to Trash in Finder or your file manager; ` +
+    `never deleted by an agent), and ${setUpAppAgain(harness)}. Your friend code stays the same, but the friends, ` +
+    `chat names and unread notices of this app are lost: add the friends again.`
   );
 }
 
@@ -475,7 +494,7 @@ function storeStep(error, { dir, harness, again }) {
 function googleStep(error, { project, who = 'your account' }) {
   if (error?.code === 'PERMISSION_DENIED') {
     return (
-      `switch on Pub/Sub (gcloud services enable pubsub.googleapis.com --project ${project}); if that does not help, ` +
+      `enable the Pub/Sub API (pubsub.googleapis.com) in project ${project}; if that does not help, ` +
       `the owner of the project must give ${who} the role Pub/Sub Editor (roles/pubsub.editor)`
     );
   }
@@ -489,9 +508,9 @@ function googleStep(error, { project, who = 'your account' }) {
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 // What setup and doctor say about another identity's card with this address
-// (sameAddressCard). `command` is the setup command without --machine.
-function sameAddressText({ address, created, expires, inUse }, command) {
-  const rename = `give this computer another name: ${command} --machine <new-name>`;
+// (sameAddressCard).
+function sameAddressText({ address, created, expires, inUse }, { harness, retryDetails } = {}) {
+  const rename = `ask your agent to give this computer another name for ${appName(harness)} using setup's --machine option${setupDetails(retryDetails)}`;
   return inUse
     ? `another computer uses the address ${address} (its card is of ${day(created)}). A notice for one of the two ` +
         `can reach the other: ${rename}`
@@ -554,7 +573,7 @@ export async function setup(options = {}) {
 
   // ---------------- phase 1: checks; nothing is written
 
-  const saved = readConfig(dir);
+  const saved = readConfig(dir, harness);
   if (saved.damaged) problems.push(saved.damaged);
   const prior = saved.config ?? {};
 
@@ -572,7 +591,7 @@ export async function setup(options = {}) {
     );
   } else if (badSavedProject) {
     problems.push(
-      `${CONFIG_FILE} has an unsupported Google Cloud project ID (legacy domain-scoped IDs are not supported): pass --project <id> or fix ${CONFIG_FILE}.`,
+      `${CONFIG_FILE} has an unsupported Google Cloud project ID (legacy domain-scoped IDs are not supported): pass --project <id> or have the user fix ${CONFIG_FILE}.`,
     );
   }
   let account = options.account ?? text(prior.account);
@@ -596,21 +615,20 @@ export async function setup(options = {}) {
   };
   const resolvedTopics = topicsFromConfig(mergedTopics);
   for (const problem of resolvedTopics.problems) {
-    problems.push(`${problem} Pass --messages-topic <name> / --directory-topic <name> or fix ${CONFIG_FILE}.`);
+    problems.push(`${problem} Pass --messages-topic <name> / --directory-topic <name> or have the user fix ${CONFIG_FILE}.`);
   }
   const messagesTopic = resolvedTopics.messagesTopic;
   const directoryTopic = resolvedTopics.directoryTopic;
   const validTopics = resolvedTopics.problems.length === 0;
-  const retry = setupAgain(harness, {
+  const retryDetails = {
     project,
     explicitProject: hasExplicitProject,
     messagesTopic,
     directoryTopic,
     explicitMessagesTopic: options.messagesTopic !== undefined,
     explicitDirectoryTopic: options.directoryTopic !== undefined,
-  });
-  const hasRetryFlags = retry !== runSetup(harness);
-  const phase1Retry = hasRetryFlags ? retry : 'run setup';
+  };
+  const phase1Retry = setUpAppAgain(harness, retryDetails);
   // The fallback name whose home chat receives notices for names nobody set
   // up (docs/design.md "Names, the fallback and the first question").
   const givenFallback = options.fallback;
@@ -660,13 +678,13 @@ export async function setup(options = {}) {
         const raw = await runCommand(gcloudPath, ['config', 'get-value', 'project'], { env, platform });
         project = validProject(raw.replace(/\r?\n$/, ''));
         if (!project) {
-          problems.push('no valid Google Cloud project is set: pass --project <id> or run: gcloud config set project <id>');
+          problems.push('no valid Google Cloud project is set: pass --project <id> to setup or set a default project in gcloud.');
         }
       } catch (error) {
         runs = false;
         problems.push(
           error?.reason === 'exit'
-            ? `gcloud could not say which project is set (${error.message}): pass --project <id> or run: gcloud config set project <id>`
+            ? `gcloud could not say which project is set (${error.message}): pass --project <id> to setup or set a default project in gcloud.`
             : gcloudBroken(error, phase1Retry),
         );
       }
@@ -755,7 +773,7 @@ export async function setup(options = {}) {
         try {
           const found = await owner.getTopic(topic);
           if (found === null) {
-            problems.push(missingTopicProblem(kind, topic, { project, directory, retry }));
+            problems.push(missingTopicProblem(kind, topic, { project, directory, harness, retryDetails }));
           }
         } catch (error) {
           if (error?.code === 'PERMISSION_DENIED') uncheckedTopics.push(topic);
@@ -764,7 +782,7 @@ export async function setup(options = {}) {
       }
       if (topicError) throw topicError;
     } catch (error) {
-      problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}): ${googleStep(error, { project })}. Then ${phase1Retry} again.`);
+      problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}): ${googleStep(error, { project })}. Then ${phase1Retry}.`);
     }
     if (uncheckedTopics.length > 0) {
       const what =
@@ -782,14 +800,23 @@ export async function setup(options = {}) {
     const address = `${person}/${machine}/${harness}`;
     const found = sameAddressIn(dir, { address, topic: directoryTopic, now: now() });
     if (found) {
-      sameAddress = sameAddressText(found.other, retry);
+      sameAddress = sameAddressText(found.other, { harness, retryDetails });
       if (found.other.inUse && !found.held) {
-        // A refused run saves nothing: its command repeats what it was given.
-        const given = ['person', 'account', 'robot', 'fallback'].filter((name) => options[name] !== undefined);
-        const again = [retry, ...given.map((name) => `--${name} ${options[name]}`)].join(' ');
+        // A refused run saves nothing: retrying must repeat the refused run's original options.
+        const refusedOptions = [
+          ...(hasExplicitProject ? [`project ${project}`] : []),
+          ...(options.messagesTopic !== undefined ? [`messages topic ${messagesTopic}`] : []),
+          ...(options.directoryTopic !== undefined ? [`directory topic ${directoryTopic}`] : []),
+          ...['person', 'account', 'robot', 'fallback']
+            .filter((name) => options[name] !== undefined)
+            .map((name) => `${name} ${options[name]}`),
+        ];
+        const repeatNote =
+          refusedOptions.length > 0
+            ? `None of this refused run's options were saved; when retrying setup with another --machine, repeat the refused run's original options (${refusedOptions.join(', ')}), changing only --machine.`
+            : "None of this refused run's options were saved; when retrying setup with another --machine, repeat the refused run's original options, changing only --machine.";
         problems.push(
-          `${sameAddressText(found.other, again)}. If that computer does not use Heyfleet any more, the name is free from ${freeFrom(found.other)}: ` +
-            `run this setup again then.`,
+          `${sameAddressText(found.other, { harness, retryDetails })}. ${repeatNote} If that computer does not use Heyfleet any more, the name is free from ${freeFrom(found.other)}: ${setUpAppAgain(harness, retryDetails)} then.`,
         );
       }
     }
@@ -946,7 +973,7 @@ export async function setup(options = {}) {
         return stopped(
           `setup is not finished: the card is not published. Another process holds the mailroom lease ` +
             `(a running mailroom, or one that stopped less than ${DEFAULT_TAKEOVER_MS / 1000} s ago) and did not ` +
-            `publish this card while setup waited: ${hasRetryFlags ? `${retry} again` : 'run setup again'}.`,
+            `publish this card while setup waited: ${finishSetupApp(harness, retryDetails)}.`,
         );
       }
       await sleep(leasePollMs);
@@ -984,13 +1011,19 @@ export async function setup(options = {}) {
     };
   } catch (error) {
     const what = `setup stopped at the ${step} step: ${error?.message ?? error}; `;
-    if (STORE_ERRORS.has(error?.code)) return stopped(`${what}${storeStep(error, { dir, harness, again: retry })}`);
+    if (STORE_ERRORS.has(error?.code)) return stopped(`${what}${storeStep(error, { dir, harness, again: phase1Retry })}`);
+    if (error?.code === SUBSCRIPTION && error.message.includes('is not a directory subscription:')) {
+      return stopped(
+        `${what}Deleting a subscription loses waiting inbox messages; have the user delete it ` +
+          `(for example in Google Cloud Console, never by an agent), then ${finishSetupApp(harness, retryDetails)} (what is done stays done).`,
+      );
+    }
     // The card goes out as the robot, when there is one.
     const first =
       error?.name === 'PubSubError' || error?.name === 'TokenError'
         ? `${googleStep(error, { project, ...(step === 'card' && robot ? { who: 'the robot account' } : {}) })}, then `
         : '';
-    return stopped(`${what}${first}${retry} again to finish (what is done stays done).`);
+    return stopped(`${what}${first}${finishSetupApp(harness, retryDetails)} (what is done stays done).`);
   } finally {
     lease?.release();
     store?.close();
@@ -1013,7 +1046,7 @@ export async function doctor(options = {}) {
     ? [harness]
     : HARNESSES.filter((h) => fs.existsSync(heyfleetDir(h, { home: deps.home })));
   if (wanted.length === 0) {
-    return { ok: false, problems: [`not set up: ${runSetup('<harness>')}`], harnesses: [] };
+    return { ok: false, problems: ['not set up: ask your agent to set Heyfleet up for your app.'], harnesses: [] };
   }
   const harnesses = [];
   for (const h of wanted) harnesses.push(await doctorOne(h, deps));
@@ -1052,7 +1085,7 @@ async function doctorOne(harness, deps) {
     return done();
   }
   if (!identity) {
-    add('identity', false, rights ?? `not set up: ${runSetup(harness)}`);
+    add('identity', false, rights ?? `not set up: ask your agent to set Heyfleet up for ${appName(harness)}.`);
     return done();
   }
   const id = idText(identity.id);
@@ -1061,19 +1094,23 @@ async function doctorOne(harness, deps) {
   const file = path.join(dir, IDENTITY_FILE);
   const mode = fs.statSync(file).mode & 0o777;
   if (platform !== 'win32' && (mode & 0o077) !== 0) {
-    add('identity', false, `${file} can be read by others (mode ${mode.toString(8)}): run chmod 600 on it.`);
+    add(
+      'identity',
+      false,
+      `${file} can be read by others (mode ${mode.toString(8)}): restrict it to owner-only permissions (mode 600, for example in Finder or your file manager).`,
+    );
   } else {
     add('identity', true, id);
   }
 
   // config
-  const { config, damaged } = readConfig(dir);
+  const { config, damaged } = readConfig(dir, harness);
   let project;
   let account;
   let robot = null;
   let topics = null;
   if (damaged) add('config', false, damaged);
-  else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${runSetup(harness)}`);
+  else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${setUpAppAgain(harness)}.`);
   else {
     const hasRawProject = config.project !== undefined && config.project !== null && config.project !== '';
     project = validProject(config.project);
@@ -1088,14 +1125,14 @@ async function doctorOne(harness, deps) {
       add(
         'config',
         false,
-        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${runSetup(harness)} --project <id>`,
+        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${setUpAppAgain(harness)} with a valid project ID (--project).`,
       );
-    } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+    } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${setUpAppAgain(harness)}.`);
     else if (!result.address) {
       const missing = ['person', 'machine'].filter((name) => !text(config[name])).join(' or ');
-      add('config', false, `${CONFIG_FILE} has no ${missing}: ${runSetup(harness)}`);
+      add('config', false, `${CONFIG_FILE} has no ${missing}: ${setUpAppAgain(harness)}.`);
     } else if (topics.problems.length > 0) {
-      add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
+      add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${setUpAppAgain(harness)}.`);
     } else {
       const topicNote =
         topics.messagesTopic !== MESSAGES_TOPIC || topics.directoryTopic !== DIRECTORY_TOPIC
@@ -1110,14 +1147,20 @@ async function doctorOne(harness, deps) {
     const gcloudPath = findGcloud(gcloud, env, platform);
     const tokens = gcloudPath ? createTokenHelper({ command: gcloudPath, env, platform }) : null;
     let signedIn = false;
-    if (!gcloudPath) add('gcloud', false, gcloudMissing(gcloud));
+    if (!gcloudPath) add('gcloud', false, gcloudMissing(gcloud, checkStatusAgain(harness)));
     else {
       try {
         await tokens.accessToken({ account });
         signedIn = true;
         add('gcloud', true, `signed in as ${account}`);
       } catch (error) {
-        add('gcloud', false, error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error));
+        add(
+          'gcloud',
+          false,
+          error?.reason === 'exit'
+            ? `gcloud has no valid login for ${account}: ${LOGIN}`
+            : gcloudBroken(error, checkStatusAgain(harness)),
+        );
       }
     }
     if (robot && signedIn) {
@@ -1130,7 +1173,7 @@ async function doctorOne(harness, deps) {
           false,
           error?.reason === 'exit'
             ? `${account} cannot act as the robot account ${robot}: check its Service Account Token Creator role.`
-            : gcloudBroken(error),
+            : gcloudBroken(error, checkStatusAgain(harness)),
         );
       }
     }
@@ -1143,8 +1186,9 @@ async function doctorOne(harness, deps) {
       ]) {
         try {
           const found = await readAgain(owner, sub, wait);
-          if (found === null) add(name, false, `${sub} is missing. Most likely somebody deleted it, because setup makes it without an expiry: ${runSetup(harness)}`);
-          else {
+          if (found === null) {
+            add(name, false, `${sub} is missing. Most likely somebody deleted it, because setup makes it without an expiry: ${setUpAppAgain(harness)}.`);
+          } else {
             const wrong = subscriptionProblems(found, { project, name: sub, ...spec });
             if (wrong.length) {
               add(name, false, subscriptionProblem(sub, wrong, { project, harness, messagesTopic: topics.messagesTopic, directoryTopic: topics.directoryTopic }));
@@ -1155,7 +1199,7 @@ async function doctorOne(harness, deps) {
             name,
             false,
             `Pub/Sub in project ${project} could not read ${sub} (${error.message}): ` +
-              `${googleStep(error, { project })}. Then ${runDoctor(harness)} again.`,
+              `${googleStep(error, { project })}. Then ${checkStatusAgain(harness)}.`,
           );
         }
       }
@@ -1169,12 +1213,12 @@ async function doctorOne(harness, deps) {
   try {
     if (!rights && fs.existsSync(storeFile)) db = new DatabaseSync(storeFile, { readOnly: true, timeout: 5000 });
   } catch (error) {
-    add('card', false, `${storeFile} could not be read (${error.message}): ${storeStep(error, { dir, harness, again: runDoctor(harness) })}`);
+    add('card', false, `${storeFile} could not be read (${error.message}): ${storeStep(error, { dir, harness, again: checkStatusAgain(harness) })}`);
   }
   try {
     const at = now();
     if (!db) {
-      if (!checks.some((c) => c.name === 'card')) add('card', false, `${STORE_FILE} is missing: ${runSetup(harness)}`);
+      if (!checks.some((c) => c.name === 'card')) add('card', false, `${STORE_FILE} is missing: ${finishSetupApp(harness)}.`);
       add('mailroom', true, 'not running');
     } else {
       add('card', ...cardCheck(db, { id, code: result.code, config, harness, dir, at }));
@@ -1185,7 +1229,7 @@ async function doctorOne(harness, deps) {
         } catch {
           // the card check has said that the store cannot be read
         }
-        if (other) add('same-address', !other.inUse, sameAddressText(other, runSetup(harness)));
+        if (other) add('same-address', !other.inUse, sameAddressText(other, { harness }));
       }
       let running = false;
       try {
@@ -1213,18 +1257,18 @@ async function doctorOne(harness, deps) {
 
   if (NEEDS_NODE_AND_GCLOUD.has(harness)) {
     const nodePath = readLine(path.join(dir, NODE_PATH_FILE));
-    if (!nodePath) add('node-path', false, `${NODE_PATH_FILE} is missing: ${runSetup(harness)}`);
-    else if (!path.isAbsolute(nodePath)) add('node-path', false, `${NODE_PATH_FILE} holds ${nodePath}, not an absolute path: ${runSetup(harness)}`);
+    if (!nodePath) add('node-path', false, `${NODE_PATH_FILE} is missing: ${finishSetupApp(harness)}.`);
+    else if (!path.isAbsolute(nodePath)) add('node-path', false, `${NODE_PATH_FILE} holds ${nodePath}, not an absolute path: ${finishSetupApp(harness)}.`);
     else {
       const version = await nodeVersionOf(nodePath, env, platform);
       if (version && major(version) >= NEED_NODE) add('node-path', true, `${nodePath} (${version})`);
-      else add('node-path', false, `${nodePath} is not Node 26 or newer: install Node 26, then ${runSetup(harness)}`);
+      else add('node-path', false, `${nodePath} is not Node 26 or newer: install Node 26, then ${finishSetupApp(harness)}.`);
     }
     const gcloudDir = readLine(path.join(dir, GCLOUD_DIR_FILE));
-    if (!gcloudDir) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} is missing: ${runSetup(harness)}`);
-    else if (!path.isAbsolute(gcloudDir)) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} holds ${gcloudDir}, not an absolute path: ${runSetup(harness)}`);
+    if (!gcloudDir) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} is missing: ${finishSetupApp(harness)}.`);
+    else if (!path.isAbsolute(gcloudDir)) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} holds ${gcloudDir}, not an absolute path: ${finishSetupApp(harness)}.`);
     else if (!namesOf('gcloud', platform).some((n) => executable(path.join(gcloudDir, n), platform))) {
-      add('gcloud-dir', false, `${gcloudDir} holds no gcloud: ${runSetup(harness)}`);
+      add('gcloud-dir', false, `${gcloudDir} holds no gcloud: ${finishSetupApp(harness)}.`);
     } else add('gcloud-dir', true, gcloudDir);
   }
 
@@ -1260,14 +1304,14 @@ function cardCheck(db, { id, code, config, harness, dir, at }) {
   try {
     own = getCard({ db }, { id }, { now: at });
   } catch (error) {
-    return [false, `the card could not be read (${error.message}): ${storeStep(error, { dir, harness, again: runDoctor(harness) })}`];
+    return [false, `the card could not be read (${error.message}): ${storeStep(error, { dir, harness, again: checkStatusAgain(harness) })}`];
   }
-  if (!own) return [false, `no card of this identity is published: ${runSetup(harness)}`];
+  if (!own) return [false, `no card of this identity is published: ${finishSetupApp(harness)}.`];
   if (own.stale) {
-    return [false, `the card expired on ${new Date(own.expires).toISOString()}: ${runSetup(harness)}, or open a chat so the mailroom refreshes it.`];
+    return [false, `the card expired on ${new Date(own.expires).toISOString()}: ${finishSetupApp(harness)}, or open a chat so the mailroom refreshes it.`];
   }
   const { published, now, same } = recordedCard(db, { code, config, harness });
-  if (!published) return [false, `there is no record of a published card for this setup: ${runSetup(harness)}`];
+  if (!published) return [false, `there is no record of a published card for this setup: ${finishSetupApp(harness)}.`];
   if (!same) {
     const pubTopic = topicOf(published);
     const nowTopic = now ? topicOf(now) : undefined;
@@ -1276,7 +1320,7 @@ function cardCheck(db, { id, code, config, harness, dir, at }) {
       false,
       `the card was last published for project ${published.project}, address ${published.address}, account ` +
         `${published.account}${topicDiff ? `, topic ${pubTopic}` : ''}, but the setup now says project ${now?.project}, ` +
-        `address ${now?.address}, account ${now?.account}${topicDiff ? `, topic ${nowTopic}` : ''}: ${runSetup(harness)}`,
+        `address ${now?.address}, account ${now?.account}${topicDiff ? `, topic ${nowTopic}` : ''}: ${finishSetupApp(harness)}.`,
     ];
   }
   return [true, `published, expires ${new Date(own.expires).toISOString()}`];
