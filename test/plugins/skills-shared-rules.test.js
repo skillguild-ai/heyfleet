@@ -696,17 +696,16 @@ for (const harness of HARNESSES) {
 
 // Every chat that uses the skill pays for its text. Before the texts that pushed an
 // agent went out, the five files had 39191 bytes together (2026-12-23). Step 5
-// (2026-12-25) added the section Jobs, checked word for word in
-// test/plugins/skills-jobs.test.js. On 2026-12-31 the non-Jobs budget was raised
-// by 3500 bytes (to 42691) across the five skills to hold the explicit-user-request
-// CLI rules, user-run gcloud auth login, separated incoming-request shortcut for
-// add alone, and ~/.heyfleet / Google deletion bans without losing bloat control.
+// (2026-12-25) adds the section Jobs, the same in all five and checked word for
+// word in test/plugins/skills-jobs.test.js; it takes out more than it adds
+// elsewhere (the link rules and the cap of 500 characters). So the rest of the five
+// files, without their section Jobs, stays under the old size.
 const withoutJobs = (text) => text.replace(/^## Jobs[ \t]*\r?\n[\s\S]*?(?=^## )/m, '');
-test('the five skills together, without their section Jobs, stay within their byte budget', () => {
+test('the five skills together, without their section Jobs, are shorter than they were', () => {
   const texts = HARNESSES.map((harness) => readRepoFile(SKILL_FILES[harness]));
   for (const [i, text] of texts.entries()) assert.notEqual(withoutJobs(text), text, `${HARNESSES[i]}: set-up: a section Jobs is there to leave out`);
   const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(withoutJobs(text)), 0);
-  assert.ok(bytes < 42691, `${bytes} bytes`);
+  assert.ok(bytes < 39191, `${bytes} bytes`);
 });
 
 test('the check of the old procedure finds each part of it, and leaves the facts alone', () => {
