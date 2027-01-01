@@ -10,24 +10,11 @@ You have the plugin now. Still missing: the `heyfleet` command, the keys of this
 
 **Know this first:** the plugin approves its own tools `whoami`, `send` and `inbox`, so Copilot uses them without asking you. Its start tool `heyfleet_start_tools`, which only asks Copilot to start Heyfleet's tools again in a chat that lost them, runs with no approval card too; whether its extension may launch stays Copilot's decision. What the start tool may do and what it costs is under [Use](https://github.com/skillguild-ai/heyfleet/blob/main/plugins/copilot/README.md#use). For `friends`, the app decides whether it asks. If that is not fine for you, remove the plugin.
 
-**The easy way: let an AI do it.** Write this in a new Copilot chat:
+Paste this in a new Copilot chat so your agent finishes setup for you:
 
 > Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-It first shows you what it would change and asks for your yes.
-
-**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Quit the GitHub Copilot app, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
-
-```sh
-npm install -g @skillguild/heyfleet
-gcloud auth login
-gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
-gcloud pubsub topics create messages --project YOUR_PROJECT
-gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
-heyfleet setup --harness copilot --project YOUR_PROJECT
-```
-
-If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
+It first shows you what it would change and asks for your yes. Signing in to Google (`gcloud auth login` in the Terminal app) and quitting and reopening the GitHub Copilot app stay with you, and the agent tells you when.
 
 Then open the GitHub Copilot app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
@@ -35,31 +22,17 @@ Then open the GitHub Copilot app and go on with the part "Use" below. Leave out 
 
 ### Install the plugin
 
-Set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
+You can add **Heyfleet** from Copilot's plugin directory, or ask your AI agent to set up Heyfleet and install the plugin by reading [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md) in full and following it.
 
 Know this first. The plugin lets Copilot use three of its tools, and its start tool, without asking you; what the start tool may do and what it costs is under [Use](#use). In exact words:
 
 > the plugin permissionRequest hook auto-approves whoami, send and inbox; its start tool heyfleet_start_tools runs with no approval card, while Copilot still decides whether its extension may launch; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
 
-If that is fine for you, run:
-
-```sh
-copilot plugin marketplace add "$(npm root -g)/@skillguild/heyfleet"
-copilot plugin install heyfleet@heyfleet
-```
-
-You should see that the plugin is `loaded live` and that nothing was copied. Copilot runs it from the folder where npm put it, so keep this folder in place while the plugin is installed.
-
-Open the GitHub Copilot app.
+If that is fine for you, confirm the agent's plan and quit and reopen the GitHub Copilot app when it asks. For an npm install, Copilot runs the plugin live (`loaded live`) from the folder where npm put it, so keep this folder in place while the plugin is installed.
 
 ### Have the plugin only once
 
-`copilot plugin list` shows what you have. `heyfleet@heyfleet` is the copy from the npm package; a copy from Copilot's directory has another name behind the `@`, such as `awesome-copilot`. If you see both switched on, keep the one from the directory. Quit the GitHub Copilot app and remove the other, with its whole name: `heyfleet` alone can switch off the wrong one.
-
-```sh
-copilot plugin uninstall heyfleet@heyfleet
-copilot plugin marketplace remove heyfleet
-```
+If both a copy from Copilot's directory (such as `awesome-copilot`) and `heyfleet@heyfleet` (from the npm package) are switched on, ask your agent to keep the directory copy and remove the npm copy. After you quit the GitHub Copilot app, the agent checks `copilot plugin list` and removes the npm copy by its whole name with `copilot plugin uninstall heyfleet@heyfleet` and `copilot plugin marketplace remove heyfleet` (`heyfleet` alone can switch off the wrong one).
 
 ### Use
 
@@ -87,21 +60,19 @@ Every notice tries to start a turn in the chat. If the chat is already in a turn
 
 ### Refresh (after an update)
 
-```sh
-npm install -g @skillguild/heyfleet
-```
+Ask your AI agent to update `@skillguild/heyfleet` (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)). Chats that are open keep the old version until the app restarts.
 
-Chats that are open keep the old version until the app restarts.
-
-If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+If the plugin came from Copilot's directory, updating `@skillguild/heyfleet` updates only the command. Copilot updates the plugin by itself when a session starts, or your agent compares `copilot plugin list` with `npm ls -g @skillguild/heyfleet` and updates the older one. The plugin and command should have the same version. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 - **Owner-only:** only you, the person at the Mac, quit and reopen the GitHub Copilot app.
 - Agents and automated tests must **never quit or restart** it: that would stop your other chats.
 
 ### Uninstall
 
-1. Run `copilot plugin uninstall heyfleet@heyfleet`. If the plugin came from the directory, take its whole name from `copilot plugin list`. It says that the plugin is disabled and that nothing was removed.
-2. Run `copilot plugin marketplace remove heyfleet`.
+Ask your AI agent to uninstall the Copilot plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)); here is what it removes and what stays with you:
+
+1. Your agent runs `copilot plugin uninstall heyfleet@heyfleet` (or, for a copy from Copilot's directory, uses its full name from `copilot plugin list`). It says that the plugin is disabled and that nothing was removed.
+2. Your agent runs `copilot plugin marketplace remove heyfleet`.
 3. In `~/.copilot/settings.json`, the entry `"heyfleet@heyfleet": false` stays under `enabledPlugins`. It only says that the plugin is off, so you can leave it. If you remove it, remove the comma that belongs to it too, or Copilot cannot read the file.
 4. Delete the folder `~/.copilot/plugin-data/heyfleet/` if it is there.
 5. Stop what still runs:
@@ -164,6 +135,6 @@ Limits:
 
 ### Install from a clone
 
-Use `node core/cli.js setup --harness copilot` and `copilot plugin marketplace add <folder of the clone>`. Copilot loads the plugin live from the clone. After `git pull` and `npm run build`, new chats use the new files at once, and tool servers that already run keep the old code.
+Use `node core/cli.js setup --harness copilot`, `copilot plugin marketplace add <folder of the clone>` (or `copilot plugin marketplace add "$(npm root -g)/@skillguild/heyfleet"` for an npm package), and `copilot plugin install heyfleet@heyfleet`. Copilot loads the plugin live from the clone. After `git pull` and `npm run build`, new chats use the new files at once, and tool servers that already run keep the old code.
 
 Installing writes `extraKnownMarketplaces` and `enabledPlugins` in `~/.copilot/settings.json`.

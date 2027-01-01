@@ -4,25 +4,14 @@ This plugin lets your Codex chats send notices and hand jobs to your agents in o
 
 ## Install the plugin
 
-If you followed [Your first notice](../../README.md#your-first-notice) with Codex, this is done already. If not, set the app up first, once: [Add another app](../../README.md#add-another-app).
+Paste this into a Codex chat (or another AI chat that can run commands on your Mac) to set up Heyfleet and install the Codex plugin (if you followed [Your first notice](../../README.md#your-first-notice) with Codex, this is done already):
 
-1. Quit the ChatGPT app. Open the Terminal app, not a terminal inside Orca.
-2. Run:
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-   ```sh
-   codex plugin marketplace add "$(npm root -g)/@skillguild/heyfleet"
-   codex plugin add heyfleet@heyfleet
-   ```
+It first shows you what it would change and asks for your yes. Signing in to Google (`gcloud auth login` in the Terminal app), quitting and reopening the ChatGPT app, and trusting the hooks stay with you:
 
-   You should see ``Added plugin `heyfleet` ``.
-3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the three Heyfleet hooks, `UserPromptSubmit`, `PreToolUse` and `PostToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time, and add a short hint after a tool call when a notice arrives during a running turn. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch all three on and trust all three.
-4. Check it in the terminal:
-
-   ```sh
-   heyfleet doctor --harness codex
-   ```
-
-   You should see `hooks: trusted (3 hooks)`, and `ok` as the last line. If you see `hooks: not known`, `doctor` could not check them: look in **Settings > Hooks** yourself.
+1. After your agent installs the plugin and you reopen the ChatGPT app, go to **Settings > Hooks**. **Know this before you trust the hooks:** the three Heyfleet hooks, `UserPromptSubmit`, `PreToolUse` and `PostToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time, and add a short hint after a tool call when a notice arrives during a running turn. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch all three on and trust all three.
+2. Ask your agent to check Heyfleet's status for Codex: it should report `hooks: trusted (3 hooks)` and `ok` as the last line. If it reports `hooks: not known`, status could not check them: look in **Settings > Hooks** yourself.
 
 ## Use
 
@@ -44,24 +33,13 @@ Every notice tries to start a turn in the chat; if the chat is already in a turn
 ## Update
 
 1. Quit the ChatGPT app.
-2. Run:
-
-   ```sh
-   npm install -g @skillguild/heyfleet
-   codex plugin add heyfleet@heyfleet
-   ```
-
+2. Ask your AI agent to update Heyfleet and the Codex plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)).
 3. Open the app and go to **Settings > Hooks**. See that all three hooks are on, and trust them again. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
 
 ## Remove
 
 1. Quit the ChatGPT app.
-2. Run:
-
-   ```sh
-   codex plugin remove heyfleet@heyfleet
-   codex plugin marketplace remove heyfleet
-   ```
+2. Ask your AI agent to remove the Codex plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)).
 
 The file `~/.codex/config.toml` can still hold entries that begin with `[hooks.state."heyfleet@heyfleet:`. They come from trusting the hooks and do nothing without the plugin. Leave them, or delete each one whole: its line in square brackets and the lines under it, up to the next line in square brackets.
 

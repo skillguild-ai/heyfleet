@@ -11,10 +11,10 @@ A message is called a **notice**. It is plain text, at most 7,500 bytes (about 7
 ## What you need
 
 - **A Mac.** All five plugins have been used on macOS. On Linux only the Orca plugin has been tried, on [a server](plugins/orca/README.md#on-a-server-without-a-window). Windows has not been tried.
-- **Node 26 or newer.** With [Homebrew](https://brew.sh): `brew install node`.
-- **The Google Cloud command line, `gcloud`.** With Homebrew: `brew install --cask gcloud-cli`. Or use [Google's install page](https://docs.cloud.google.com/sdk/docs/install).
+- **Node 26 or newer.** Your AI agent can install it during setup (if Homebrew itself is missing or needs a password, you install it yourself).
+- **The Google Cloud command line, `gcloud`.** Your AI agent can install it during setup, or you can use [Google's install page](https://docs.cloud.google.com/sdk/docs/install).
 - **A Google account and a Google Cloud project of your own.** The notices travel through it. Several computers share one project.
-- **At least two of these apps,** or one if another computer has Heyfleet. You install the plugin with the app's command line tool; Antigravity also has [a way without it](plugins/antigravity/README.md#install-the-plugin):
+- **At least two of these apps,** or one if another computer has Heyfleet. Install the plugin from the app's plugin directory where offered (Claude Code, GitHub Copilot, or Orca) or ask your AI agent to set it up (Antigravity also works [without its command line tool](plugins/antigravity/README.md#install-the-plugin)):
 
 | App | Works in | Command line tool | Name in Heyfleet commands |
 |---|---|---|---|
@@ -53,127 +53,25 @@ An app takes notices only from apps you made its **friends**. The agent is also 
 
 ## Your first notice
 
-**The easy way: let an AI do it.** Paste this into a chat of an AI agent that can run commands on your Mac, for example Claude Code or Codex:
+Where your app has a plugin directory (Claude Code, GitHub Copilot, or Orca), you can add **Heyfleet** there first. Then paste this into a chat of an AI agent that can run commands on your Mac, for example Claude Code or Codex:
 
 > Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-It first shows you what it would change and asks for your yes. A few steps stay with you, such as the Google login, and it tells you when.
+It first shows you what it would change and asks for your yes. A few steps stay with you: signing in to Google (`gcloud auth login` in the Terminal app), switching on and trusting the three Heyfleet hooks in the ChatGPT app (**Settings > Hooks**), quitting and reopening apps when asked, and approving a non-directory local Orca plugin install or update if Orca asks for `--approve <fingerprint>`. The agent tells you when each step is needed.
 
-**Or do it yourself.** These steps send a notice from Claude Code to Codex on one Mac. For another pair of apps, do steps 1 to 4 here, then [Add another app](#add-another-app) for each of the two.
+Once setup finishes, your agent helps you give each desktop chat a name and send a test notice:
 
-Use the Terminal app, not a terminal inside Orca. Quit Claude and ChatGPT first: an app that was open before the setup does not see it.
+1. In a new Codex chat, write:
 
-### 1. Install Heyfleet
+   > Call the Heyfleet whoami tool with name shop.
 
-```sh
-npm install -g @skillguild/heyfleet
-heyfleet doctor
-```
+   The tool gives Codex an address like `sam/macbook/codex/shop/home`. If Codex does not show it, ask for it. Open a new Claude Code chat in the Claude app and write the same; if Claude asks whether it may use a Heyfleet tool, allow it for always so a woken chat does not wait for your answer.
 
-You should see `not set up: run heyfleet setup --harness <harness>`. That is right: it is installed, and nothing is set up yet.
+2. In the Claude Code chat, send a notice to your Codex chat's address:
 
-If you see something else, run `node --version`. It must say 26 or more.
+   > Send a Heyfleet notice to sam/macbook/codex/shop/home: Hello from Claude Code.
 
-### 2. Sign in to Google
-
-```sh
-gcloud auth login
-```
-
-### 3. Pick or create a Google Cloud project
-
-Use a Google Cloud project you already have, or create one (6 to 30 small letters, digits or hyphens, starting with a letter and not ending with a hyphen). Put its ID in place of `YOUR_PROJECT` below.
-
-```sh
-gcloud projects create YOUR_PROJECT
-```
-
-### 4. Switch on Pub/Sub and make two topics
-
-Google may ask for a billing account on the project; that is between you and Google.
-
-```sh
-gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
-gcloud pubsub topics create messages --project YOUR_PROJECT
-gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
-```
-
-`messages` carries notices and `directory` carries cards (kept 31 days). If either name is already in use for something else, pick another name and pass `--messages-topic` or `--directory-topic` to `setup`.
-
-### 5. Set up Claude Code
-
-```sh
-heyfleet setup --harness claude-code --project YOUR_PROJECT
-```
-
-It asks `Which name receives notices that match no one? [main]`. Press Enter.
-
-You should see something like this:
-
-```text
-heyfleet setup: claude-code
-id: zjh4amrgibxyy7inweuhlognli
-address: sam/macbook/claude-code
-project: YOUR_PROJECT
-account: sam@example.com
-fallback: main
-card: published
-done: identity, config, store, inbox, directory, card
-friend code: UWWY7BYGMT7MD37CLURWW73LQQWPWRHDLOHIN2WCYAHTOUYZEBAA
-```
-
-If it prints `problem:` instead, do what that line says and run the same command again. That is safe.
-
-### 6. Set up Codex
-
-```sh
-heyfleet setup --harness codex --project YOUR_PROJECT
-```
-
-Press Enter at the same question. At the end it asks `Connect your agent apps on this computer, so they can message each other? [Y/n]`. Press Enter again.
-
-You should see `claude-code and codex: connected`. The two apps are now friends.
-
-### 7. Install the two plugins
-
-If you added a plugin from the directory of its app, do not install it again here: leave out its two lines, and read the first part of its page.
-
-```sh
-claude plugin marketplace add "$(npm root -g)/@skillguild/heyfleet" --scope user
-claude plugin install heyfleet@heyfleet --scope user
-codex plugin marketplace add "$(npm root -g)/@skillguild/heyfleet"
-codex plugin add heyfleet@heyfleet
-```
-
-You should see `Successfully installed plugin: heyfleet@heyfleet` from Claude Code, and ``Added plugin `heyfleet` `` from Codex.
-
-### 8. Open the apps
-
-1. Open the ChatGPT app and go to **Settings > Hooks**. You find three Heyfleet hooks there. **Know this before you trust them:** they let Codex send and read notices without asking you each time, and remind a running turn after a tool call. Without them, a Codex chat cannot receive. If that is fine for you, switch all three on and trust all three.
-2. Open the Claude app.
-3. In the terminal, run `heyfleet doctor`. The last line should be `ok`.
-
-### 9. Give each chat a name
-
-A chat receives notices under a name. You choose it once for each chat.
-
-Open a new Codex chat and write:
-
-> Call the Heyfleet whoami tool with name shop.
-
-The tool gives Codex an address like `sam/macbook/codex/shop/home`. If Codex does not show it, ask for it. This is where you send to.
-
-Open a new Claude Code chat in the Claude app and write the same. The address now has `claude-code` in it. If Claude asks whether it may use a Heyfleet tool, allow it for always: a chat that a notice wakes would otherwise wait for your answer.
-
-### 10. Send it
-
-In the Claude Code chat, write this, with the address of your own Codex chat in place of the example:
-
-> Send a Heyfleet notice to sam/macbook/codex/shop/home: Hello from Claude Code.
-
-The tool answers Claude with `published`. This means that Google took the notice, not that Codex has read it. The two apps are friends now, and each friend's jobs ask you first; a notice like this one is no job.
-
-Now look at the Codex chat. After some seconds a message that begins with `heyfleet: 1 unread for shop` should appear there, and Codex reads its inbox. Codex may show you the notice in its own words. What the inbox gives it is this, with one long line shortened:
+   The tool answers Claude with `published` (meaning Google took the notice, not that Codex has read it). After some seconds, a message beginning with `heyfleet: 1 unread for shop` should appear in the Codex chat, and Codex reads its inbox:
 
 ```text
 [heyfleet notice — message 3f2a9c1e7b4d4e0f8a6b5c2d1e0f9a8b, from sam/macbook/claude-code/shop, Heyfleet 0.9.0 (unverified), reply to sam/macbook/claude-code/shop/home, account sam@example.com (label only), sent 2026-12-22 08:34]
@@ -185,50 +83,31 @@ Hello from Claude Code
 
 Waking a chat does not always work. If nothing happens, write "Read your Heyfleet inbox" in the Codex chat. The notice waits for up to 7 days.
 
+If you prefer to see the underlying commands for development or optional terminal use, see [CLI reference](#cli-reference) under [For developers](#for-developers).
+
 ## Add another app
 
-Set up each app once:
+To add another app on the same computer:
 
-1. Quit the app. Only Orca stays open.
-2. Run this, with the app's name from the table under [What you need](#what-you-need):
-
-   ```sh
-   heyfleet setup --harness <name> --project YOUR_PROJECT
-   ```
-
-   At the question about the name that receives notices that match no one, press Enter. **For Orca**, type the folder name of one of your bots instead. `orca worktree ps` shows the bots that Orca has: look for `home of bot`, and take the last part of the path under it. The folder `~/.orca/bots` also holds bots that are gone.
-3. Say yes to the question about connecting your apps.
-4. If you added the plugin from the directory of the app, you have it already: read the first part of the app's page instead. Otherwise do the part "Install the plugin" on the app's page: [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](plugins/antigravity/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md).
+1. If the app has a plugin directory (Claude Code, GitHub Copilot, or Orca), you can add **Heyfleet** there first.
+2. Ask your AI agent to add the app by reading [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md) in full and following it. It sets up the app, connects your apps on this computer so they become friends, and tells you when to quit and reopen the app (Orca stays open).
+3. See the app's page for app-specific details: [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](plugins/antigravity/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md).
 
 ## A second machine
 
 **Tested so far,** on 2026-12-22: Orca on one Mac with Claude Code on another Mac, each Mac with a Google account of its own; and Orca on a Mac with Orca on a Linux machine. Notices went both ways and woke the other side. One that was sent while Orca was off on the Linux machine arrived after Orca was back. On 2026-12-28, with version 0.6.0 on both computers, a bot in Orca on one computer sent jobs to the Claude app on the other. Each one went as asked (refused, started after a press, started at once, failed, done), and its end came back within about a minute. The other apps have not been tried on a second machine yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
-Use the **same** project ID on both Macs. The project and its topics are there already.
+Use the **same** Google Cloud project ID on both computers. The project and its topics are there already.
 
-The Google account may be the same on both, or another one. Another account needs the role Pub/Sub Editor in the project. Give it once, from the Mac whose account owns the project:
+The Google account may be the same on both, or another one. Another account needs the role Pub/Sub Editor in the project: ask your AI agent on the computer whose account owns the project to grant that account Pub/Sub Editor once.
 
-```sh
-gcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor
-```
+1. On the second computer, paste the [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md) prompt into an AI chat, tell the agent that Heyfleet is on another computer, and give it the same project ID plus a distinct short name for this computer (for example `studio`).
+2. Compare the `address` of each app on both computers (shown in each app's Heyfleet panel or by asking the agent to call `whoami`). The middle part must differ, as in `sam/macbook/codex` and `sam/studio/codex`. If it does not, ask your agent to give one computer another name before making friends.
+3. Make friends. Connecting the apps works only inside one computer. Between computers, copy the 52-character friend code of each app using the **Copy** button in its Heyfleet panel (or ask the agent to call `whoami`). In a chat of the app on the first computer, write "Add this Heyfleet friend: " and the code of the app on the second computer, or paste it in the panel. Then do the same the other way round.
+4. Keep a chat open in both apps, and ask **both**: "List my Heyfleet friends." Each must show the other one as `friend`. `added (waiting for their confirmed answer)` means that the other side has not answered yet.
+5. Send a test notice to the full address of the chat on the other computer, and ask that chat to read its inbox. It must arrive there, and not on the computer you sent it from.
 
-If `gcloud` on the second Mac knows several accounts, add `--account OTHER_ACCOUNT` to each `setup` command there.
-
-1. On the second Mac, do steps 1 and 2 of [Your first notice](#your-first-notice), and quit the apps.
-2. Set up each app there, with a name for this Mac that the first one does not have. For example `studio`:
-
-   ```sh
-   heyfleet setup --harness claude-code --project YOUR_PROJECT --machine studio
-   heyfleet setup --harness codex --project YOUR_PROJECT --machine studio
-   ```
-
-3. Run `heyfleet doctor` on both Macs and compare the `address` lines. The middle part must differ, as in `sam/macbook/codex` and `sam/studio/codex`. If it does not, stop: run step 2 again with another name. Later, once an app has been open and has read the list of all apps, `doctor` also tells you by itself when another computer has the same address.
-4. On the second Mac, do steps 7 to 9.
-5. Make friends. Connecting the apps works only inside one Mac. Between Macs, you exchange the 52-character `friend code` of each app, which `doctor` shows. In a chat of the app on the first Mac, write "Add this Heyfleet friend: " and the code of the app on the second Mac. Then do the same the other way round.
-6. Keep a chat open in both apps, and ask **both**: "List my Heyfleet friends." Each must show the other one as `friend`. `added (waiting for their confirmed answer)` means that the other side has not answered yet.
-7. Send a test notice to the full address of the chat on the other Mac, and ask that chat to read its inbox. It must arrive there, and not on the Mac you sent it from.
-
-Do steps 5 to 7 for each pair of apps that should talk across the two Macs.
+Do steps 3 to 5 for each pair of apps that should talk across the two computers.
 
 ## Everyday use
 
@@ -285,30 +164,15 @@ Each app has a panel for its own Heyfleet identity. It shows whether Heyfleet is
 
 The panel also lists the **mailboxes** of this app on this computer: each name, the chat that holds it, by the ID that the app gives the chat, and since when; Orca and Antigravity also show the chat's title, as the app lists it, and Antigravity says so where it finds none. In Codex, GitHub Copilot and Orca a press on such a row opens that chat. Each held row (except an Orca bot's `home`) also has a quiet **Free** button to give up that name without opening the chat. A name that no chat holds says so. The panel does not move a name: to give a name to another chat, tell the agent in that chat. Where you prefer words, the agent shows and changes the same things when you ask, except the titles of the chats, which only the panel of Orca and that of Antigravity show.
 
-### Commands
-
-The commands for the terminal:
-
-| Command | What it does |
-|---|---|
-| `heyfleet setup --harness <claude-code\|codex\|orca\|antigravity\|copilot>` | Sets up one app. You can run it again at any time. |
-| `heyfleet connect` | Makes the apps on this machine friends, as your agent does when you ask it to connect them. It leaves out apps that you removed as friends, and apps with another project or other topics. |
-| `heyfleet doctor` | Checks everything and changes nothing of Heyfleet's. Two side files of its database can appear in `~/.heyfleet`. |
-| `heyfleet rotate --harness <name>` | Makes new keys for one app. Then ask your agent to connect the apps on this computer again. On another machine, tell each friend within 7 days, and before you send again: "Confirm this Heyfleet friend: " and the new code. |
-
 ### Update
 
-Quit the apps first, but leave Orca open. Then run this once for all of them:
+Ask your AI agent to update Heyfleet by following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md). It tells you which apps to quit first (leave Orca open), updates the `@skillguild/heyfleet` package and any copied plugins, and makes sure plugin and command versions match.
 
-```sh
-npm install -g @skillguild/heyfleet
-```
-
-[Claude Code](plugins/claude-code/README.md#update) and [GitHub Copilot](plugins/copilot/README.md#refresh-after-an-update) need nothing more: open them again. The others keep a copy of the plugin. Do the rest of the part "Update" on their pages: [Codex](plugins/codex/README.md#update), [Antigravity](plugins/antigravity/README.md#update) and [Orca](plugins/orca/README.md#update).
+[Claude Code](plugins/claude-code/README.md#update) and [GitHub Copilot](plugins/copilot/README.md#refresh-after-an-update) need only a restart after the package updates. [Codex](plugins/codex/README.md#update), [Antigravity](plugins/antigravity/README.md#update) and [Orca](plugins/orca/README.md#update) keep a copy of the plugin that the agent updates too (after a Codex update, re-trust the three hooks in **Settings > Hooks**; after a local Orca update that asks for approval, you approve the fingerprint yourself).
 
 Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
 
-A plugin that you added from the directory of its app gets its new versions from there, not from npm. Run the `npm` line for the command all the same, so that both have the same version.
+A plugin that you added from the directory of its app gets its new versions from there, not from npm; ask your agent to update the `@skillguild/heyfleet` command too so that both stay on the same version.
 
 Update all your machines. Since version 0.6.0 a message can be a job and hold 7,500 bytes; an app with an older version gets 500 characters and no jobs. Each message, choice, `send` answer for a confirmed friend, and `log` entry also shows the other side's unverified Heyfleet version (display only), so version differences are easy to spot. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only. Since version 0.4.0 a chat is told when nobody read its notice; the app on the other side needs that version too.
 
@@ -316,48 +180,38 @@ Update all your machines. Since version 0.6.0 a message can be a job and hold 7,
 
 This removes what Heyfleet put on this computer.
 
-1. Remove the plugin from each app. Follow the remove part of its page: [Claude Code](plugins/claude-code/README.md#remove), [Codex](plugins/codex/README.md#remove), [Antigravity](plugins/antigravity/README.md#remove), [GitHub Copilot](plugins/copilot/README.md#uninstall), [Orca](plugins/orca/README.md#remove).
-2. Delete the keys, all stored notices and the record. This cannot be undone:
+1. Ask your AI agent to remove the Heyfleet plugin from each app and uninstall the `@skillguild/heyfleet` command (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md); see each app's page for details: [Claude Code](plugins/claude-code/README.md#remove), [Codex](plugins/codex/README.md#remove), [Antigravity](plugins/antigravity/README.md#remove), [GitHub Copilot](plugins/copilot/README.md#uninstall), [Orca](plugins/orca/README.md#remove)). Quit the other apps first while leaving Orca open until its removal finishes.
+2. Delete your keys, all stored notices, and the record yourself by moving the `~/.heyfleet` folder to Trash in Finder or your file manager (on macOS, press `Cmd+Shift+.` in your home folder to show hidden files). This cannot be undone, and AI agents never touch `~/.heyfleet`.
 
-   ```sh
-   rm -r ~/.heyfleet
-   ```
-
-3. Remove the command:
-
-   ```sh
-   npm uninstall -g @skillguild/heyfleet
-   ```
-
-What Heyfleet uses in your Google project stays there: the two topics, and the subscriptions `inbox-<id>` and `dir-<id>` of each app. What you do with them is up to you.
+What Heyfleet uses in your Google project stays there: the two topics, and the subscriptions `inbox-<id>` and `dir-<id>` of each app. AI agents never delete Google Cloud resources; what you do with them is up to you (you can remove unwanted subscriptions in Google Cloud Console under Pub/Sub > Subscriptions).
 
 ## When something is wrong
 
-Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`, or the number of problems. Each problem says what to do. These are the common ones:
+Ask your AI agent to check Heyfleet's status (it checks each app that is set up and reports any problem lines). Each problem says what to do. These are the common ones:
 
 | You see | What to do |
 |---|---|
-| `not set up: …` | Run the `heyfleet setup` command in that line. If there is no `heyfleet` command, the plugin came from the directory of its app: read the first part of its page, for [Claude Code](plugins/claude-code/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md). |
-| `Heyfleet needs Node 26 or newer` | Install a newer Node. |
-| `EACCES` from `npm install -g` | Your user may not write in npm's folder. Install Node with Homebrew, or run the command again with `sudo` in front of it. |
-| `gcloud was not found` | Install `gcloud`, then open a new terminal window. |
-| `gcloud has no valid login for …` | Run `gcloud auth login` with that account. |
-| `inbox-… is missing` or `dir-… is missing` | Run setup for that app again. |
-| `the card expired on …` | Run setup for that app again. |
-| `another computer uses the address …` | Give one of the two computers another name: run the command in that line. Then quit that app and open it again, and on each other computer remove this friend and add it again. |
+| `not set up: …` | Ask your agent to set up Heyfleet for that app. If you added the plugin from the directory of its app, see the first part of its page: [Claude Code](plugins/claude-code/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md). |
+| `Heyfleet needs Node 26 or newer` | Ask your agent to install a newer Node (or install it yourself if Homebrew needs a password). |
+| `EACCES` from npm | Your user may not write in npm's folder. Install Node with Homebrew, or if an OS password is needed, run the elevated `sudo` command your agent gives you. |
+| `gcloud was not found` | Ask your agent to install `gcloud`, or install it from [Google's install page](https://docs.cloud.google.com/sdk/docs/install). |
+| `gcloud has no valid login for …` | Run `gcloud auth login` in the Terminal app with that account (Google sign-in always stays with you). |
+| `inbox-… is missing` or `dir-… is missing` | Ask your agent to finish setting up that app again. |
+| `the card expired on …` | Ask your agent to finish setting up that app again. |
+| `another computer uses the address …` | Ask your agent on one of the two computers to give it another name. Then quit that app and open it again, and on each other computer remove this friend and add it again. |
 | `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, go to **Settings > Hooks**, switch on all three Heyfleet hooks and trust them. |
 
-Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and run `doctor` again after a minute. For Orca, writing does not help: keep Orca open, go to **Settings > Plugins** and switch the Heyfleet plugin on, or off and on again if it is on already. `hooks: not known` means that `doctor` could not check the Codex hooks: look in **Settings > Hooks** yourself.
+Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and ask your agent to check status again after a minute. For Orca, writing does not help: keep Orca open, go to **Settings > Plugins** and switch the Heyfleet plugin on, or off and on again if it is on already. `hooks: not known` means that status could not check the Codex hooks: look in **Settings > Hooks** yourself.
 
 Some problems show only in a chat:
 
 | You see | What to do |
 |---|---|
 | The agent has no Heyfleet tools | Use the desktop app, not a terminal chat. Quit the app and open it again. |
-| Only Claude Code has no Heyfleet tools | The Claude app must find Node 26 or newer under the plain name `node`. Install Node with Homebrew, then quit the app and open it again. |
-| The agent says `not set up`, but you did run setup | The app was open before setup. Quit it and open it again. |
+| Only Claude Code has no Heyfleet tools | The Claude app must find Node 26 or newer under the plain name `node`. Ask your agent to install Node with Homebrew (or install Homebrew yourself if needed), then quit the app and open it again. |
+| The agent says `not set up`, but you already set it up | The app was open before setup. Quit it and open it again. |
 | In GitHub Copilot the agent says that Heyfleet's tools were not running in this chat, or a choice or a panel says that Heyfleet is not running there | Do as [the GitHub Copilot page](plugins/copilot/README.md#use) says. For the first, the agent calls its start tool `heyfleet_start_tools` once by itself; if the tools still do not run, type `/mcp reload` in that chat and send it. For the second, any message and then Try again. |
-| `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
+| `notices do not travel: …` | Run `gcloud auth login` in the Terminal app. The text goes away about a minute later. |
 | `not friends yet` | On one machine, ask your agent to connect the Heyfleet apps on this computer. Between two machines, both sides must add each other's friend code. |
 | `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust all three hooks in **Settings > Hooks** and open a new chat. |
 | `too long: … bytes, and a text has at most 7,500 …` | Put the text where both sides can open it, for example in an issue, and send the link. |
@@ -375,6 +229,27 @@ You need Node 26. In a clone, run `npm ci --ignore-scripts` once. `node core/cli
 - `npm run build`: copies `core/` into each plugin and writes the version into the manifests. Run it after every change to `core/` and commit the result; `npm test` fails while a copy is out of date.
 - `npm run spec:validate`: checks the specs with the pinned OpenSpec command line. Run OpenSpec only through `node scripts/openspec.js ...`, which switches its usage statistics off; a bare `npx openspec` does not.
 - `npm run test:live`: tests against a real Google project. Only when asked, never in CI.
+
+### CLI reference
+
+Normal users do not need to type these commands: an AI agent can run `heyfleet` and non-login `gcloud` commands on explicit user request (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)), while `gcloud auth login` stays strictly user-run. They remain available here for agents, developers, and optional terminal use:
+
+| Command | What it does |
+|---|---|
+| `heyfleet setup --harness <claude-code\|codex\|orca\|antigravity\|copilot>` | Sets up one app. Safe to re-run at any time. |
+| `heyfleet connect` | Makes the apps on this machine friends, as the agent's `friends` `connect` tool does. Leaves out removed friends and apps on another project or other topics. |
+| `heyfleet doctor` | Checks every set-up app and changes nothing of Heyfleet's (SQLite may leave `-wal`/`-shm` side files in `~/.heyfleet`). |
+| `heyfleet rotate --harness <name>` | Makes new keys for one app (agent runs only after explicit user request and impact confirmation). Then reconnect same-machine apps and have remote friends confirm the new code within 7 days. |
+
+Google Cloud project and Pub/Sub preparation (Google may ask for a billing account on the project; that is between you and Google):
+
+```sh
+gcloud auth login
+gcloud projects create YOUR_PROJECT
+gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
+gcloud pubsub topics create messages --project YOUR_PROJECT
+gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
+```
 
 `heyfleet` alone lists all options of the commands. The part "On each machine" in [docs/design.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/design.md) explains them, for example `--robot` for a service account and `--messages-topic` for a topic with another name.
 

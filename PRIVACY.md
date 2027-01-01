@@ -34,7 +34,7 @@ Everything goes through Pub/Sub, a message service, in the Google Cloud project 
 - **Not encrypted, with each message:** the ID of the app it is for, its kind (a notice, a friend request or its answer, new keys, the word that a notice was read, or the end of a job), the version of the format, and — when the publishing process has a valid version — its Heyfleet version (`heyfleet`, unsigned, including on friend requests sent before two sides are friends). Google also sees when it was sent, how long it is, and which Google account sent it.
 - **Not encrypted, on purpose:** a small card for each app, so that your apps find each other. It holds the app's address (your user name, your computer's name and the app, or the names you gave at setup), its ID, its public keys, when it was made and when it ends, whether it takes long texts and jobs, the publishing process's Heyfleet version (`heyfleet`, unsigned, when valid), and your Google account (or the service account, if you use one).
 
-A message waits at Google until the app has fetched it, for at most 7 days. While Heyfleet runs in an app, it sends the app's card again once a day. A card is valid for 30 days, and Google keeps it for 31 days if you made the topic `directory` with the command in our README.
+A message waits at Google until the app has fetched it, for at most 7 days. While Heyfleet runs in an app, it sends the app's card again once a day. A card is valid for 30 days, and Google keeps it for 31 days when the topic `directory` is created with 31-day retention (as [docs/agent-setup.md](docs/agent-setup.md) does).
 
 Anyone permitted to read the corresponding messages or cards in your Google Cloud project can see what is not encrypted.
 
@@ -59,7 +59,8 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 - the mailboxes of the app, when the agent lists them with `friends` `mailboxes`: each name, the ID that the app gives the chat that holds it, and since when, and nothing else of that chat;
 - a hint such as `heyfleet: 1 unread for shop`, and in GitHub Copilot the line that Heyfleet's tools were not running in this chat when it came back;
 - in GitHub Copilot, the answer of the start tool `heyfleet_start_tools`: whether Heyfleet is off in the chat, and whether Heyfleet's own tool server is connected, starting or down, or why that could not be confirmed. It holds nothing of other tool servers, of the agent's input or of Copilot's error texts;
-- where the app shows the choice of a job that waits: the job's ID in the agent's call that shows it, and, after you press Start, Heyfleet's report that you started that job and when. The sender (with their unverified Heyfleet version), the text and the state that the choice shows go from Heyfleet on your computer to the page in the app, or in Claude Code to the plugin's mod, and do not stand in the chat; the app passes them on, and what it keeps of them is in its own rules.
+- where the app shows the choice of a job that waits: the job's ID in the agent's call that shows it, and, after you press Start, Heyfleet's report that you started that job and when. The sender (with their unverified Heyfleet version), the text and the state that the choice shows go from Heyfleet on your computer to the page in the app, or in Claude Code to the plugin's mod, and do not stand in the chat; the app passes them on, and what it keeps of them is in its own rules;
+- when you explicitly ask an AI agent to run a `heyfleet` CLI command (such as `heyfleet doctor`, `heyfleet setup`, or `heyfleet rotate` after confirming the impact), that command's output (such as addresses, friend codes, project ID, and Google account label, with no tokens or private keys) stands in that chat. Agents never run `heyfleet` CLI commands because of an incoming notice or an automatic job, never run `gcloud auth login` (which stays user-run), never touch `~/.heyfleet` directly, and never delete Google Cloud resources.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.
 
@@ -85,7 +86,7 @@ Nothing. If you open an issue on GitHub, what you write there is public.
 
 ## How to delete everything
 
-1. Remove the plugin from each app, delete the folder `~/.heyfleet` and remove the command, as in [Remove everything](README.md#remove-everything). That deletes the notices, the jobs and their record too. Do this on each of your computers: a notice is stored on the side that sent it and on the side that got it.
+1. Ask your AI agent to remove the plugin from each app and uninstall the command, and move the folder `~/.heyfleet` to Trash yourself in Finder or your file manager, as in [Remove everything](README.md#remove-everything). That deletes the notices, the jobs and their record too. Do this on each of your computers: a notice is stored on the side that sent it and on the side that got it.
 2. In your Google Cloud project, the two topics (`messages` and `directory`, or the names you gave) and the subscriptions `inbox-<id>` and `dir-<id>` of each app stay. The project is yours, and what you do with them is up to you. If you leave them, Google deletes the waiting messages after 7 days and the cards after 31 days.
 3. Notices that were in a chat stay in the history of that app. Delete the chat there. In Orca, a notice is also an Orca mail. The lines about problems stay in the app's own log.
 
