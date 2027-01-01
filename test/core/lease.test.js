@@ -10,27 +10,41 @@
 //   "Two chats open" (only one at a time) and "Paused mailroom wakes up late"
 //   (the first SHALL NOT commit or acknowledge anything more).
 // Timings: takeoverMs and renewMs are set short (hundreds of ms) in place of
-// 45 s and 15 s. Cross-process cases run real child processes
-// (helpers/worker.js); the parent reads the store as a third party.
+// 45 s and 15 s, and no real time passes for them: every lease here reads a
+// clock that only the test moves. Leases of this process are given one (the
+// clock option). Cross-process cases run real child processes
+// (fixtures/lease-child.js), whose Date and renewal timer move only on the
+// parent's command; the parent reads the store as a third party.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 
 const TAKEOVER = 600;
 const RENEW = 100;
-// Where the holder must keep the lease: longer than a busy machine stands still.
+// Where a case holds the lease for a long stretch: two take-over periods are
+// many renewals.
 const STEADY_TAKEOVER = 5000;
-// What a busy machine may add to a take-over (2026-12-22: 400 ms was too little).
-// That it comes at takeoverMs to the millisecond is tested on a held clock in
-// mailroom.test.js.
-const SLOW = 5000;
+const T0 = 1_000_000_000_000; // where every clock of these tests starts
+const CHILD = fileURLToPath(new URL('./fixtures/lease-child.js', import.meta.url));
 const isWindows = process.platform === 'win32';
+// A safety bound only, far above what such a test takes: it stops a test that
+// hangs. No verdict depends on it.
+const T = { timeout: 30_000 };
+
+// A clock for the leases of this process that only the test moves.
+function heldTime() {
+  let now = T0;
+  const clock = () => now;
+  clock.move = (ms) => { now += ms; };
+  return clock;
+}
 
 function open(s, name = 'store.db') {
   const store = openStore(path.join(s.dir, name));
@@ -40,34 +54,64 @@ function open(s, name = 'store.db') {
 }
 
 const storedGeneration = (store) => store.db.prepare('SELECT generation FROM lease').get().generation;
+const storedHeartbeat = (store) => store.db.prepare('SELECT heartbeat FROM lease').get().heartbeat;
 
-async function holderProcess(s, file, holder, opts = {}) {
-  const c = await s.worker({ file, lease: true, holder, takeoverMs: TAKEOVER, renewMs: RENEW, ...opts });
-  assert.equal(c.startError, null, `${holder} could not start: ${JSON.stringify(c.startError)}`);
-  return c;
-}
-
-// Pauses a process between two of its writes. Paused inside one, it would keep
-// SQLite's write lock, and nobody could take over while it stands still.
-async function pause(child, file) {
-  const probe = new DatabaseSync(file, { timeout: 0 });
-  try {
-    for (let tries = 0; tries < 200; tries += 1) {
-      child.kill('SIGSTOP');
-      await sleep(20); // the signal needs a moment to arrive
-      try {
-        probe.exec('BEGIN IMMEDIATE; ROLLBACK');
-        return;
-      } catch (error) {
-        if (error.errcode !== 5) throw error; // SQLITE_BUSY
-      }
-      child.kill('SIGCONT');
-      await sleep(7);
-    }
-    assert.fail('the process was inside a write at each of 200 pauses');
-  } finally {
-    probe.close();
-  }
+// A holder in a process of its own (fixtures/lease-child.js), killed when the
+// test ends. A request has no deadline: it is answered, or the child ends and
+// the request fails.
+async function holderProcess(s, file, holder, { takeoverMs = TAKEOVER, renewMs = RENEW, now = T0 } = {}) {
+  const proc = fork(CHILD, [JSON.stringify({ file, holder, takeoverMs, renewMs, now })], {
+    execArgv: [],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  let stderr = '';
+  let gone = null;
+  let rid = 0;
+  const messages = [];
+  const waiting = []; // { match, resolve, reject }
+  proc.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise((resolve) => {
+    proc.once('exit', (code, signal) => {
+      gone = new Error(`${holder} ended (code ${code}, signal ${signal}) without an answer. stderr: ${stderr}`);
+      for (const w of waiting.splice(0)) w.reject(gone);
+      resolve();
+    });
+  });
+  s.onCleanup(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); // also ends a stopped child
+    await exited;
+  });
+  proc.on('message', (m) => {
+    messages.push(m);
+    const at = waiting.findIndex((w) => w.match(m));
+    if (at >= 0) waiting.splice(at, 1)[0].resolve(m);
+  });
+  const next = (match) => new Promise((resolve, reject) => {
+    const found = messages.find(match);
+    if (found) resolve(found);
+    else if (gone) reject(gone);
+    else waiting.push({ match, resolve, reject });
+  });
+  const request = (cmd, args = {}) => {
+    const id = (rid += 1);
+    const reply = next((m) => m.rid === id);
+    proc.send({ rid: id, cmd, ...args });
+    return reply;
+  };
+  const ready = await next((m) => m.type === 'ready');
+  assert.equal(ready.startError, null, `${holder} could not start: ${JSON.stringify(ready.startError)}`);
+  return {
+    request,
+    // Moves the child's clock; its renewals that come due run before the reply.
+    async move(ms) {
+      const reply = await request('move', { ms });
+      assert.equal(reply.ok, true, `${holder}: ${JSON.stringify(reply.error)}`);
+    },
+    armed: () => next((m) => m.type === 'armed'),
+    received: (type) => messages.some((m) => m.type === type),
+    kill: (signal) => proc.kill(signal),
+    exited,
+  };
 }
 
 function assertLeaseLost(fn, what) {
@@ -83,19 +127,24 @@ function assertLeaseLost(fn, what) {
 
 // Two leases on two connections to one file in this process. A has a renewal
 // period far longer than its take-over time, so it stands for a holder that
-// stopped renewing; B takes over once A's heartbeat is older than takeoverMs.
-async function takenOverPair(s) {
+// stopped renewing; B takes over once A's heartbeat is older than takeoverMs
+// on their clock.
+function takenOverPair(s) {
   const file = path.join(s.dir, 'store.db');
   const storeA = open(s);
   const storeB = openStore(file);
   s.onCleanup(() => storeB.close());
   let lostA = 0;
-  const a = new Lease(storeA, { holder: 'A', takeoverMs: 200, renewMs: 60000, onLost: () => { lostA += 1; } });
-  const b = new Lease(storeB, { holder: 'B', takeoverMs: 200, renewMs: 50 });
+  const clock = heldTime();
+  const a = new Lease(storeA, { holder: 'A', takeoverMs: 200, renewMs: 60000, clock, onLost: () => { lostA += 1; } });
+  const b = new Lease(storeB, { holder: 'B', takeoverMs: 200, renewMs: 50, clock });
   s.onCleanup(() => a.release());
   s.onCleanup(() => b.release());
   assert.equal(a.tryAcquire(), true, 'A takes the fresh lease');
-  await waitFor(() => b.tryAcquire() === true, { timeoutMs: 3000, what: 'B to take over' });
+  clock.move(200);
+  assert.equal(b.tryAcquire(), false, 'B does not take over at exactly takeoverMs after A\'s heartbeat');
+  clock.move(1);
+  assert.equal(b.tryAcquire(), true, 'B takes over once A\'s heartbeat is older than takeoverMs');
   return { storeA, storeB, a, b, lostA: () => lostA };
 }
 
@@ -172,9 +221,9 @@ test('ack runs fn and returns its value while the lease is held', async (t) => {
 });
 
 // commit with a lost lease does not call fn, writes nothing, throws HEYFLEET_LEASE_LOST.
-test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
+test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', (t) => {
   const s = scratch(t);
-  const { storeB, a, lostA } = await takenOverPair(s);
+  const { storeB, a, lostA } = takenOverPair(s);
   let called = false;
   assertLeaseLost(() => a.commit((st) => {
     called = true;
@@ -189,7 +238,7 @@ test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST',
 // ack with a lost lease does not call fn and throws HEYFLEET_LEASE_LOST.
 test('ack after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
   const s = scratch(t);
-  const { a, lostA } = await takenOverPair(s);
+  const { a, lostA } = takenOverPair(s);
   let called = false;
   await assert.rejects(a.ack(async () => { called = true; }), (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(called, false, 'fn not called');
@@ -198,9 +247,9 @@ test('ack after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', as
 });
 
 // check() is true only while the stored generation is mine; false marks lost.
-test('check is false after a take-over and marks the lease lost', async (t) => {
+test('check is false after a take-over and marks the lease lost', (t) => {
   const s = scratch(t);
-  const { a, b, lostA } = await takenOverPair(s);
+  const { a, b, lostA } = takenOverPair(s);
   assert.equal(b.check(), true, 'the new holder checks true');
   assert.equal(a.check(), false);
   assert.equal(a.held, false);
@@ -211,9 +260,10 @@ test('check is false after a take-over and marks the lease lost', async (t) => {
 });
 
 // once lost, tryAcquire may be called again; success means a new generation.
-test('a lost lease can be taken again, with a new generation', async (t) => {
+test('a lost lease can be taken again, with a new generation', (t) => {
   const s = scratch(t);
-  const { storeA, a, b } = await takenOverPair(s);
+  const { storeA, a, b } = takenOverPair(s);
+  assert.equal(a.tryAcquire(), false, 'A, taken over, does not report the lease as its own');
   assert.equal(a.check(), false);
   const genB = b.generation;
   b.release();
@@ -227,55 +277,60 @@ test('a lost lease can be taken again, with a new generation', async (t) => {
 
 // message-delivery "Two chats open": only one holds it at a time. docs/design.md:
 // renewal on its own timer keeps it well past takeoverMs.
-test('while the holder renews, another process never gets the lease', async (t) => {
+test('while the holder renews, another process never gets the lease', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
   const a = await holderProcess(s, store.file, 'A', { takeoverMs: STEADY_TAKEOVER });
   const b = await holderProcess(s, store.file, 'B', { takeoverMs: STEADY_TAKEOVER });
   const got = await a.request('tryAcquire');
   assert.equal(got.value, true, 'A takes the fresh lease');
-  // Timing is the point here: B keeps trying for two take-over periods
-  // while A does nothing but renew.
-  const tries = await b.request('tryLoop', { durationMs: 2 * STEADY_TAKEOVER, intervalMs: 25 }, { timeoutMs: 2 * STEADY_TAKEOVER + 10_000 });
-  assert.equal(tries.ok, true, JSON.stringify(tries.error));
-  assert.ok(tries.tries > 20, `B tried many times (${tries.tries})`);
-  assert.equal(tries.wins, 0, 'B never won');
+  // Two take-over periods on the clocks of both: A does nothing but renew, and
+  // B tries after each of A's renewal periods.
+  let tries = 0;
+  let wins = 0;
+  for (let passed = RENEW; passed <= 2 * STEADY_TAKEOVER; passed += RENEW) {
+    await a.move(RENEW);
+    await b.move(RENEW);
+    assert.equal(storedHeartbeat(store), T0 + passed, `A renewed at ${passed} ms`);
+    const tried = await b.request('tryAcquire');
+    tries += 1;
+    if (tried.value !== false) wins += 1;
+  }
+  assert.ok(tries > 20, `B tried many times (${tries})`);
+  assert.equal(wins, 0, 'B never won');
   const check = await a.request('check');
   assert.equal(check.value, true, 'A still holds it');
   assert.equal(storedGeneration(store), got.generation, 'the generation did not move');
+  // B's tries could win: once A's renewals stop, B takes the lease.
+  await b.move(STEADY_TAKEOVER + 1);
+  assert.equal((await b.request('tryAcquire')).value, true, 'B takes over when A renews no more');
 });
 
 // message-delivery "Mailroom chat closed": another process takes over once the holder stops.
-test('after the holder is killed, another process takes over within about takeoverMs', async (t) => {
+test('after the holder is killed, another process takes over within about takeoverMs', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
   const a = await holderProcess(s, store.file, 'A');
   const b = await holderProcess(s, store.file, 'B');
   const got = await a.request('tryAcquire');
   assert.equal(got.value, true, 'A takes the fresh lease');
-  await sleep(2 * RENEW); // let A renew at least once, so the kill lands mid-tenure
-  const killedAt = Date.now();
+  await a.move(2 * RENEW); // A renews, so the kill lands mid-tenure
   a.kill('SIGKILL'); // no release
   await a.exited;
-  // A's last stored heartbeat, read after A is gone and before B polls. The
-  // take-over time is measured from it, since A's last renewal may come any
-  // time up to renewMs (or later, on a busy machine) before the kill.
-  const heartbeat = store.db.prepare('SELECT heartbeat FROM lease').get().heartbeat;
-  assert.ok(heartbeat <= killedAt, `the stored heartbeat (${heartbeat}) is not after the kill (${killedAt})`);
-  const won = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
+  const heartbeat = storedHeartbeat(store);
+  assert.equal(heartbeat, T0 + 2 * RENEW, 'A\'s last renewal is the stored heartbeat');
+  // B's clock: first exactly takeoverMs after that heartbeat, then 1 ms more.
+  await b.move(2 * RENEW + TAKEOVER);
+  assert.equal((await b.request('tryAcquire')).value, false, 'B does not take over before A\'s heartbeat is stale');
+  await b.move(1);
+  const won = await b.request('tryAcquire');
   assert.equal(won.value, true, 'B took over');
-  const sinceHeartbeat = won.wonAt - heartbeat;
-  // Lower bound: tryAcquire needs heartbeat < now - takeoverMs (a few ms of slack for clock reads).
-  assert.ok(sinceHeartbeat >= TAKEOVER - 5, `B did not take over before A's heartbeat was stale (${sinceHeartbeat} ms after it)`);
-  assert.ok(sinceHeartbeat <= TAKEOVER + SLOW, `B took over ${sinceHeartbeat} ms after A's last heartbeat (takeoverMs ${TAKEOVER})`);
-  const sinceKill = won.wonAt - killedAt;
-  assert.ok(sinceKill <= TAKEOVER + RENEW + SLOW, `B took over ${sinceKill} ms after the kill (takeoverMs ${TAKEOVER})`);
   assert.equal(won.generation, got.generation + 1);
   assert.equal(storedGeneration(store), got.generation + 1);
 });
 
 // release() lets another process take the lease at once.
-test('release lets another process take over at once', async (t) => {
+test('release lets another process take over at once', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
   const a = await holderProcess(s, store.file, 'A');
@@ -290,12 +345,20 @@ test('release lets another process take over at once', async (t) => {
 });
 
 // docs/design.md: taken in one transaction; tryAcquire is one atomic UPDATE.
-async function race(s, store, n, opts) {
+async function racerProcesses(s, file, n, opts) {
   const racers = [];
-  for (let i = 0; i < n; i++) racers.push(await holderProcess(s, store.file, `R${i}`, opts));
+  for (let i = 0; i < n; i++) racers.push(await holderProcess(s, file, `R${i}`, opts));
+  return racers;
+}
+
+async function race(s, store, racers) {
+  const n = racers.length;
   const before = storedGeneration(store);
-  const at = Date.now() + 300;
-  const replies = await Promise.all(racers.map((r) => r.request('tryAcquireAt', { at })));
+  const go = path.join(s.dir, 'go');
+  const asked = racers.map((r) => r.request('tryAcquireOn', { go }));
+  await Promise.all(racers.map((r) => r.armed()));
+  fs.writeFileSync(go, ''); // every racer waits for this file, then tries
+  const replies = await Promise.all(asked);
   for (const r of replies) assert.equal(r.ok, true, `a racer failed: ${JSON.stringify(r.error)}`);
   const winners = replies.filter((r) => r.value === true);
   assert.equal(winners.length, 1, `exactly one winner (got ${winners.length})`);
@@ -304,29 +367,32 @@ async function race(s, store, n, opts) {
   assert.equal(winners[0].generation, before + 1);
 }
 
-test('processes racing for a fresh lease: exactly one wins, generation +1', async (t) => {
+test('processes racing for a fresh lease: exactly one wins, generation +1', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
-  await race(s, store, 6, { takeoverMs: STEADY_TAKEOVER }); // the winner keeps it, however late a racer comes
+  await race(s, store, await racerProcesses(s, store.file, 6, { takeoverMs: STEADY_TAKEOVER }));
 });
 
-test('processes racing for an expired lease: exactly one wins, generation +1', async (t) => {
+test('processes racing for an expired lease: exactly one wins, generation +1', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
   // A holder in this process that never renews in time (renewMs far above takeoverMs).
-  const stale = new Lease(store, { holder: 'stale', takeoverMs: STEADY_TAKEOVER, renewMs: 60000 });
+  const stale = new Lease(store, { holder: 'stale', takeoverMs: STEADY_TAKEOVER, renewMs: 60000, clock: heldTime() });
   s.onCleanup(() => stale.release());
   assert.equal(stale.tryAcquire(), true);
-  // Timing is the point: the lease must be older than takeoverMs before the race.
-  await sleep(STEADY_TAKEOVER + 200);
-  await race(s, store, 6, { takeoverMs: STEADY_TAKEOVER }); // the winner keeps it, however late a racer comes
+  // The racers' clocks: first exactly takeoverMs after its heartbeat, when it
+  // is not yet stale, then 1 ms more.
+  const racers = await racerProcesses(s, store.file, 6, { takeoverMs: STEADY_TAKEOVER, now: T0 + STEADY_TAKEOVER });
+  for (const r of racers) assert.equal((await r.request('tryAcquire')).value, false, 'not stale at exactly takeoverMs');
+  await Promise.all(racers.map((r) => r.move(1)));
+  await race(s, store, racers);
   assert.equal(stale.check(), false, 'the stale holder has lost it');
 });
 
 // message-delivery "Paused mailroom wakes up late"; docs/design.md: a paused holder
 // that resumes after a takeover does nothing; held false, onLost once.
 test('a paused holder that resumes after a take-over commits and acknowledges nothing',
-  { skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows' },
+  { ...T, skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows' },
   async (t) => {
     const s = scratch(t);
     const store = open(s);
@@ -340,14 +406,20 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
     assert.equal(before.ok, true, `A can commit while it holds the lease: ${JSON.stringify(before.error)}`);
     assert.deepEqual(store.auditLog().map((e) => e.id), ['A-before']);
 
-    await pause(a, store.file);
-    const won = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
+    // A is idle between two commands, so it stops outside every write.
+    a.kill('SIGSTOP');
+    await b.move(TAKEOVER + 1);
+    const won = await b.request('tryAcquire');
     assert.equal(won.value, true, 'B takes over while A is paused');
     assert.equal(won.generation, got.generation + 1);
+    const heartbeat = storedHeartbeat(store);
     a.kill('SIGCONT');
+    // What a resumed process finds: the time it stood still is on its clock at
+    // once, and its renewal timer has not had its turn yet.
+    assert.equal((await a.request('setTime', { now: T0 + TAKEOVER + 1 })).ok, true);
 
     // A tries to commit and acknowledge again and again after it resumes.
-    const work = await a.request('workLoop', { durationMs: 4 * RENEW, idPrefix: 'A-after-', ackFile });
+    const work = await a.request('work', { rounds: 5, idPrefix: 'A-after-', ackFile });
     assert.equal(work.ok, true, JSON.stringify(work.error));
     assert.ok(work.rounds > 3, `A tried several times (${work.rounds})`);
     assert.equal(work.commits, 0, 'no commit went through');
@@ -355,6 +427,9 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
     assert.equal(work.commitFnCalls, 0, 'commit fn never called');
     assert.equal(work.ackFnCalls, 0, 'ack fn never called');
     assert.deepEqual(work.codes, ['HEYFLEET_LEASE_LOST']);
+    // Then its overdue renewals get their turns: they write nothing over B's.
+    await a.move(4 * RENEW);
+    assert.equal(storedHeartbeat(store), heartbeat, 'A did not renew over B\'s heartbeat');
 
     // Third party: the store holds nothing A wrote after the pause, and A acknowledged nothing.
     assert.deepEqual(store.auditLog().map((e) => e.id), ['A-before']);
@@ -374,23 +449,28 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
 // time, so B takes over between two of A's renewals. After that the test sends
 // A nothing (no commit, ack or check): only A's own renewal timer can find the
 // loss.
-test('a holder whose renewal finds a new generation learns it lost, with no other call', async (t) => {
+test('a holder whose renewal finds a new generation learns it lost, with no other call', T, async (t) => {
   const s = scratch(t);
   const store = open(s);
   const a = await holderProcess(s, store.file, 'A', { renewMs: 1200 });
   const b = await holderProcess(s, store.file, 'B');
   const got = await a.request('tryAcquire');
   assert.equal(got.value, true, 'A takes the fresh lease');
-  const won = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
+  await b.move(TAKEOVER + 1);
+  const won = await b.request('tryAcquire');
   assert.equal(won.value, true, 'B takes over before A renews again');
   assert.equal(won.generation, got.generation + 1);
 
-  const lost = await a.waitMessage('lost', 3 * 1200).catch(() => null);
-  assert.ok(lost, 'A reported the loss by itself (onLost) within three of its renewals');
-  const state = await a.request('state'); // reads held and the onLost count only
+  await a.move(1199);
+  assert.equal((await a.request('state')).lostCount, 0, 'nothing told A before its renewal'); // reads held and the onLost count only
+  await a.move(1); // A's first renewal
+  assert.ok(a.received('lost'), 'A reported the loss by itself (onLost) at its renewal');
+  await a.move(2 * 1200); // the times of two more renewals
+  const state = await a.request('state');
   assert.equal(state.held, false, 'A knows it lost the lease');
   assert.equal(state.lostCount, 1, 'onLost called exactly once');
   assert.equal(storedGeneration(store), won.generation, 'A did not take the lease back');
+  assert.equal(storedHeartbeat(store), T0 + TAKEOVER + 1, 'A wrote nothing over B\'s heartbeat');
   assert.equal((await b.request('check')).value, true, 'B still holds the lease');
 });
 
@@ -400,7 +480,7 @@ test('a holder whose renewal finds a new generation learns it lost, with no othe
 // when the new holder B dies, a third process C takes over within about
 // takeoverMs. The test sends A nothing after it resumes, until the end.
 test('a resumed stale holder does not keep a dead successor\'s lease alive',
-  { skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows' },
+  { ...T, skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows' },
   async (t) => {
     const s = scratch(t);
     const store = open(s);
@@ -410,23 +490,29 @@ test('a resumed stale holder does not keep a dead successor\'s lease alive',
     const got = await a.request('tryAcquire');
     assert.equal(got.value, true, 'A takes the fresh lease');
 
-    await pause(a, store.file);
-    const wonB = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
+    a.kill('SIGSTOP');
+    await b.move(TAKEOVER + 1);
+    const wonB = await b.request('tryAcquire');
     assert.equal(wonB.value, true, 'B takes over while A is paused');
     a.kill('SIGCONT');
-    // Timing is the point: A's renewal timer gets several turns while A is idle.
-    await sleep(3 * RENEW);
+    // A's clock catches up and passes B's: its renewal timer gets several turns
+    // while A is idle.
+    await a.move(TAKEOVER + 1 + 3 * RENEW);
 
-    const killedAt = Date.now();
     b.kill('SIGKILL'); // no release
-    const wonC = await c.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
+    await b.exited;
+    assert.equal(storedHeartbeat(store), T0 + TAKEOVER + 1, 'A\'s renewals left B\'s heartbeat alone');
+    // C's clock: exactly takeoverMs after B's last heartbeat, then 1 ms more.
+    // A still runs, and has its turns up to that time.
+    await c.move(2 * TAKEOVER + 1);
+    await a.move(TAKEOVER - 3 * RENEW);
+    assert.equal((await c.request('tryAcquire')).value, false, 'C does not take over before B\'s heartbeat is stale');
+    await c.move(1);
+    const wonC = await c.request('tryAcquire');
     assert.equal(wonC.value, true, 'C takes over after B dies');
-    const after = wonC.wonAt - killedAt;
-    assert.ok(after <= TAKEOVER + RENEW + SLOW, `C took over ${after} ms after B died (takeoverMs ${TAKEOVER})`);
     assert.equal(wonC.generation, wonB.generation + 1);
 
-    const lost = await a.waitMessage('lost', SLOW).catch(() => null);
-    assert.ok(lost, 'A reported the loss by itself (onLost)');
+    assert.ok(a.received('lost'), 'A reported the loss by itself (onLost)');
     const state = await a.request('state'); // reads held and the onLost count only
     assert.equal(state.held, false, 'A knows it lost the lease');
     assert.equal(state.lostCount, 1, 'onLost called exactly once');
@@ -436,10 +522,11 @@ test('a resumed stale holder does not keep a dead successor\'s lease alive',
 // check() and ack() read the generation on the Lease's own connection, so an
 // open iterator on store.db (which pins an old SQLite snapshot) cannot hide a
 // take-over. A's renewMs is far above takeoverMs so that B can take over.
-async function takeOverWhileIteratorOpen(s) {
+function takeOverWhileIteratorOpen(s) {
   const file = path.join(s.dir, 'store.db');
   const storeA = open(s);
-  const a = new Lease(storeA, { holder: 'A', takeoverMs: 200, renewMs: 60000 });
+  const clock = heldTime();
+  const a = new Lease(storeA, { holder: 'A', takeoverMs: 200, renewMs: 60000, clock });
   s.onCleanup(() => a.release());
   assert.equal(a.tryAcquire(), true, 'A takes the fresh lease');
   storeA.audit({ direction: 'out', id: 'row-1' });
@@ -450,16 +537,17 @@ async function takeOverWhileIteratorOpen(s) {
 
   const storeB = openStore(file);
   s.onCleanup(() => storeB.close());
-  const b = new Lease(storeB, { holder: 'B', takeoverMs: 200, renewMs: 50 });
+  const b = new Lease(storeB, { holder: 'B', takeoverMs: 200, renewMs: 50, clock });
   s.onCleanup(() => b.release());
-  await waitFor(() => b.tryAcquire() === true, { timeoutMs: 3000, what: 'B to take over' });
+  clock.move(201);
+  assert.equal(b.tryAcquire(), true, 'B takes over');
   assert.equal(b.generation, a.generation + 1, 'B took the next generation');
   return { a, it };
 }
 
 test('ack after a take-over is refused even while an iterator on store.db is open', async (t) => {
   const s = scratch(t);
-  const { a, it } = await takeOverWhileIteratorOpen(s);
+  const { a, it } = takeOverWhileIteratorOpen(s);
   let calls = 0;
   await assert.rejects(a.ack(async () => { calls += 1; }), (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(calls, 0, 'ack fn not called');
@@ -467,9 +555,9 @@ test('ack after a take-over is refused even while an iterator on store.db is ope
   it.return();
 });
 
-test('check after a take-over is false even while an iterator on store.db is open', async (t) => {
+test('check after a take-over is false even while an iterator on store.db is open', (t) => {
   const s = scratch(t);
-  const { a, it } = await takeOverWhileIteratorOpen(s);
+  const { a, it } = takeOverWhileIteratorOpen(s);
   assert.equal(a.check(), false);
   assert.equal(a.held, false);
   it.return();
