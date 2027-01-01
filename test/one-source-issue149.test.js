@@ -82,16 +82,6 @@ function readTree(dir) {
   return out;
 }
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
-}
-
 // Moves the test's clock, a small step and a turn of the event loop at a time,
 // until done() says yes (2027-01-01). The tool servers and mailrooms here run in
 // this process, over a store and a fake Google, and wait on timers only, so what
@@ -115,15 +105,28 @@ async function gives(t, promise, what) {
   return outcome.value;
 }
 
+// A client whose every reply is waited for on the test's clock: one that never
+// comes fails the test by assertion.
+function clockedClient(t, input, output) {
+  const client = mcpClient(input, output, { timeoutMs: null });
+  const { request } = client;
+  client.request = (method, params, options) => gives(t, request(method, params, options), `the reply to ${params?.name ?? method}`);
+  return client;
+}
+
 async function initServerVersion(t, startFn) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: null });
+  const client = clockedClient(t, input, output);
   const server = await startFn({ input, output });
-  t.after(async () => {
+  let reply;
+  try {
+    reply = await client.initialize();
+  } finally {
+    // Closed here, not in an after-hook: the after-hook that removes a copy's
+    // folder is registered earlier, so it runs earlier.
     client.end();
-    await within(server.closed, 5000, 'tool server closed').catch(() => {});
-  });
-  const reply = await client.initialize();
+    await gives(t, server.closed, 'tool server closed').catch(() => {});
+  }
   assert.equal(reply.error, undefined, `initialize error: ${JSON.stringify(reply.error)}`);
   return { server, client, reply, version: reply.result?.serverInfo?.version };
 }
@@ -276,6 +279,7 @@ describe('all five tool servers report manifest/package version on initialize', 
 
     for (const [label, startFn] of cases) {
       await t.test(label, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
         const { version } = await initServerVersion(st, startFn);
         assert.notEqual(version, '0.0.0', `${label}: must not report 0.0.0`);
         assert.equal(version, PKG_VERSION, `${label}: serverInfo.version must match package.json`);
@@ -342,6 +346,7 @@ describe('all five tool servers report manifest/package version on initialize', 
 
     for (const spec of specs) {
       await t.test(`standalone ${spec.name} (${spec.manifestRel})`, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
         const isoRoot = makeTempDir(st, `issue149-iso-${spec.name}-`);
         const copyDir = path.join(isoRoot, spec.name);
         fs.cpSync(path.join(REPO_ROOT, 'plugins', spec.name), copyDir, { recursive: true });
@@ -761,6 +766,13 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
       ['missing key fields', '{"v":1}'],
     ]) {
       await t.test(label, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+        // Run last added first. This after-hook is registered before the one
+        // that removes the folder, so the server and the store close before it.
+        const ends = [];
+        st.after(async () => {
+          for (const end of ends.reverse()) await end();
+        });
         const home = makeTempDir(st, 'issue149-agy-badid-');
         const dir = path.join(home, '.heyfleet', 'antigravity');
         fs.mkdirSync(dir, { recursive: true });
@@ -771,12 +783,12 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
         );
 
         const store = openStore(path.join(dir, 'store.db'));
-        st.after(() => store.close());
+        ends.push(() => store.close());
         setChat(store, { chat: 'conv-1', bot: 'kq' });
 
         const google = fakeGoogle({ emptyWaitMs: 10 });
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: null });
+        const client = clockedClient(st, input, output);
 
         const server = await startAntigravityToolServer({
           home,
@@ -788,9 +800,9 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
           tokens: TOKENS,
           certs,
         });
-        st.after(async () => {
+        ends.push(async () => {
           client.end();
-          await within(server.closed, 5000, 'agy server closed').catch(() => {});
+          await gives(st, server.closed, 'agy server closed').catch(() => {});
         });
 
         const initReply = await client.initialize();

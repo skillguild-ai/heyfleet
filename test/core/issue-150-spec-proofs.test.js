@@ -87,11 +87,49 @@ function writeHarnessSetup(home, harness, overrides = {}) {
   return { dir, identity, config, storePath, store };
 }
 
+// Moves the test's clock, a small step and a turn of the event loop at a time,
+// until done() says yes (2027-01-01). The tool servers and mailrooms here run in
+// this process, over a store and a fake Google, and their replies and their
+// close need only timers and turns, so what is due has run by the next turn,
+// however busy the machine is. One that never gets there fails here, by
+// assertion, after a set number of steps.
+async function onTheClock(t, done, what, { ms = 5000 } = {}) {
+  for (let passed = 0; passed < ms; passed += 10) {
+    if (done()) return;
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`${what} did not happen in ${ms} ms of the test's clock`);
+}
+
+// What `promise` gives, with the clock moved until it does.
+async function gives(t, promise, what) {
+  let outcome;
+  promise.then((value) => { outcome = { value }; }, (error) => { outcome = { error }; });
+  await onTheClock(t, () => outcome, what);
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
+
+// A client whose every reply is waited for on the test's clock: one that never
+// comes fails the test by assertion.
+function clockedClient(t, input, output) {
+  const client = mcpClient(input, output, { timeoutMs: null });
+  const { request } = client;
+  client.request = (method, params, options) => gives(t, request(method, params, options), `the reply to ${params?.name ?? method}`);
+  return client;
+}
+
+// The server has stopped its mailroom and closed its store.
+const closedOnTheClock = (t, server) => gives(t, server.closed, 'the server closing');
+
 // ---------------------------------------------------------------------------
 // Scenario 1: Non-integer lifetime refused before send runs over MCP
 // ---------------------------------------------------------------------------
 
 test('non-integer lifetime refused with -32602 before send runs, out-of-range integer returns tool error', { timeout: 20_000 }, async (t) => {
+  // The server's and its mailroom's timers are on a clock that only the test moves.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
   const s = scratch(t, 'issue150-s1-');
   const home = path.join(s.dir, 'home');
   const harness = 'claude-code';
@@ -105,7 +143,7 @@ test('non-integer lifetime refused with -32602 before send runs, out-of-range in
   google.addSubscription(`dir-${idText(identity.id)}`);
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: null });
+  const client = clockedClient(t, input, output);
   const server = await startToolServer({
     harness,
     home,
@@ -115,6 +153,9 @@ test('non-integer lifetime refused with -32602 before send runs, out-of-range in
     certs,
     mailroom: FAST_MAILROOM,
   });
+  // Cleanups run last added first: the server is closed before the test's store
+  // is, and before the folder goes, also after a failed check.
+  s.onCleanup(() => closedOnTheClock(t, server));
 
   try {
     await client.initialize();
@@ -161,7 +202,6 @@ test('non-integer lifetime refused with -32602 before send runs, out-of-range in
     assert.deepEqual(client.checkOnlyJsonLines(), []);
   } finally {
     client.end();
-    await server.closed;
   }
 });
 
@@ -286,20 +326,6 @@ test('setup rejects messagesTopic or directoryTopic starting with goog in any ca
 // ---------------------------------------------------------------------------
 // Scenario 4: Running mailroom stops when config.json changes project/account/robot or becomes unreadable
 // ---------------------------------------------------------------------------
-
-// Moves the test's clock, a small step and a turn of the event loop at a time,
-// until done() says yes (2027-01-01). The mailroom waits on timers only, over a
-// store and a fake Google in this process, so what is due has run by the next
-// turn, however busy the machine is. One that never gets there fails here, by
-// assertion, after a set number of steps.
-async function onTheClock(t, done, what, { ms = 5000 } = {}) {
-  for (let passed = 0; passed < ms; passed += 10) {
-    if (done()) return;
-    t.mock.timers.tick(10);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  assert.fail(`${what} did not happen in ${ms} ms of the test's clock`);
-}
 
 test('running mailroom stops, reports error, enters standby, and releases lease on config.json drift or corruption', { timeout: 20_000 }, async (t) => {
   const mutations = [
@@ -455,6 +481,7 @@ test('running mailroom stops, reports error, enters standby, and releases lease 
 // ---------------------------------------------------------------------------
 
 test('tool server started before setup answers "not set up" even after setup runs, until restarted', { timeout: 20_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
   const s = scratch(t, 'issue150-s5-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -462,7 +489,7 @@ test('tool server started before setup answers "not set up" even after setup run
 
   const google = fakeGoogle({ emptyWaitMs: 10 });
   const firstStreams = mcpStreams();
-  const firstClient = mcpClient(firstStreams.input, firstStreams.output, { timeoutMs: null });
+  const firstClient = clockedClient(t, firstStreams.input, firstStreams.output);
   const firstServer = await startToolServer({
     harness,
     home,
@@ -472,6 +499,7 @@ test('tool server started before setup answers "not set up" even after setup run
     certs,
     mailroom: FAST_MAILROOM,
   });
+  s.onCleanup(() => closedOnTheClock(t, firstServer)); // before the folder goes
 
   let identity;
   try {
@@ -508,12 +536,12 @@ test('tool server started before setup answers "not set up" even after setup run
     }
   } finally {
     firstClient.end();
-    await firstServer.closed;
   }
+  await closedOnTheClock(t, firstServer); // the restart: the first server is gone
 
   // A new tool server started after setup succeeds and returns the configured address.
   const secondStreams = mcpStreams();
-  const secondClient = mcpClient(secondStreams.input, secondStreams.output, { timeoutMs: null });
+  const secondClient = clockedClient(t, secondStreams.input, secondStreams.output);
   const secondServer = await startToolServer({
     harness,
     home,
@@ -523,6 +551,7 @@ test('tool server started before setup answers "not set up" even after setup run
     certs,
     mailroom: FAST_MAILROOM,
   });
+  s.onCleanup(() => closedOnTheClock(t, secondServer)); // before the folder goes
 
   try {
     await secondClient.initialize();
@@ -532,7 +561,6 @@ test('tool server started before setup answers "not set up" even after setup run
     assert.ok(text.includes(`owner/mac-a/${harness}`), `restarted server whoami must return configured address, got: ${text}`);
   } finally {
     secondClient.end();
-    await secondServer.closed;
   }
 });
 
