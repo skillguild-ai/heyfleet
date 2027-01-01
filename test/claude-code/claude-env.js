@@ -20,6 +20,13 @@ export function claudeEnv(dir, parent = process.env) {
     if (k.startsWith('ORCA_') || k.startsWith('CLAUDE') || k.startsWith('ANTHROPIC_')) continue;
     env[k] = v;
   }
+  // Windows spells the search path `Path` and ignores the case of a name, but
+  // this plain copy does not, so give it as `PATH` (2027-01-01).
+  const spelled = Object.hasOwn(env, 'PATH') ? undefined : Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
+  if (spelled !== undefined) {
+    env.PATH = env[spelled];
+    delete env[spelled];
+  }
   const config = path.join(dir, 'claude-config');
   const home = path.join(dir, 'claude-home');
   fs.mkdirSync(config, { recursive: true });
