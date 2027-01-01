@@ -413,30 +413,57 @@ test('guard: a Glob pattern that reaches .heyfleet through nested braces is deni
   ]);
 });
 
-// One Glob call in a process of its own, which is killed when it does not end.
-// The time is that of the guard alone, without the start of the process.
-function timedGlob(home, pattern) {
+// Deterministic bounded-work budget for a single Glob guardHook call
+// (2026-12-31): replaces wall-clock elapsed assertions with a count of work
+// steps (path.resolve, RegExp.prototype.exec, String.prototype.split,
+// String.prototype.toLowerCase) inside an isolated subprocess. Exceeding the
+// budget aborts immediately with exit 1 instead of hanging; the subprocess
+// timeout remains only as a safety limit against infinite loops.
+const STEP_BUDGET = 2000;
+
+function boundedGlob(home, pattern) {
   const script = `
+    import path from 'node:path';
     const { guardHook } = await import(${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)});
     let text = '';
     for await (const chunk of process.stdin) text += chunk;
-    const call = JSON.parse(text);
-    const started = performance.now();
-    const out = await guardHook(call);
-    process.stdout.write(JSON.stringify({ out, ms: performance.now() - started }));`;
+    const { call, budget } = JSON.parse(text);
+    const origResolve = path.resolve;
+    const origExec = RegExp.prototype.exec;
+    const origSplit = String.prototype.split;
+    const origLower = String.prototype.toLowerCase;
+    let steps = 0;
+    const step = () => {
+      steps += 1;
+      if (steps > budget) throw new RangeError(\`guardHook exceeded step budget (\${budget} steps)\`);
+    };
+    path.resolve = function (...args) { step(); return origResolve.apply(this, args); };
+    RegExp.prototype.exec = function (...args) { step(); return origExec.apply(this, args); };
+    String.prototype.split = function (...args) { step(); return origSplit.apply(this, args); };
+    String.prototype.toLowerCase = function (...args) { step(); return origLower.apply(this, args); };
+    let out;
+    try {
+      out = await guardHook(call);
+    } finally {
+      path.resolve = origResolve;
+      RegExp.prototype.exec = origExec;
+      String.prototype.split = origSplit;
+      String.prototype.toLowerCase = origLower;
+    }
+    process.stdout.write(JSON.stringify({ out, steps }));`;
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    input: JSON.stringify({ env: envOf(home, ON_ENV), home, input: toolInput('Glob', { pattern }, home) }),
+    input: JSON.stringify({ call: { env: envOf(home, ON_ENV), home, input: toolInput('Glob', { pattern }, home) }, budget: STEP_BUDGET }),
     env: { PATH: process.env.PATH, HOME: home },
     encoding: 'utf8',
     timeout: 5000,
     killSignal: 'SIGKILL',
   });
   assert.equal(run.error?.code, undefined, `no answer in 5 s (${run.error?.code})`);
-  assert.equal(run.status, 0, `the guard ends well: ${run.stderr.slice(-600)}`);
+  assert.equal(run.status, 0, `the guard ends within step budget: ${run.stderr.slice(-600)}`);
   return JSON.parse(run.stdout);
 }
 
-test('guard: a Glob pattern with very many lists gets its answer well under a second: denied when it names .heyfleet, else allowed', { timeout: 120_000 }, async (t) => {
+test('guard: a Glob pattern with very many lists gets its answer within bounded work: denied when it names .heyfleet, else allowed', { timeout: 120_000 }, async (t) => {
   const { home } = await setup(t);
   const nested = (n, inner) => '{a,'.repeat(n) + inner + '}'.repeat(n);
   const cases = [
@@ -452,10 +479,10 @@ test('guard: a Glob pattern with very many lists gets its answer well under a se
   ];
   for (const [what, pattern, stopped] of cases) {
     await t.test(what, () => {
-      const { out, ms } = timedGlob(home, pattern);
+      const { out, steps } = boundedGlob(home, pattern);
       if (stopped) denied(out, what);
       else assert.equal(out, '', `${what}: allowed`);
-      assert.ok(ms < 1000, `well under a second, not ${Math.round(ms)} ms`);
+      assert.ok(steps > 0 && steps <= STEP_BUDGET, `bounded work: 1..${STEP_BUDGET} steps, got ${steps}`);
     });
   }
 });

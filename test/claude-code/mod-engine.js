@@ -347,14 +347,6 @@ export async function press(en, s, button) {
   await en.idle(s);
 }
 
-// Lets the event loop run for about `ms` without waiting for calls in flight
-// (a test may hold one on purpose).
-export async function pause(ms = 30) {
-  for (let i = 0; i < 10; i += 1) await turn();
-  await sleep(ms);
-  for (let i = 0; i < 10; i += 1) await turn();
-}
-
 // Presses a Button without waiting for what it starts (its call may be held).
 export function fire(button) {
   if (!button) throw new Error('no such button');

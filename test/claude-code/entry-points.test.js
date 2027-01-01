@@ -12,14 +12,36 @@ import path from 'node:path';
 import { readClaudeWaiter } from '../../core/chats.js';
 import { notSetUp } from '../core/helpers/not-set-up.js';
 import {
-  plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
+  makeHome, emptyHome, holdStore, startServer, childEnv, ON_ENV,
   promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
   preToolInput, whoamiAs, identityOf, HEX32,
-  mcpClient, within, sleep, snapshot, runBin, waitFor,
+  mcpClient, within, snapshot, runBin, waitFor,
 } from './helpers.js';
 
 const T = { timeout: 30_000 };
-const ARM_MS = 1000; // time for a waiter child to start and record itself
+
+// Spawns a scripts/ entry point and registers its kill+reap on the scratch
+// folder's LIFO cleanup so children are gone before fs.rmSync runs (2026-12-31).
+function startBin(t, s, name, opts) {
+  const child = runBin(t, name, opts);
+  s.onCleanup(async () => {
+    if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill('SIGKILL');
+    await child.exited;
+  });
+  return child;
+}
+
+// Waits until `child` records itself as the active waiter for `chat`, stopping
+// immediately if the child exits early instead of polling until timeout (2026-12-31).
+async function waitForArmed(db, chat, child, what) {
+  await waitFor(
+    () => readClaudeWaiter(db.store, chat)?.pid === child.proc.pid || child.proc.exitCode !== null || child.proc.signalCode !== null,
+    { timeoutMs: 10_000, what },
+  );
+  assert.equal(child.proc.exitCode, null, `${what}: waiter exited early with code ${child.proc.exitCode} (stderr: ${child.stderr})`);
+  assert.equal(child.proc.signalCode, null, `${what}: waiter died early with signal ${child.proc.signalCode} (stderr: ${child.stderr})`);
+  assert.equal(readClaudeWaiter(db.store, chat)?.pid, child.proc.pid, `${what}: waiter pid recorded`);
+}
 
 // A set-up home, the test's store, and `session` holding `bot`/home (whoami
 // through the hook and a tool server in this process).
@@ -27,13 +49,15 @@ async function boundHere(t, session, bot = 'kq') {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   const srv = await startServer(ctx);
+  ctx.s.onCleanup(() => srv.end());
   await whoamiAs(ctx, srv, session, bot);
+  await srv.end();
   return { ctx, db, env: childEnv(ctx.home, ON_ENV) };
 }
 
 test('scripts/server.js on, not set up: five tools, each call says to run setup, exits 0 when stdin ends, nothing created', T, async (t) => {
   const bare = emptyHome(t, 'issue15-bin-');
-  const child = runBin(t, 'server', { env: childEnv(bare.home, ON_ENV) });
+  const child = startBin(t, bare.s, 'server', { env: childEnv(bare.home, ON_ENV) });
   const client = mcpClient(child.proc.stdin, child.proc.stdout, { timeoutMs: 5000 });
   try {
     const init = await client.initialize();
@@ -60,10 +84,10 @@ test('scripts/server.js on, not set up: five tools, each call says to run setup,
 test('scripts/prompt.js on: prints the hint JSON once for a bound chat with a new notice, then nothing; exits 0', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-p');
   await db.put({ wake: false });
-  const first = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
+  const first = await within(startBin(t, ctx.s, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(first.code, 0, `stderr: ${first.stderr}`);
   assert.equal(first.stdout.trimEnd(), promptHint('kq', 1));
-  const second = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
+  const second = await within(startBin(t, ctx.s, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(second.code, 0, `stderr: ${second.stderr}`);
   assert.equal(second.stdout, '');
   assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
@@ -75,7 +99,7 @@ test('scripts/prompt.js on: a chat with no identity prints nothing and exits 0, 
   const db = holdStore(ctx);
   await db.put({ bot: 'kq' });
   await db.put({ bot: 'reviewer' });
-  const r = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
+  const r = await within(startBin(t, ctx.s, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `stderr: ${r.stderr}`);
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
@@ -85,9 +109,10 @@ test('scripts/chat.js on: prints the PreToolUse JSON with updatedInput = tool_in
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
   const srv = await startServer(ctx);
+  ctx.s.onCleanup(() => srv.end());
   const env = childEnv(ctx.home, ON_ENV);
   const args = { bot: 'kq', chat: 'review' };
-  const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'scripts/chat.js');
+  const r = await within(startBin(t, ctx.s, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'scripts/chat.js');
   assert.equal(r.code, 0, `stderr: ${r.stderr}`);
   const out = JSON.parse(r.stdout);
   assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
@@ -106,10 +131,10 @@ test('scripts/chat.js on: prints nothing and exits 0 for another tool, with no s
     ['friends', preToolInput('chat-b', 'friends', { action: 'list' }, ctx.home)],
     ['no session_id', preToolInput(undefined, 'whoami', { bot: 'kq' }, ctx.home)],
   ]) {
-    const r = await within(runBin(t, 'chat', { env, input }).done, 10_000, `scripts/chat.js (${what})`);
+    const r = await within(startBin(t, ctx.s, 'chat', { env, input }).done, 10_000, `scripts/chat.js (${what})`);
     assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `${what}; stderr: ${r.stderr}`);
   }
-  const child = runBin(t, 'chat', { env });
+  const child = startBin(t, ctx.s, 'chat', { env });
   child.proc.stdin.end('{not json');
   const bad = await within(child.done, 10_000, 'scripts/chat.js (bad stdin)');
   assert.deepEqual({ code: bad.code, stdout: bad.stdout }, { code: 0, stdout: '' }, `stderr: ${bad.stderr}`);
@@ -119,7 +144,7 @@ test('scripts/guard.js on: prints the deny JSON for a call into ~/.heyfleet, not
   const bare = emptyHome(t, 'issue15-bin-');
   const env = childEnv(bare.home, ON_ENV);
   const deny = await within(
-    runBin(t, 'guard', { env, input: toolInput('Read', { file_path: path.join(bare.home, '.heyfleet', 'claude-code', 'identity.json') }, bare.home) }).done,
+    startBin(t, bare.s, 'guard', { env, input: toolInput('Read', { file_path: path.join(bare.home, '.heyfleet', 'claude-code', 'identity.json') }, bare.home) }).done,
     10_000,
     'scripts/guard.js',
   );
@@ -129,17 +154,17 @@ test('scripts/guard.js on: prints the deny JSON for a call into ~/.heyfleet, not
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(typeof out.hookSpecificOutput.permissionDecisionReason, 'string');
 
-  const tilde = await within(runBin(t, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.heyfleet/claude-code/identity.json' }, bare.home) }).done, 10_000, 'scripts/guard.js');
+  const tilde = await within(startBin(t, bare.s, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.heyfleet/claude-code/identity.json' }, bare.home) }).done, 10_000, 'scripts/guard.js');
   assert.equal(JSON.parse(tilde.stdout).hookSpecificOutput.permissionDecision, 'deny', 'its home is os.homedir(), from HOME');
 
-  const allow = await within(runBin(t, 'guard', { env, input: toolInput('Read', { file_path: '/etc/hosts' }, bare.home) }).done, 10_000, 'scripts/guard.js');
+  const allow = await within(startBin(t, bare.s, 'guard', { env, input: toolInput('Read', { file_path: '/etc/hosts' }, bare.home) }).done, 10_000, 'scripts/guard.js');
   assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: '' }, `stderr: ${allow.stderr}`);
 });
 
 test('scripts/waiter.js on: a notice makes it write the hint to stderr and exit 2', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-w');
   const id = await db.put({ wake: true });
-  const r = await within(runBin(t, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'scripts/waiter.js to exit');
+  const r = await within(startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'scripts/waiter.js to exit');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
   assert.equal(r.stderr, `${hintText('kq', 1)}\n`);
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-w' }]);
@@ -152,9 +177,8 @@ test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // One session for all three: only a session with an identity gets a
     // waiter.
-    const child = runBin(t, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
-    await waitFor(() => readClaudeWaiter(db.store, 'chat-sig')?.pid === child.proc.pid, { timeoutMs: 10_000, what: `${signal}: the waiter to arm` });
-    assert.equal(child.proc.exitCode, null, `${signal}: the waiter is still waiting (stderr: ${child.stderr})`);
+    const child = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
+    await waitForArmed(db, 'chat-sig', child, `${signal}: the waiter to arm`);
     child.proc.kill(signal);
     const r = await within(child.done, 5000, `scripts/waiter.js to exit on ${signal}`);
     assert.deepEqual({ code: r.code, signal: r.signal }, { code: 0, signal: null }, `${signal}; stderr: ${r.stderr}`);
@@ -164,12 +188,12 @@ test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 
 
 test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 0 at once while the first lives, and the first still wakes', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-pile');
-  const first = runBin(t, 'waiter', { env, input: stopInput('chat-pile', ctx.home) });
-  await sleep(ARM_MS);
-  assert.equal(first.proc.exitCode, null, `the first waiter waits (stderr: ${first.stderr})`);
-  const second = await within(runBin(t, 'waiter', { env, input: stopInput('chat-pile', ctx.home) }).done, 3000, 'the second waiter to exit at once');
+  const first = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-pile', ctx.home) });
+  await waitForArmed(db, 'chat-pile', first, 'the first waiter to arm');
+  const second = await within(startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-pile', ctx.home) }).done, 10_000, 'the second waiter to exit at once');
   assert.deepEqual({ code: second.code, stderr: second.stderr }, { code: 0, stderr: '' });
   assert.equal(first.proc.exitCode, null, 'the first waiter still waits');
+  assert.equal(readClaudeWaiter(db.store, 'chat-pile')?.pid, first.proc.pid, 'the first waiter keeps its record');
   await db.put({ wake: true });
   const r = await within(first.done, 10_000, 'the first waiter to wake');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
@@ -178,13 +202,13 @@ test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 
 
 test('scripts/waiter.js on: a waiter that was killed (SIGKILL) does not block the next one', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-kill');
-  const first = runBin(t, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
-  await sleep(ARM_MS);
+  const first = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
+  await waitForArmed(db, 'chat-kill', first, 'the first waiter to arm');
   first.proc.kill('SIGKILL');
   await within(first.exited, 5000, 'the first waiter to die');
-  const second = runBin(t, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
-  await sleep(ARM_MS);
-  assert.equal(second.proc.exitCode, null, `the second waiter arms (stderr: ${second.stderr})`);
+  assert.equal(readClaudeWaiter(db.store, 'chat-kill')?.pid, first.proc.pid, 'the dead waiter left its record behind');
+  const second = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
+  await waitForArmed(db, 'chat-kill', second, 'the second waiter to arm');
   await db.put({ wake: true });
   const r = await within(second.done, 10_000, 'the second waiter to wake');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
@@ -194,7 +218,7 @@ test('scripts/waiter.js on: with no identity for its chat it exits 0 at once', T
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   await db.put({ wake: true });
-  const r = await within(runBin(t, 'waiter', { env: childEnv(ctx.home, ON_ENV), input: stopInput('chat-u', ctx.home) }).done, 3000, 'scripts/waiter.js');
+  const r = await within(startBin(t, ctx.s, 'waiter', { env: childEnv(ctx.home, ON_ENV), input: stopInput('chat-u', ctx.home) }).done, 10_000, 'scripts/waiter.js');
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: '' });
   assert.deepEqual(db.announced(), []);
 });

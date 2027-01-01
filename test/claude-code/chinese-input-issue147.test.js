@@ -9,22 +9,42 @@
 // for the heyfleet tools, run by a shell as Claude Code runs it, with a send
 // as its PreToolUse input. The expected body is the one the test wrote.
 //
-// So that the pieces really arrive apart: the input begins with a long field
-// that the hook ignores, longer than any pipe holds. Once the first piece is
-// written out, the hook is up and reads; then the test waits before the next.
+// So that the pieces really arrive apart with no real-time sleep (2026-12-31):
+// a tiny preload observes `process.stdin.push` inside the child and writes the
+// cumulative raw byte count to fd 3. The parent waits for each piece's exact
+// byte count to be pushed into `process.stdin` before writing the next piece,
+// so the OS pipe can never coalesce adjacent pieces — even 1-byte mid-character
+// pieces.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { makeHome, childEnv, preToolInput, within, sleep, ON_ENV, PLUGIN_DIR, TOOL, HEX32 } from './helpers.js';
+import { pathToFileURL } from 'node:url';
+import { makeHome, childEnv, preToolInput, within, ON_ENV, PLUGIN_DIR, TOOL, HEX32 } from './helpers.js';
 
 const T = { skip: process.platform === 'win32' ? 'the hook command is run by /bin/sh' : false, timeout: 60_000 };
-const PADDING = 'x'.repeat(2 * 1024 * 1024);
-const GAP_MS = 200; // between two pieces
 const TO = 'owner/mac-b/codex/kq-b';
 const BODY = '你好，构建完成了：见 PR 147 𠮷。谢谢';
+
+// Preload script that reports every raw chunk pushed into process.stdin over
+// fd 3 so the parent can gate each piece on the previous piece's delivery.
+const STDIN_BARRIER_PRELOAD = `import fs from 'node:fs';
+let seen = 0;
+const origPush = process.stdin.push;
+process.stdin.push = function (chunk, encoding) {
+  const res = origPush.call(this, chunk, encoding);
+  if (chunk !== null && chunk !== undefined) {
+    const len = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk, encoding);
+    if (len > 0) {
+      seen += len;
+      fs.writeSync(3, seen + '\\n');
+    }
+  }
+  return res;
+};
+`;
 
 // The one command hooks.json gives for a call of the heyfleet tool `tool`.
 function hookCommand(tool) {
@@ -37,24 +57,33 @@ function hookCommand(tool) {
 // Runs the hook of `send` with its input in the pieces that `cut` gives (from
 // the input's bytes and the place where the body starts); resolves
 // { code, stdout, stderr }.
-async function runHook(t, ctx, args, cut) {
-  const input = { padding: PADDING, ...preToolInput('chat-zh', 'send', args) };
+async function runHook(ctx, args, cut) {
+  const input = preToolInput('chat-zh', 'send', args);
   const bytes = Buffer.from(JSON.stringify(input), 'utf8');
   const bodyAt = bytes.indexOf(Buffer.from(args.body, 'utf8'));
-  assert.ok(bodyAt > PADDING.length, 'set-up: the body comes after the long field');
+  assert.ok(bodyAt >= 0, 'set-up: the body is in the input bytes');
   const pieces = cut(bytes, bodyAt);
   assert.deepEqual(Buffer.concat(pieces), bytes, 'set-up: the pieces are the whole input');
 
+  const preloadFile = path.join(ctx.s.dir, 'stdin-barrier-preload.mjs');
+  fs.writeFileSync(preloadFile, STDIN_BARRIER_PRELOAD);
   const env = { ...childEnv(ctx.home, ON_ENV), CLAUDE_PLUGIN_ROOT: PLUGIN_DIR };
   env.PATH = `${path.dirname(process.execPath)}:${env.PATH ?? '/usr/bin:/bin'}`;
-  const child = spawn('/bin/sh', ['-c', hookCommand('send')], { cwd: ctx.s.dir, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${pathToFileURL(preloadFile).href}`].filter(Boolean).join(' ');
+
+  const child = spawn('/bin/sh', ['-c', hookCommand('send')], {
+    cwd: ctx.s.dir,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    detached: true,
+  });
   const out = [];
   const err = [];
   child.stdout.on('data', (d) => out.push(d));
   child.stderr.on('data', (d) => err.push(d));
   child.stdin.on('error', () => {}); // a hook that ends before it has read all
   const closed = new Promise((resolve) => child.once('close', (code) => resolve(code)));
-  t.after(async () => {
+  ctx.s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) {
       try {
         process.kill(-child.pid, 'SIGKILL');
@@ -64,13 +93,66 @@ async function runHook(t, ctx, args, cut) {
     }
     await closed;
   });
+
+  let acked = 0;
+  let ackClosed = false;
+  let ackBuf = '';
+  const ackWaiters = new Set();
+  const notifyAck = () => {
+    for (const wake of [...ackWaiters]) wake();
+  };
+  const ackStream = child.stdio[3];
+  ackStream.setEncoding('utf8');
+  ackStream.on('data', (chunk) => {
+    ackBuf += chunk;
+    let nl;
+    while ((nl = ackBuf.indexOf('\n')) >= 0) {
+      const n = Number(ackBuf.slice(0, nl));
+      if (Number.isFinite(n) && n > acked) acked = n;
+      ackBuf = ackBuf.slice(nl + 1);
+    }
+    notifyAck();
+  });
+  ackStream.once('close', () => {
+    ackClosed = true;
+    notifyAck();
+  });
+  closed.then(() => {
+    ackClosed = true;
+    notifyAck();
+  });
+  const waitForAck = (target) =>
+    new Promise((resolve) => {
+      const check = () => {
+        if (acked >= target || ackClosed) {
+          ackWaiters.delete(check);
+          resolve();
+        }
+      };
+      ackWaiters.add(check);
+      check();
+    });
+
+  let sent = 0;
   for (const [i, piece] of pieces.entries()) {
-    if (i > 0) await sleep(GAP_MS);
-    await within(new Promise((resolve) => child.stdin.write(piece, () => resolve())), 20_000, `piece ${i + 1} to be read`);
+    sent += piece.length;
+    await within(new Promise((resolve) => child.stdin.write(piece, () => resolve())), 20_000, `piece ${i + 1} to be written`);
+    await within(waitForAck(sent), 20_000, `piece ${i + 1} to be delivered to process.stdin`);
+    if (ackClosed) break;
+    assert.equal(
+      acked,
+      sent,
+      i + 1 < pieces.length
+        ? `set-up: piece ${i + 1} delivered as its own raw chunk before piece ${i + 2}`
+        : `set-up: final piece ${i + 1} delivered to process.stdin`,
+    );
   }
   child.stdin.end();
   const code = await within(closed, 20_000, 'the hook to end');
-  return { code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') };
+  const stdout = Buffer.concat(out).toString('utf8');
+  const stderr = Buffer.concat(err).toString('utf8');
+  assert.equal(acked, bytes.length, `set-up: all input bytes delivered to process.stdin (code=${code}, stderr=${stderr})`);
+  return { code, stdout, stderr };
 }
 
 const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
@@ -78,7 +160,7 @@ const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
 async function assertExact(t, cut) {
   const ctx = makeHome(t, { prefix: 'issue147-zh-' });
   const args = { to: TO, body: BODY, wake: true };
-  const r = await runHook(t, ctx, args, cut);
+  const r = await runHook(ctx, args, cut);
   assert.equal(r.code, 0, `the hook ends well: ${r.stderr}`);
   assert.notEqual(r.stdout, '', `the hook prints its JSON (stderr: ${r.stderr})`);
   const { hookSpecificOutput } = JSON.parse(r.stdout);
