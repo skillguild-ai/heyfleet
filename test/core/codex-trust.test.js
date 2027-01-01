@@ -12,6 +12,9 @@
 // limit, so it never fires first. A test about the deadline starts the real
 // child with no timer and fires the deadline itself once the fake codex says
 // it is ready. The fixtures stay alive until they are killed, with no timer.
+// Cases that each start processes get one test each, so that no test's limit
+// covers many starts: under load their sum alone passed it (2027-01-01). Where
+// only the hook list is judged, codex is the in-memory fake.
 
 process.env.TZ = 'UTC';
 
@@ -21,7 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { spawn as spawnChild, spawnSync } from 'node:child_process';
+import childProcess, { spawn as spawnChild } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import * as setupMod from '../../core/setup.js';
 import { main } from '../../core/cli.js';
 import { createTools } from '../../core/tools.js';
@@ -351,6 +355,30 @@ function untilReady(deadline, pending, label) {
       throw new Error(`${label}: resolved before its deadline fired: ${JSON.stringify(early)}`);
     }),
   ]);
+}
+
+// Runs `source` as a module in a child Node and resolves with its exit status
+// and everything it wrote on fd 1 and fd 2. The child has no deadline of its
+// own: the test's own limit kills it.
+function runModule(t, source) {
+  return new Promise((resolve, reject) => {
+    const child = spawnChild(process.execPath, ['--input-type=module', '-e', source], {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      signal: t.signal,
+      killSignal: 'SIGKILL',
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.once('close', (status) => resolve({ status, stdout, stderr }));
+  });
 }
 
 // doctor and the CLI with a kill deadline that never fires first.
@@ -685,9 +713,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     }
   });
 
-  test('fewer than three hooks present (including duplicate key of one hook), missing any event, and disagreeing duplicate entries in either order: fail checkCodexHooks and doctor', T, async (t) => {
-    const checkCodexHooks = requireExport('checkCodexHooks');
-    const { w } = await setUpCodex(t);
+  describe('fewer than three hooks present (including duplicate key of one hook), missing any event, and disagreeing duplicate entries in either order: fail checkCodexHooks and doctor', () => {
     const badCases = [
       ['single hook trusted', [{ key: HOOK_PRE, enabled: true, trustStatus: 'trusted' }]],
       [
@@ -758,16 +784,23 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     ];
 
     for (const [label, hooks] of badCases) {
-      const fake = makeFakeCodex(w.s, `eval-${label.replace(/[^a-z0-9]/gi, '-')}`, { hooks });
-      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
-      assert.equal(r.ok, false, label);
-      assert.equal(r.status, 'untrusted', label);
-      assertUntrustedGuidance(r.text, label);
+      test(label, T, async (t) => {
+        const checkCodexHooks = requireExport('checkCodexHooks');
+        const { w } = await setUpCodex(t);
+        const dummyCodex = makeDummyExecutable(path.join(w.s.dir, 'eval-bin'), 'codex');
+        const mock = makeFakeSpawn({ hooks });
 
-      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
-      assert.equal(d.ok, false, label);
-      assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
-      assertUntrustedGuidance(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
+        const r = await checkCodexHooks({ codexPaths: [dummyCodex], spawn: mock.spawn, cwd: w.home, timeoutMs: NO_DEADLINE_MS });
+        assert.equal(r.ok, false, label);
+        assert.equal(r.status, 'untrusted', label);
+        assertUntrustedGuidance(r.text, label);
+
+        const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [dummyCodex], codexSpawn: mock.spawn }) });
+        assert.equal(d.ok, false, label);
+        assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
+        assertUntrustedGuidance(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
+        assert.equal(mock.calls.length, 2, `${label}: checkCodexHooks and doctor each asked the fake codex`);
+      });
     }
   });
 
@@ -925,6 +958,9 @@ const code = await main(['doctor', '--harness', 'codex'], {
   codexPaths: [cfg.codexFile],
   codexSpawn,
   codexTimeoutMs: cfg.codexTimeoutMs,
+  // The clock the setup ran on, as w.deps() gives every other doctor call: the
+  // card it wrote is not expired, whatever the test process's clock reads.
+  now: () => cfg.now,
 });
 fs.writeFileSync(cfg.askedFile, JSON.stringify(asked));
 process.exitCode = code;
@@ -959,6 +995,7 @@ process.exitCode = code;
             codexTimeoutMs,
             fireOnReady,
             askedFile,
+            now: w.T,
           }),
         ],
         { cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'], signal: t.signal, killSignal: 'SIGKILL' },
@@ -1099,52 +1136,83 @@ process.exitCode = code;
     }
   });
 
-  test('another harness (claude-code, orca, antigravity, copilot): doctor adds no hooks check and never spawns codex', T, async (t) => {
-    for (const harness of OTHER_HARNESSES) {
-      const w = world(t);
-      const n26 = w.fakeNode('node26', 'v26.1.0');
-      const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
-      const r = await setupMod.setup({ harness, ...w.deps({ env }) });
-      assert.equal(r.ok, true, `${harness} setup: ${JSON.stringify(r.problems)}`);
-
-      const fake = makeFakeCodex(w.s, `unused-${harness}`, {
-        hooks: [{ key: HOOK_PRE, enabled: false, trustStatus: 'modified' }],
+  describe('another harness (claude-code, orca, antigravity, copilot): doctor adds no hooks check and never spawns codex', () => {
+    // Answers `<file> --version` in this process, with no child, so that no
+    // deadline decides the result (2027-01-01): the product gives that call
+    // 10 s, and on a busy machine the fake node's shell answered too late.
+    // Every other execFile call goes through, and the real one is put back
+    // when the test ends. Returns a list with one entry for each answer.
+    function answerVersion(t, file, version) {
+      const real = childProcess.execFile;
+      const answered = [];
+      const stub = t.mock.method(childProcess, 'execFile', (...call) => {
+        const [target, args, , callback] = call;
+        if (target !== file || args?.length !== 1 || args[0] !== '--version') return real(...call);
+        answered.push(target);
+        process.nextTick(callback, null, `${version}\n`, '');
       });
-      let spawnCount = 0;
-      const d = await setupMod.doctor({
-        harness,
-        ...w.deps({
+      // The product imports execFile by name: sync, here and after restoring.
+      syncBuiltinESMExports();
+      t.after(() => {
+        stub.mock.restore();
+        syncBuiltinESMExports();
+      });
+      return answered;
+    }
+
+    for (const harness of OTHER_HARNESSES) {
+      test(harness, T, async (t) => {
+        const w = world(t);
+        const n26 = w.fakeNode('node26', 'v26.1.0');
+        const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
+        const answered = answerVersion(t, path.join(n26, 'node'), 'v26.1.0');
+
+        // setup gets the same ways to reach Codex as doctor, so that a call of
+        // either one shows.
+        const fake = makeFakeCodex(w.s, `unused-${harness}`, {
+          hooks: [{ key: HOOK_PRE, enabled: false, trustStatus: 'modified' }],
+        });
+        let spawnCount = 0;
+        const deps = w.deps({
           env,
           codexPaths: [fake.file],
           codexSpawn: () => {
             spawnCount += 1;
-            throw new Error(`codexSpawn must not be called for ${harness}`);
+            assert.fail(`codexSpawn must not be called for ${harness}`);
           },
-        }),
+        });
+
+        const r = await setupMod.setup({ harness, ...deps });
+        assert.equal(r.ok, true, `${harness} setup: ${JSON.stringify(r.problems)}`);
+        assert.equal(spawnCount, 0, `${harness} setup must never spawn codex`);
+        assert.deepEqual(fake.readLog(), [], `${harness} setup must never execute codex`);
+        // claude-code needs no Node version; if the others stop asking this
+        // way, the answer above no longer keeps the clock out.
+        if (harness !== 'claude-code') assert.ok(answered.length > 0, `${harness} setup asked the fake node for its version`);
+
+        const d = await setupMod.doctor({ harness, ...deps });
+        assert.equal(d.ok, true, `${harness} doctor: ${JSON.stringify(d.problems)}`);
+        assert.equal(check(d.harnesses[0], 'hooks'), undefined, `${harness} must have no hooks check`);
+        assert.equal(spawnCount, 0, `${harness} must never spawn codex`);
+        assert.deepEqual(fake.readLog(), [], `${harness} must never execute codex`);
       });
-      assert.equal(d.ok, true, `${harness} doctor: ${JSON.stringify(d.problems)}`);
-      assert.equal(check(d.harnesses[0], 'hooks'), undefined, `${harness} must have no hooks check`);
-      assert.equal(spawnCount, 0, `${harness} must never spawn codex`);
-      assert.deepEqual(fake.readLog(), [], `${harness} must never execute codex`);
     }
 
-    // Mixed doctor (no --harness): codex gets hooks, claude-code does not.
-    const w = world(t);
-    await setupMod.setup({ harness: 'claude-code', ...w.deps() });
-    await setupMod.setup({ harness: 'codex', ...w.deps() });
-    const fake = makeFakeCodex(w.s, 'mixed-trusted', { hooks: TRUSTED_HOOKS });
-    const d = await setupMod.doctor(codexDeps(w, { codexPaths: [fake.file] }));
-    assert.equal(d.ok, true, JSON.stringify(d.problems));
-    const claude = d.harnesses.find((x) => x.harness === 'claude-code');
-    const codex = d.harnesses.find((x) => x.harness === 'codex');
-    assert.equal(check(claude, 'hooks'), undefined, 'claude-code has no hooks check');
-    assert.equal(check(codex, 'hooks')?.ok, true, 'codex has hooks check');
+    test('mixed doctor (no --harness): codex gets hooks, claude-code does not', T, async (t) => {
+      const w = world(t);
+      await setupMod.setup({ harness: 'claude-code', ...w.deps() });
+      await setupMod.setup({ harness: 'codex', ...w.deps() });
+      const fake = makeFakeCodex(w.s, 'mixed-trusted', { hooks: TRUSTED_HOOKS });
+      const d = await setupMod.doctor(codexDeps(w, { codexPaths: [fake.file] }));
+      assert.equal(d.ok, true, JSON.stringify(d.problems));
+      const claude = d.harnesses.find((x) => x.harness === 'claude-code');
+      const codex = d.harnesses.find((x) => x.harness === 'codex');
+      assert.equal(check(claude, 'hooks'), undefined, 'claude-code has no hooks check');
+      assert.equal(check(codex, 'hooks')?.ok, true, 'codex has hooks check');
+    });
   });
 
-  test('child stderr is never shown in checkCodexHooks, doctor, CLI, or OS fd 1/2 across trusted, modified, and error runs', T, async (t) => {
-    const checkCodexHooks = requireExport('checkCodexHooks');
-    const { w } = await setUpCodex(t);
-
+  describe('child stderr is never shown in checkCodexHooks, doctor, CLI, or OS fd 1/2 across trusted, modified, and error runs', () => {
     const modes = [
       ['trusted', { hooks: TRUSTED_HOOKS, stderrNoise: STDERR_SENTINEL, stderrOnReq: STDERR_SENTINEL }],
       [
@@ -1162,40 +1230,39 @@ process.exitCode = code;
     ];
 
     for (const [label, cfg] of modes) {
-      const fake = makeFakeCodex(w.s, `stderr-${label.replace(/\s+/g, '-')}`, cfg);
+      test(label, T, async (t) => {
+        const checkCodexHooks = requireExport('checkCodexHooks');
+        const { w } = await setUpCodex(t);
+        const fake = makeFakeCodex(w.s, `stderr-${label.replace(/\s+/g, '-')}`, cfg);
 
-      // 1. Direct call with JS output capture.
-      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS }));
-      assert.equal(cap.error, undefined, label);
-      assert.ok(!deepText(cap.result).includes(STDERR_SENTINEL), `${label}: result leaked child stderr`);
-      assert.ok(!cap.written.includes(STDERR_SENTINEL), `${label}: captured output leaked child stderr`);
+        // 1. Direct call with JS output capture.
+        const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS }));
+        assert.equal(cap.error, undefined, label);
+        assert.ok(!deepText(cap.result).includes(STDERR_SENTINEL), `${label}: result leaked child stderr`);
+        assert.ok(!cap.written.includes(STDERR_SENTINEL), `${label}: captured output leaked child stderr`);
 
-      // 2. Real subprocess capturing OS fd 1 and fd 2 (catches stdio[2] === 'inherit').
-      const setupUrl = new URL('../../core/setup.js', import.meta.url).href;
-      const probe = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
+        // 2. Real subprocess capturing OS fd 1 and fd 2 (catches stdio[2] === 'inherit').
+        const setupUrl = new URL('../../core/setup.js', import.meta.url).href;
+        const probe = await runModule(
+          t,
           `import { checkCodexHooks } from ${JSON.stringify(setupUrl)};
            const r = await checkCodexHooks({ codexPaths: [${JSON.stringify(fake.file)}], cwd: ${JSON.stringify(w.home)}, timeoutMs: ${NO_DEADLINE_MS} });
            process.stdout.write(JSON.stringify(r));`,
-        ],
-        { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
-      );
-      assert.equal(probe.status, 0, `${label} probe failed: ${probe.stderr}`);
-      assert.ok(!probe.stdout.includes(STDERR_SENTINEL), `${label}: OS stdout leaked child stderr`);
-      assert.ok(!probe.stderr.includes(STDERR_SENTINEL), `${label}: OS stderr leaked child stderr (is stdio[2] ignored?)`);
+        );
+        assert.equal(probe.status, 0, `${label} probe failed: ${probe.stderr}`);
+        assert.ok(!probe.stdout.includes(STDERR_SENTINEL), `${label}: OS stdout leaked child stderr`);
+        assert.ok(!probe.stderr.includes(STDERR_SENTINEL), `${label}: OS stderr leaked child stderr (is stdio[2] ignored?)`);
 
-      // 3. Through doctor and CLI.
-      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) }));
-      assert.equal(docCap.error, undefined, label);
-      assert.ok(!deepText(docCap.result).includes(STDERR_SENTINEL), `${label}: doctor result leaked child stderr`);
-      assert.ok(!docCap.written.includes(STDERR_SENTINEL), `${label}: doctor output leaked child stderr`);
+        // 3. Through doctor and CLI.
+        const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) }));
+        assert.equal(docCap.error, undefined, label);
+        assert.ok(!deepText(docCap.result).includes(STDERR_SENTINEL), `${label}: doctor result leaked child stderr`);
+        assert.ok(!docCap.written.includes(STDERR_SENTINEL), `${label}: doctor output leaked child stderr`);
 
-      const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
-      assert.ok(!c.out.includes(STDERR_SENTINEL), `${label}: CLI stdout leaked child stderr`);
-      assert.ok(!c.err.includes(STDERR_SENTINEL), `${label}: CLI stderr leaked child stderr`);
+        const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
+        assert.ok(!c.out.includes(STDERR_SENTINEL), `${label}: CLI stdout leaked child stderr`);
+        assert.ok(!c.err.includes(STDERR_SENTINEL), `${label}: CLI stderr leaked child stderr`);
+      });
     }
   });
 });

@@ -17,14 +17,21 @@
 // and isAlive is injected. Notices are stored through core receiveBatch under
 // a lease the test holds (helpers.js). Identity and routing tests proper are
 // in chat-identity.test.js.
+// Where a waiter has to wait (for a poll, a notice or its lifetime end), it is
+// on the test's clock (helpers holdClock), with the tool server ended first so
+// that only the waiters' timers are on it: no real time decides a result
+// (2027-01-01). That it is armed is seen from its record in the store
+// (docs/design.md "When a home chat has stopped listening") and from its not
+// ending while the clock moves over some of its polls.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertNotSetUpResult } from '../core/helpers/not-set-up.js';
+import { readClaudeWaiter } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, ON_ENV,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, textAs, textOf, identityOf,
-  settlesWithin, timed, within, sleep, snapshot, MINUTE, HOUR,
+  within, snapshot, MINUTE, HOUR, holdClock, advance, follow, endsIn, atOnce, turnsUntil, settlesTo,
 } from './helpers.js';
 
 const P1 = 70001; // chat 1's Claude Code process
@@ -49,6 +56,11 @@ async function chatWithIdentity(t, { bot = 'kq' } = {}) {
   const srv = await startServer(ctx);
   await whoamiAs(ctx, srv, 'chat-1', bot);
   return { ctx, db, srv, env: envOf(ctx.home, ON_ENV) };
+}
+
+// A waiter of `chat` with pid `pid` has armed: its record is in the store.
+async function armed(db, chat, pid, what) {
+  assert.ok(await turnsUntil(() => readClaudeWaiter(db.store, chat)?.pid === pid), `${what}: its record { pid: ${pid} } is in the store`);
 }
 
 // ============================================================ one hint per notice
@@ -110,20 +122,18 @@ for (const [what, count] of [['one notice', 1], ['two notices', 2]]) {
 
 test('a notice for information that a prompt has hinted already does not wake the chat: the waiter only renews at its lifetime end', T, async (t) => {
   const { promptHook, waiter, RENEW_LINE } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
   const id = await db.put({ wake: false });
   const first = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
   assert.equal(first, promptHint('kq', 1), 'the prompt came before any waiter: it hints');
 
-  const { value, ms } = await timed(() =>
-    within(
-      waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 20, lifetimeMs: 300 }),
-      5000,
-      'the waiter to end at its lifetime',
-    ),
-  );
+  await srv.end();
+  holdClock(t);
+  const running = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 20, lifetimeMs: 300 }));
+  // It waited out its lifetime: it still waits 1 ms before the end of it, and
+  // ends with the last ms.
+  const value = await endsIn(t, running, 300, 20);
   assert.deepEqual(value, { code: 2, stderr: `${RENEW_LINE}\n` }, 'the renewal line, not a second hint');
-  assert.ok(ms >= 250, `it waited out its lifetime (${ms} ms)`);
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed once');
   assert.equal(db.stateOf(id), 'unread');
 });
@@ -270,89 +280,117 @@ test('a wake for a notice for information and another one, then its own prompt a
 for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) {
   test(`waiter: ${what} stored while it waits ends it with code 2`, T, async (t) => {
     const { waiter } = await plugin();
-    const { ctx, db, env } = await chatWithIdentity(t);
-    const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 });
-    assert.equal((await settlesWithin(running, 200)).settled, false, 'it waits while nothing is stored');
+    const { ctx, db, srv, env } = await chatWithIdentity(t);
+    await srv.end();
+    holdClock(t);
+    const running = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 }));
+    await armed(db, 'chat-1', W1, 'the waiter arms');
+    await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+    assert.equal(running.settled, false, 'it waits while nothing is stored (ten of its polls)');
     await db.put({ wake });
-    assert.deepEqual(await within(running, 5000, 'the waiter to resolve'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+    await advance(t, FAST.pollMs);
+    assert.deepEqual(running, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'its next poll ends it with code 2');
   });
 }
 
 test('waiter: one waiter per chat, no pile-up: a second Stop while the first waiter lives resolves 0 at once and claims nothing', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
-  const first = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST });
-  assert.equal((await settlesWithin(first, 200)).settled, false, 'the first waiter is armed');
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
+  await srv.end();
+  holdClock(t);
+  const first = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST }));
+  await armed(db, 'chat-1', W1, 'the first waiter arms');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(first.settled, false, 'the first waiter is armed');
 
-  const second = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }), 5000, 'the second waiter'),
+  // Its own pollMs is 60000: with no clock advance it settles only if it does
+  // not wait at all.
+  const second = await atOnce(
+    waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }),
+    'the second waiter',
   );
-  assert.equal(second.value.code, 0);
-  assert.equal(second.value.stderr ?? '', '');
-  assert.ok(second.ms < 5000, `at once (${second.ms} ms; its own pollMs is 60000)`);
+  assert.equal(second.code, 0);
+  assert.equal(second.stderr ?? '', '');
 
   const id = await db.put({ wake: true });
-  assert.deepEqual(await within(first, 5000, 'the first waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'the first one still wakes');
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(first, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'the first one still wakes, at its next poll');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
 test('waiter: a recorded waiter that is no longer alive does not block a new one', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
+  await srv.end();
+  holdClock(t);
   const live = liveness();
   const c1 = new AbortController();
-  const first = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, ...FAST, signal: c1.signal });
-  assert.equal((await settlesWithin(first, 200)).settled, false, 'the first waiter is armed');
+  const first = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, ...FAST, signal: c1.signal }));
+  await armed(db, 'chat-1', W1, 'the first waiter arms');
+  await advance(t, 10 * FAST.pollMs, FAST.pollMs);
+  assert.equal(first.settled, false, 'the first waiter is armed');
   live.kill(W1); // its process is gone (it still runs here, but isAlive says dead)
 
-  const second = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: live.isAlive, ...FAST });
-  assert.equal((await settlesWithin(second, 300)).settled, false, 'the second waiter arms');
+  const second = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: live.isAlive, ...FAST }));
+  await armed(db, 'chat-1', W2, 'the second waiter arms');
+  await advance(t, 15 * FAST.pollMs, FAST.pollMs);
+  assert.equal(second.settled, false, 'the second waiter arms');
   c1.abort();
-  await within(first, 3000, 'the first waiter to end');
+  await settlesTo(first, { code: 0, stderr: '' }, 'the first waiter ends on abort, with no timer');
   await db.put({ wake: true });
-  assert.deepEqual(await within(second, 5000, 'the second waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+  await advance(t, FAST.pollMs);
+  assert.deepEqual(second, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } });
 });
 
 // chat-1 holds kq/home, so a lifetime end gives the
 // renewal line.
 test('waiter: whenever it resolves it clears its own record, so the next Stop arms a new one', T, async (t) => {
   const { waiter, RENEW_LINE } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
+  await srv.end();
+  holdClock(t);
   // W1 counts as alive throughout, so only a cleared record lets W2 and W3 arm.
-  const first = await within(
-    waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 20, lifetimeMs: 100 }),
-    3000,
-    'the first waiter to end at its lifetime',
-  );
-  assert.deepEqual(first, { code: 2, stderr: `${RENEW_LINE}\n` });
+  const first = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 20, lifetimeMs: 100 }));
+  assert.deepEqual(await endsIn(t, first, 100, 20), { code: 2, stderr: `${RENEW_LINE}\n` }, 'the first waiter ends at its lifetime');
 
   const c2 = new AbortController();
-  const second = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, ...FAST, signal: c2.signal });
-  assert.equal((await settlesWithin(second, 300)).settled, false, 'after a lifetime end, a new waiter arms');
+  const second = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, ...FAST, signal: c2.signal }));
+  await armed(db, 'chat-1', W2, 'after a lifetime end, a new waiter arms');
+  await advance(t, 15 * FAST.pollMs, FAST.pollMs);
+  assert.equal(second.settled, false, 'after a lifetime end, a new waiter arms');
   c2.abort();
-  assert.deepEqual(await within(second, 3000, 'abort'), { code: 0, stderr: '' });
+  await settlesTo(second, { code: 0, stderr: '' }, 'abort ends it, with no timer');
 
-  const third = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W3, isAlive: () => true, ...FAST });
-  assert.equal((await settlesWithin(third, 300)).settled, false, 'after an abort, a new waiter arms');
+  const third = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W3, isAlive: () => true, ...FAST }));
+  await armed(db, 'chat-1', W3, 'after an abort, a new waiter arms');
+  await advance(t, 15 * FAST.pollMs, FAST.pollMs);
+  assert.equal(third.settled, false, 'after an abort, a new waiter arms');
   await db.put({ wake: true });
-  assert.equal((await within(third, 5000, 'the third waiter')).code, 2);
+  await advance(t, FAST.pollMs);
+  assert.equal(third.settled, true, 'the third waiter ends at its next poll');
+  assert.equal(third.value?.code, 2, `the third waiter: ${JSON.stringify(third)}`);
 
-  const fourth = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 });
-  assert.equal((await settlesWithin(fourth, 200)).settled, false, 'after a wake, a new waiter arms');
-  assert.deepEqual(await within(fourth, 10_000, 'the fourth waiter'), { code: 2, stderr: `${RENEW_LINE}\n` }, 'and the claimed notice does not wake it again (only the renewal at its lifetime end)');
+  const fourth = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 }));
+  await armed(db, 'chat-1', W1, 'after a wake, a new waiter arms');
+  // It still waits 1 ms before its lifetime ends, and ends with the last ms.
+  assert.deepEqual(await endsIn(t, fourth, 3000, FAST.pollMs), { code: 2, stderr: `${RENEW_LINE}\n` }, 'and the claimed notice does not wake it again (only the renewal at its lifetime end)');
 });
 
 test('waiter: it resolves 0 without claiming when the chat\'s process is gone', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
+  await srv.end();
+  holdClock(t);
   const live = liveness();
   // It looks once a second: the process is gone and the notice there before it
   // looks again.
-  const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, pollMs: 1000 });
-  assert.equal((await settlesWithin(running, 200)).settled, false);
+  const running = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, pollMs: 1000 }));
+  await armed(db, 'chat-1', W1, 'the waiter arms');
+  await advance(t, 200);
+  assert.equal(running.settled, false);
   live.kill(P1);
   await db.put({});
-  assert.deepEqual(await within(running, 3000, 'the waiter to end'), { code: 0, stderr: '' });
+  assert.deepEqual(await endsIn(t, running, 800), { code: 0, stderr: '' }, 'its next look, a second after it armed, ends it');
   assert.deepEqual(db.announced(), []);
 });
 
@@ -360,21 +398,25 @@ test('waiter: it resolves 0 without claiming when the chat\'s process is gone', 
 // in chat-identity.test.js).
 test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or when the home is not set up', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await chatWithIdentity(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
   await db.put({ wake: true });
-  const noSession = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: { hook_event_name: 'Stop', cwd: '/' }, parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
+  await srv.end();
+  holdClock(t);
+  // Its own pollMs is 60000: with no clock advance it settles only if it does
+  // not wait at all.
+  const noSession = await atOnce(
+    waiter({ env, home: ctx.home, input: { hook_event_name: 'Stop', cwd: '/' }, parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }),
+    'the waiter with no session_id',
   );
-  assert.deepEqual(noSession.value, { code: 0, stderr: '' });
-  assert.ok(noSession.ms < 5000, `at once (${noSession.ms} ms)`);
+  assert.deepEqual(noSession, { code: 0, stderr: '' });
   assert.deepEqual(db.announced(), []);
 
   const bare = emptyHome(t);
-  const notSetUp = await timed(() =>
-    within(waiter({ env: envOf(bare.home, ON_ENV), home: bare.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
+  const notSetUp = await atOnce(
+    waiter({ env: envOf(bare.home, ON_ENV), home: bare.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }),
+    'the waiter on a home that is not set up',
   );
-  assert.deepEqual(notSetUp.value, { code: 0, stderr: '' });
-  assert.ok(notSetUp.ms < 5000, `at once (${notSetUp.ms} ms)`);
+  assert.deepEqual(notSetUp, { code: 0, stderr: '' });
   assert.deepEqual(snapshot(bare.home), {}, 'nothing created under a home that is not set up');
 });
 
@@ -407,11 +449,15 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
   await db.put({ wake: true });
   assert.equal(await identityOf(ctx, 'chat-1'), null);
   assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true }), '');
-  const { value, ms } = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
+  await srv.end();
+  holdClock(t);
+  // Its own pollMs is 60000: with no clock advance it settles only if it does
+  // not wait at all.
+  const value = await atOnce(
+    waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }),
+    'the waiter',
   );
   assert.deepEqual(value, { code: 0, stderr: '' }, 'a chat with no identity gets no waiter');
-  assert.ok(ms < 5000, `at once (${ms} ms)`);
   assert.deepEqual(db.announced(), []);
 });
 

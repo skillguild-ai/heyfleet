@@ -530,6 +530,12 @@ function auditLinearRegex(source) {
       if (frame && stack.length > 0 && frame.hasQuantifier) {
         stack[stack.length - 1].hasQuantifier = true;
       }
+      // An alternation in an inner group counts for every group around it,
+      // so an extra wrapper group cannot hide it from a quantifier
+      // (2027-01-01).
+      if (frame && stack.length > 0 && frame.hasAlternation) {
+        stack[stack.length - 1].hasAlternation = true;
+      }
       lastAtom = frame
         ? { kind: 'group', hasQuantifier: frame.hasQuantifier, hasAlternation: frame.hasAlternation }
         : 'atom';
@@ -584,6 +590,37 @@ function auditLinearRegex(source) {
   }
   return violations;
 }
+
+// The audit itself (2027-01-01): an alternation inside a quantified group is
+// judged the same at any depth of extra groups around it, so a pattern does
+// not pass only because its alternation sits in an inner group. The branches
+// are disjoint (a|b). Expected values are worked out by hand: one violation,
+// at the index of the quantifier.
+const altInQuantified = (at) => `alternation inside quantified group at ${at}`;
+
+test('auditLinearRegex: an alternation group under a quantifier is an "alternation inside quantified group" violation', async (t) => {
+  for (const [source, at] of [['(?:a|b)+', 7], ['(a|b)*', 5], ['(?:a|b){2}', 7]]) {
+    await t.test(source, () => assert.deepEqual(auditLinearRegex(source), [altInQuantified(at)], `/${source}/`));
+  }
+});
+
+test('auditLinearRegex: the same alternation wrapped in more groups under the quantifier is the same violation, at any depth', async (t) => {
+  for (const [source, at] of [
+    ['((?:a|b))+', 9],
+    ['(?:(?:a|b))*', 11],
+    ['(?:(?:(?:a|b)))+', 15],
+    ['((?:a|b)){2}', 9],
+    ['((?:a|b)c)+', 10],
+  ]) {
+    await t.test(source, () => assert.deepEqual(auditLinearRegex(source), [altInQuantified(at)], `/${source}/`));
+  }
+});
+
+test('auditLinearRegex: no violation for those groups with no quantifier, for nested groups with no alternation under a quantifier, or for a quantified atom beside an alternation', async (t) => {
+  for (const source of ['(?:a|b)', '((?:a|b))', '(?:(?:a|b))', '((?:a|b)c)', '((?:ab))+', '(?:(?:ab))*', '(?:a|b)c+', '((?:a|b))c+', 'a|b+']) {
+    await t.test(source, () => assert.deepEqual(auditLinearRegex(source), [], `/${source}/`));
+  }
+});
 
 function boundedGlob(home, pattern) {
   const maxRegexChars = maxRegexCharsFor(pattern);

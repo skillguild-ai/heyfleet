@@ -377,20 +377,9 @@ export function within(promise, ms, what) {
   ]);
 }
 
-// Resolves { settled: true, value } if the promise settles within ms, else { settled: false }.
-export async function settlesWithin(promise, ms) {
-  let timer;
-  const pending = Symbol('pending');
-  const value = await Promise.race([
-    promise,
-    new Promise((resolve) => {
-      timer = setTimeout(() => resolve(pending), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-  return value === pending ? { settled: false } : { settled: true, value };
-}
-
-// Times a call: { value, ms }.
+// Times a call: { value, ms }. Under the test's clock (holdClock) it reads
+// that clock, as home-listening.test.js does; on the real clock no result may
+// depend on it.
 export async function timed(fn) {
   const t0 = Date.now();
   const value = await fn();
@@ -409,8 +398,8 @@ export async function turnsUntil(cond, max = 5000) {
 // Puts Date and setTimeout of this process on a clock that only the test moves
 // (Node's mock timers; put back when the test ends), so nothing a waiter does
 // depends on how long the process stands still. End the tool server first, so
-// that only the waiters' timers are on it. within() and settlesWithin() get no
-// timeout from this clock; look at follow() instead.
+// that only the waiters' timers are on it. within() gets no timeout from this
+// clock; look at follow() and atOnce() instead.
 export function holdClock(t) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
 }
@@ -432,6 +421,26 @@ export function follow(promise) {
     (error) => Object.assign(seen, { settled: true, error }),
   );
   return seen;
+}
+
+// What a promise gives "at once", with the clock held: it must settle with no
+// clock advance at all, only turns of the event loop. A waiter that waited
+// for even one of its polls would not settle, whatever its pollMs
+// (2027-01-01: this replaced a check of the real time it took).
+export async function atOnce(promise, what) {
+  const seen = follow(promise);
+  assert.ok(await turnsUntil(() => seen.settled), `${what}: at once, with no clock advance`);
+  if (seen.error) throw seen.error;
+  return seen.value;
+}
+
+// What a followed promise gives when it ends with no clock advance, only turns
+// of the event loop (as after an abort): it must end with `expected`, not with
+// another value and not with an error (2027-01-01: a check of `settled` alone
+// let a promise that rejected pass, since follow() marks that settled too).
+export async function settlesTo(seen, expected, what) {
+  assert.ok(await turnsUntil(() => seen.settled), what);
+  assert.deepEqual(seen, { settled: true, value: expected }, what);
 }
 
 // Moves the clock over the last `ms` that a followed waiter should wait: it must
