@@ -19,6 +19,7 @@ import {
 import { setup, doctor } from '../../core/setup.js';
 import { rotate } from '../../core/rotate.js';
 import { main as cliMain } from '../../core/cli.js';
+import { assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 import {
   readCard,
   getCard,
@@ -252,8 +253,9 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     const dir = w.dir('codex');
     const me = identityFromFile(dir);
 
-    // Without deleting old subscriptions, Phase 1 refuses before touching config.json
-    // and retry advice repeats the custom topic flags.
+    // Without deleting old subscriptions, Phase 1 refuses before touching config.json,
+    // names both subscriptions and the project, warns deleting inbox loses waiting mail,
+    // preserves both custom topic names in plain retry advice, and orders no CLI command.
     const beforeRefuse = snapshot(w.home);
     const markRefuse = w.google.mark();
     const refused = await setup({
@@ -264,8 +266,20 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     });
     assert.equal(refused.ok, false);
     assert.deepEqual(refused.changes, []);
+    const refusedText = refused.problems.join('\n');
+    assertNoCliOrders(refused.problems, 'topics switch refusal');
+    assert.ok(refusedText.includes(`inbox-${me.id}`), refusedText);
+    assert.ok(refusedText.includes(`dir-${me.id}`), refusedText);
+    assert.ok(refusedText.includes(PROJECT), refusedText);
+    assert.match(
+      refusedText,
+      /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
+      refusedText,
+    );
+    assert.match(refusedText, /\b(?:user|you|yourself|Google Cloud Console)\b/i, refusedText);
+    assert.match(refusedText, PLAIN_SETUP_RETRY, refusedText);
     assert.ok(
-      refused.problems.some((p) => p.includes(`--messages-topic ${CUSTOM_MSG}`) && p.includes(`--directory-topic ${CUSTOM_DIR}`)),
+      refused.problems.some((p) => p.includes(CUSTOM_MSG) && p.includes(CUSTOM_DIR)),
       JSON.stringify(refused.problems),
     );
     assert.deepEqual(w.google.since(markRefuse).filter((c) => WRITES.includes(c.op)), []);
@@ -289,8 +303,8 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     assert.equal(readJson(path.join(dir, 'config.json')).directoryTopic, CUSTOM_DIR);
 
     // Trying to switch back to defaults WITHOUT deleting custom subscriptions
-    // must repeat explicit --messages-topic messages / --directory-topic directory
-    // in the retry advice so the user does not accidentally keep custom topics.
+    // must preserve messages and directory topic names in plain retry advice,
+    // warn deleting inbox loses waiting mail, and order no CLI command.
     const refusedReset = await setup({
       harness: 'codex',
       ...w.deps(),
@@ -298,9 +312,21 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
       directoryTopic: DIRECTORY_TOPIC,
     });
     assert.equal(refusedReset.ok, false);
+    const refusedResetText = refusedReset.problems.join('\n');
+    assertNoCliOrders(refusedReset.problems, 'topics reset refusal');
+    assert.ok(refusedResetText.includes(`inbox-${me.id}`), refusedResetText);
+    assert.ok(refusedResetText.includes(`dir-${me.id}`), refusedResetText);
+    assert.ok(refusedResetText.includes(PROJECT), refusedResetText);
+    assert.match(
+      refusedResetText,
+      /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
+      refusedResetText,
+    );
+    assert.match(refusedResetText, /\b(?:user|you|yourself|Google Cloud Console)\b/i, refusedResetText);
+    assert.match(refusedResetText, PLAIN_SETUP_RETRY, refusedResetText);
     assert.ok(
       refusedReset.problems.some(
-        (p) => p.includes(`--messages-topic ${MESSAGES_TOPIC}`) && p.includes(`--directory-topic ${DIRECTORY_TOPIC}`),
+        (p) => p.includes(MESSAGES_TOPIC) && p.includes(DIRECTORY_TOPIC),
       ),
       JSON.stringify(refusedReset.problems),
     );

@@ -25,6 +25,7 @@ import {
   identityFromFile,
   sink,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -38,100 +39,44 @@ async function cli(w, argv, extra = {}) {
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
 }
 
-// Parse one printed `heyfleet setup ...` command from a line of text into the
-// argv array passed to `core/cli.js` `main(...)` (starting with `'setup'`).
-function parseRetryArgv(line) {
-  const idx = line.indexOf('heyfleet setup');
-  assert.ok(idx >= 0, `line does not contain "heyfleet setup": ${line}`);
-  let rest = line.slice(idx);
-
-  const openChar = idx > 0 ? line[idx - 1] : '';
-  if (openChar === '`' || openChar === '"' || openChar === "'") {
-    const closeIdx = rest.indexOf(openChar);
-    if (closeIdx > 0) rest = rest.slice(0, closeIdx);
-  }
-
-  const tokens = rest.trim().split(/\s+/);
-  assert.equal(tokens[0], 'heyfleet');
-  const cleanSub = tokens[1].replace(/[.,;:!?)'"`]+$/, '');
-  assert.equal(cleanSub, 'setup');
-  if (/[.,;:!?)'"`]$/.test(tokens[1])) return ['setup'];
-
-  const argv = ['setup'];
-  let i = 2;
-  while (i < tokens.length) {
-    const rawFlag = tokens[i];
-    const flag = rawFlag.replace(/[.,;:!?)'"`]+$/, '');
-    if (!flag.startsWith('--')) break;
-
-    if (flag.includes('=')) {
-      argv.push(flag);
-      i += 1;
-      if (/[.,;:!?)'"`]$/.test(rawFlag)) break;
-      continue;
-    }
-
-    argv.push(flag);
-    if (/[.,;:!?)'"`]$/.test(rawFlag)) break;
-
-    if (i + 1 < tokens.length && !tokens[i + 1].startsWith('--')) {
-      const rawVal = tokens[i + 1];
-      const val = rawVal.replace(/[.,;:!?)'"`]+$/, '');
-      argv.push(val);
-      i += 2;
-      if (/[.,;:!?)'"`]$/.test(rawVal)) break;
-    } else {
-      i += 1;
-    }
-  }
-  return argv;
-}
-
-// Extract every `heyfleet setup ...` retry command from stderr text or a
-// `problems` array. Fails if none is found.
-function extractRetryCommands(source) {
-  const lines = Array.isArray(source) ? source : String(source).split('\n');
-  const matching = lines.filter((line) => line.includes('heyfleet setup'));
+// Verify plain-word retry advice in stderr text or a `problems` array:
+// names no CLI command (`heyfleet setup`, `gcloud ...`, `run setup`),
+// gives plain retry guidance, preserves the selected project and topic names
+// when explicitly given, and never leaks forbidden/old/gcloud projects.
+function assertPlainRetryAdvice(
+  source,
+  { project, topicFlags = [], forbiddenProjects = [], subName, requireDelete = false, requirePermission = false },
+) {
+  const lines = Array.isArray(source)
+    ? source
+    : String(source).split('\n').filter((l) => l.startsWith('problem: '));
   assert.ok(
-    matching.length > 0,
-    `expected retry advice containing "heyfleet setup", got:\n${Array.isArray(source) ? JSON.stringify(source) : source}`,
+    lines.length > 0,
+    `expected at least one problem line, got:\n${Array.isArray(source) ? JSON.stringify(source) : source}`,
   );
-  return matching.map((line) => ({ line, argv: parseRetryArgv(line) }));
-}
-
-function hasFlagValue(argv, flag, value) {
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === `${flag}=${value}`) return true;
-    if (argv[i] === flag && argv[i + 1] === value) return true;
+  const joined = lines.join('\n');
+  assertNoCliOrders(lines, 'setup retry advice');
+  assert.match(joined, PLAIN_SETUP_RETRY, `expected plain setup retry guidance:\n${joined}`);
+  if (project !== undefined) {
+    assert.ok(joined.includes(project), `retry advice must preserve selected project ${project}:\n${joined}`);
   }
-  return false;
-}
-
-function assertRetryCommands(commands, { project, topicFlags = [], forbiddenProjects = [] }) {
-  assert.ok(commands.length > 0, 'expected at least one retry command');
-  for (const { line, argv } of commands) {
-    assert.ok(
-      hasFlagValue(argv, '--harness', 'codex'),
-      `retry command must keep --harness codex: ${JSON.stringify(argv)} (from: ${line})`,
-    );
-    if (project !== undefined) {
-      assert.ok(
-        hasFlagValue(argv, '--project', project),
-        `retry command must keep --project ${project}: ${JSON.stringify(argv)} (from: ${line})`,
-      );
-    }
-    for (const [flag, value] of topicFlags) {
-      assert.ok(
-        hasFlagValue(argv, flag, value),
-        `retry command must keep ${flag} ${value}: ${JSON.stringify(argv)} (from: ${line})`,
-      );
-    }
-    for (const badProj of forbiddenProjects) {
-      assert.ok(
-        !argv.some((tok) => tok === badProj || tok === `--project=${badProj}`),
-        `retry command must not reference ${badProj}: ${JSON.stringify(argv)} (from: ${line})`,
-      );
-    }
+  for (const [, value] of topicFlags) {
+    assert.ok(joined.includes(value), `retry advice must preserve selected topic ${value}:\n${joined}`);
+  }
+  for (const badProj of forbiddenProjects) {
+    assert.ok(!joined.includes(badProj), `retry advice must not leak ${badProj}:\n${joined}`);
+  }
+  if (subName !== undefined) {
+    assert.ok(joined.includes(subName), `retry advice must name subscription ${subName}:\n${joined}`);
+  }
+  if (requireDelete) {
+    assert.match(joined, /\bdelet(?:e|ing)\b/i, `retry advice must mention deleting the subscription:\n${joined}`);
+    assert.match(joined, /\b(?:user|you|yourself|Google Cloud Console)\b/i, `deletion must stay with the user:\n${joined}`);
+  }
+  if (requirePermission) {
+    assert.ok(joined.includes('pubsub.googleapis.com'), `403 advice must name pubsub.googleapis.com:\n${joined}`);
+    assert.ok(joined.includes('Pub/Sub Editor'), `403 advice must name Pub/Sub Editor:\n${joined}`);
+    assert.ok(joined.includes('roles/pubsub.editor'), `403 advice must name roles/pubsub.editor:\n${joined}`);
   }
 }
 
@@ -261,8 +206,7 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
         assert.equal(failed.code, 1, `expected CLI failure:\n${failed.out}\n${failed.err}`);
         assert.equal(readJson(cfgFile).project, 'proj-a', 'config.json must still hold proj-a after failed rename');
 
-        const retryCommands = extractRetryCommands(failed.err);
-        assertRetryCommands(retryCommands, {
+        assertPlainRetryAdvice(failed.err, {
           project: 'proj-b',
           topicFlags: c.topicFlags,
           forbiddenProjects: ['proj-a', 'gcloud-other-proj'],
@@ -270,8 +214,8 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
 
         const madeBefore = w.google.made.length;
         const publishedBefore = w.google.published.length;
-        const retried = await cli(w, retryCommands[0].argv);
-        assert.equal(retried.code, 0, `extracted retry command ${JSON.stringify(retryCommands[0].argv)} failed:\n${retried.out}\n${retried.err}`);
+        const retried = await cli(w, c.argv);
+        assert.equal(retried.code, 0, `retrying ${JSON.stringify(c.argv)} failed:\n${retried.out}\n${retried.err}`);
 
         assertFinalStateOnProject(w, id, {
           project: 'proj-b',
@@ -316,8 +260,7 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
     assert.equal(failed.incomplete, true);
     assert.equal(readJson(cfgFile).project, 'proj-a');
 
-    const retryCommands = extractRetryCommands(failed.problems);
-    assertRetryCommands(retryCommands, {
+    assertPlainRetryAdvice(failed.problems, {
       project: 'proj-b',
       topicFlags: [['--messages-topic', 'msg-custom'], ['--directory-topic', 'dir-custom']],
       forbiddenProjects: ['proj-a', 'gcloud-other-proj'],
@@ -325,8 +268,8 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
 
     const madeBefore = w.google.made.length;
     const publishedBefore = w.google.published.length;
-    const retried = await cli(w, retryCommands[0].argv);
-    assert.equal(retried.code, 0, retried.out + retried.err);
+    const retried = await run(w, { project: 'proj-b', messagesTopic: 'msg-custom', directoryTopic: 'dir-custom' });
+    assert.equal(retried.ok, true, JSON.stringify(retried.problems));
     assertFinalStateOnProject(w, id, {
       project: 'proj-b',
       messagesTopic: 'msg-custom',
@@ -376,31 +319,38 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
 
         w.google.conflictOnCreate('dir-', 0, { topic: 'projects/proj-b/topics/wrong-directory' });
 
-        let retryCommands;
+        let advice;
         if (c.via === 'cli') {
           const failed = await cli(w, c.argv);
           assert.equal(failed.code, 1, failed.out + failed.err);
-          retryCommands = extractRetryCommands(failed.err);
+          advice = failed.err;
         } else {
           const failed = await run(w, c.opts);
           assert.equal(failed.ok, false);
           assert.equal(failed.incomplete, true);
-          retryCommands = extractRetryCommands(failed.problems);
+          advice = failed.problems;
         }
 
-        assertRetryCommands(retryCommands, {
+        assertPlainRetryAdvice(advice, {
           project: 'proj-b',
           topicFlags: c.topicFlags,
           forbiddenProjects: ['proj-a', 'gcloud-other-proj'],
+          subName: `dir-${id}`,
+          requireDelete: true,
         });
 
-        // Remove the bad dir-<id> in proj-b, then execute the exact printed retry command.
+        // Remove the bad dir-<id> in proj-b, then retry with the same selected options.
         w.google.remove(`dir-${id}`, 'proj-b');
         const madeBefore = w.google.made.length;
         const publishedBefore = w.google.published.length;
 
-        const retried = await cli(w, retryCommands[0].argv);
-        assert.equal(retried.code, 0, `extracted retry command ${JSON.stringify(retryCommands[0].argv)} failed:\n${retried.out}\n${retried.err}`);
+        if (c.via === 'cli') {
+          const retried = await cli(w, c.argv);
+          assert.equal(retried.code, 0, `retrying ${JSON.stringify(c.argv)} failed:\n${retried.out}\n${retried.err}`);
+        } else {
+          const retried = await run(w, c.opts);
+          assert.equal(retried.ok, true, JSON.stringify(retried.problems));
+        }
         assertFinalStateOnProject(w, id, {
           project: 'proj-b',
           messagesTopic: c.messagesTopic,
@@ -452,30 +402,36 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
 
         w.google.fail('createSubscription', { prefix: 'inbox-', code: 'PERMISSION_DENIED', times: 1 });
 
-        let retryCommands;
+        let advice;
         if (c.via === 'cli') {
           const failed = await cli(w, c.argv);
           assert.equal(failed.code, 1, failed.out + failed.err);
-          retryCommands = extractRetryCommands(failed.err);
+          advice = failed.err;
         } else {
           const failed = await run(w, c.opts);
           assert.equal(failed.ok, false);
           assert.equal(failed.incomplete, true);
-          retryCommands = extractRetryCommands(failed.problems);
+          advice = failed.problems;
         }
 
-        assertRetryCommands(retryCommands, {
+        assertPlainRetryAdvice(advice, {
           project: 'proj-b',
           topicFlags: c.topicFlags,
           forbiddenProjects: ['proj-a', 'gcloud-other-proj'],
+          requirePermission: true,
         });
 
         w.google.clearFailures();
         const madeBefore = w.google.made.length;
         const publishedBefore = w.google.published.length;
 
-        const retried = await cli(w, retryCommands[0].argv);
-        assert.equal(retried.code, 0, `extracted retry command ${JSON.stringify(retryCommands[0].argv)} failed:\n${retried.out}\n${retried.err}`);
+        if (c.via === 'cli') {
+          const retried = await cli(w, c.argv);
+          assert.equal(retried.code, 0, `retrying ${JSON.stringify(c.argv)} failed:\n${retried.out}\n${retried.err}`);
+        } else {
+          const retried = await run(w, c.opts);
+          assert.equal(retried.ok, true, JSON.stringify(retried.problems));
+        }
         assertFinalStateOnProject(w, id, {
           project: 'proj-b',
           messagesTopic: c.messagesTopic,
@@ -504,18 +460,19 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
       const failed = await cli(w, ['setup', '--harness', 'codex', '--messages-topic', 'msg-custom']);
       assert.equal(failed.code, 1, failed.out + failed.err);
 
-      const retryCommands = extractRetryCommands(failed.err);
-      assertRetryCommands(retryCommands, {
+      assertPlainRetryAdvice(failed.err, {
+        project: 'proj-a',
         topicFlags: [['--messages-topic', 'msg-custom']],
         forbiddenProjects: ['gcloud-unrelated-proj'],
+        requirePermission: true,
       });
 
       w.google.clearFailures();
       const madeBefore = w.google.made.length;
       const publishedBefore = w.google.published.length;
 
-      const retried = await cli(w, retryCommands[0].argv);
-      assert.equal(retried.code, 0, `extracted retry command ${JSON.stringify(retryCommands[0].argv)} failed:\n${retried.out}\n${retried.err}`);
+      const retried = await cli(w, ['setup', '--harness', 'codex', '--messages-topic', 'msg-custom']);
+      assert.equal(retried.code, 0, `retry failed:\n${retried.out}\n${retried.err}`);
 
       assertFinalStateOnProject(w, id, {
         project: 'proj-a',
@@ -557,15 +514,14 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
       }
 
       assert.equal(failed.code, 1, failed.out + failed.err);
-      const retryCommands = extractRetryCommands(failed.err);
-      assertRetryCommands(retryCommands, {
+      assertPlainRetryAdvice(failed.err, {
         topicFlags: [['--messages-topic', 'msg-custom']],
         forbiddenProjects: ['gcloud-unrelated-proj'],
       });
 
       const madeBefore = w.google.made.length;
       const publishedBefore = w.google.published.length;
-      const retried = await cli(w, retryCommands[0].argv);
+      const retried = await cli(w, ['setup', '--harness', 'codex', '--messages-topic', 'msg-custom']);
       assert.equal(retried.code, 0, retried.out + retried.err);
       assertFinalStateOnProject(w, id, {
         project: 'proj-a',
@@ -631,6 +587,7 @@ describe('doctor distinguishes unsupported saved project IDs from missing projec
           /has no project|\bno project\b|\bmissing\b/i,
           `config check must not claim project is missing, got: ${JSON.stringify(cfgCheck.text)}`,
         );
+        assertNoCliOrder(cfgCheck.text, `doctor unsupported project ${label}`);
       });
     }
   });
@@ -656,6 +613,7 @@ describe('doctor distinguishes unsupported saved project IDs from missing projec
     assert.ok(configLine, `expected "  config: ..." line in doctor stdout:\n${res.out}`);
     assert.match(configLine, /not (?:a )?supported|unsupported/i, configLine);
     assert.doesNotMatch(configLine, /has no project|\bno project\b|\bmissing\b/i, configLine);
+    assertNoCliOrder(configLine, 'CLI doctor unsupported project');
   });
 
   test('positive contrast: omitted or empty project still reports missing, and valid proj-a passes doctor', async (t) => {
@@ -688,6 +646,7 @@ describe('doctor distinguishes unsupported saved project IDs from missing projec
           /has no project|\bno project\b|\bmissing\b/i,
           `omitted/empty project must report as missing, got: ${JSON.stringify(cfgCheck.text)}`,
         );
+        assertNoCliOrder(cfgCheck.text, `doctor missing project ${label}`);
 
         // Positive contrast: restoring valid proj-a makes doctor pass and probe Pub/Sub.
         cfg.project = 'proj-a';

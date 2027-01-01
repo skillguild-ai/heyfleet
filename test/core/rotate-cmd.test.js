@@ -50,6 +50,7 @@ import {
   captureOutput,
   sink,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const rotateMod = () => import('../../core/rotate.js');
 const D = peer(0x41, 'owner/mac-d/codex');
@@ -103,7 +104,11 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       const res = await rotate({ harness: 'codex', ...w.deps() });
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
-      assert.deepEqual(res.problems.filter((p) => p.startsWith('not set up')), ['not set up: run heyfleet setup --harness codex']);
+      assert.ok(
+        res.problems.some((p) => /^not set up\b/i.test(p) && /codex/i.test(p) && PLAIN_SETUP_RETRY.test(p)),
+        JSON.stringify(res.problems),
+      );
+      assertNoCliOrders(res.problems, 'rotate not set up');
       assert.deepEqual(snapshot(w.home), before, 'nothing created');
       assert.equal(w.google.published.length, 0);
     }
@@ -117,6 +122,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
       assert.ok(res.problems.length > 0);
+      assertNoCliOrders(res.problems, 'rotate missing config.json');
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
     }
 
@@ -129,6 +135,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
       assert.ok(res.problems.length > 0);
+      assertNoCliOrders(res.problems, 'rotate missing store.db');
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
     }
 
@@ -140,6 +147,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
       assert.ok(res.problems.some((p) => /node/i.test(p)), JSON.stringify(res.problems));
+      assertNoCliOrders(res.problems, 'rotate node < 26');
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
     }
 
@@ -165,6 +173,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
       assert.ok(res.problems.length > 0);
+      assertNoCliOrders(res.problems, 'rotate robot fail');
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
       assertNoSecrets(deepText(res), 'robot-fail rotate result');
     }
@@ -180,6 +189,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
       assert.ok(res.problems.length > 0);
+      assertNoCliOrders(res.problems, 'rotate damaged identity.json');
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
       assert.ok(!deepText(res).includes('CORRUPT-IDENTITY-MARKER'), 'must not leak file contents');
     }
@@ -371,6 +381,7 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
     assert.equal(res.code, after.code);
     assert.equal(res.previousCode, before.code);
     assert.ok(res.problems.some((p) => /do not run.*rotate.*again|don't run.*rotate/i.test(p)), JSON.stringify(res.problems));
+    assertNoCliOrders(res.problems, 'rotate lease timeout');
     assert.equal(store.db.prepare('SELECT generation FROM lease WHERE one = 1').get().generation, genBefore, 'lease never stolen');
   });
 });
@@ -446,6 +457,7 @@ describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
       const after = identityFromFile(dir);
       assert.equal(res.code, 1);
       assert.ok(res.errLines.some((l) => l.startsWith('problem: ')), res.err);
+      assertNoCliOrder(res.err, 'cli phase-3 rotate failure');
       assert.ok((res.out + res.err).includes(`new friend code: ${after.code}`), `expected new friend code:\nOUT:\n${res.out}\nERR:\n${res.err}`);
       assertNoSecrets(res.out + '\n' + res.err, 'cli phase-3 failure', [...before.seedForms, ...after.seedForms]);
     }

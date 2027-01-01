@@ -22,6 +22,7 @@ import { openStore } from '../../core/store.js';
 import { readSetup, readSetupConfig, startToolServer } from '../../core/tool-server.js';
 import { createTools } from '../../core/tools.js';
 import { APP_NAME, FORBIDDEN_CLI } from './helpers/not-set-up.js';
+import { assertNoCliOrder, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 import {
   ACCOUNT, BAD_TOPICS, IDENTITY_DAMAGED, LACKS, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP,
   assertQuotesNothing, configOf, damageIdentity, piecesIn, setUpDir, whole,
@@ -324,7 +325,10 @@ describe('the commands in the terminal', { skip: SKIP }, () => {
         const r = await run(command, '--harness', H);
         assertQuotesNothing(r.text, { known, what: command });
         assert.equal(r.code, 1, `${command}: ${r.text}`);
-        assert.match(r.text, /config\.json .*: fix or delete it/, command);
+        assert.match(r.text, /config\.json\b/i, `${command}: ${r.text}`);
+        assert.match(r.text, /\b(?:fix|repair) or delete\b/i, `${command}: ${r.text}`);
+        assert.match(r.text, PLAIN_SETUP_RETRY, `${command}: ${r.text}`);
+        assertNoCliOrder(r.text, `${command} damaged config`);
       }
       const connected = await run('connect');
       assertQuotesNothing(connected.text, { known, what: 'connect' });
@@ -345,8 +349,14 @@ test('rotate with a person or machine name that is not valid: how to repair it, 
   const stderr = sink();
   assert.equal(await main(['rotate', '--harness', H], deps(sink(), stderr)), 1);
   const about = stderr.lines.filter((line) => line.includes('must be 1 to 32'));
-  const step = 'must be 1 to 32 of a-z, 0-9 and -: fix config.json or run heyfleet setup --harness codex.';
-  assert.deepEqual(about, [`problem: person "Not Valid" ${step}`, `problem: machine "no_good" ${step}`]);
+  assert.equal(about.length, 2, stderr.text);
+  assert.ok(about[0].startsWith('problem: person "Not Valid" must be 1 to 32 of a-z, 0-9 and -'), about[0]);
+  assert.ok(about[1].startsWith('problem: machine "no_good" must be 1 to 32 of a-z, 0-9 and -'), about[1]);
+  for (const line of about) {
+    assert.match(line, /\b(?:fix|repair)\s+config\.json\b/i, line);
+    assert.match(line, PLAIN_SETUP_RETRY, line);
+    assertNoCliOrder(line, 'rotate invalid config name');
+  }
   assertQuotesNothing(about.join('\n'), { what: 'the two lines' });
   assert.ok(!about.join('').includes(w.home), 'no folder');
 });

@@ -53,6 +53,7 @@ import {
   isConfigHelper,
   setLeaseRow,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
@@ -364,34 +365,37 @@ describe('setup: checks before writes, first run (identity-and-friends "Signed o
     assert.equal(w.gcloudRuns().filter(isConfigHelper).length, 0, 'the token check needs an account');
   });
 
-  test('no project set in gcloud and no --project: refuses before writes, names --project and gcloud config set project, makes no Pub/Sub client or calls', async (t) => {
+  test('no project set in gcloud and no --project: refuses before writes, names --project without ordering gcloud config set project, makes no Pub/Sub client or calls', async (t) => {
     const w = world(t);
     w.setGcloud({ project: '' });
     const r = await run(w);
     assertRefusedBeforeWrites(w, r);
-    assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+    assert.ok(someProblem(r, '--project', /project/i), JSON.stringify(r.problems));
+    assertNoCliOrders(r.problems, 'no project');
     assert.deepEqual(w.google.made, []);
     assert.deepEqual(w.google.calls, []);
   });
 
-  test('malformed gcloud project stdout (spaces, multiline, or literal (unset)): refuses before writes and makes no Pub/Sub client or calls', async (t) => {
+  test('malformed gcloud project stdout (spaces, multiline, or literal (unset)): refuses before writes without ordering gcloud config set project and makes no Pub/Sub client or calls', async (t) => {
     for (const bad of ['my proj', 'proj-a\nproj-b', '   ', '(unset)']) {
       const w = world(t);
       w.setGcloud({ project: bad });
       const r = await run(w);
       assertRefusedBeforeWrites(w, r);
-      assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+      assert.ok(someProblem(r, '--project', /project/i), JSON.stringify(r.problems));
+      assertNoCliOrders(r.problems, `malformed gcloud project ${JSON.stringify(bad)}`);
       assert.deepEqual(w.google.made, []);
       assert.deepEqual(w.google.calls, []);
     }
   });
 
-  test('failing gcloud config get-value project: refuses before writes, leaks no secrets, and makes no Pub/Sub client or calls', async (t) => {
+  test('failing gcloud config get-value project: refuses before writes without ordering gcloud config set project, leaks no secrets, and makes no Pub/Sub client or calls', async (t) => {
     const w = world(t);
     w.setGcloud({ projectExit: true });
     const r = await run(w);
     assertRefusedBeforeWrites(w, r);
-    assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+    assert.ok(someProblem(r, '--project', /project/i), JSON.stringify(r.problems));
+    assertNoCliOrders(r.problems, 'failing gcloud project lookup');
     assertNoSecrets(deepText(r), 'project lookup failure');
     assert.deepEqual(w.google.made, []);
     assert.deepEqual(w.google.calls, []);
@@ -793,7 +797,8 @@ describe('setup: a live mailroom holds the lease and no card was published', { s
     const r = await run(w);
     assert.equal(r.ok, false);
     assert.equal(r.incomplete, true);
-    assert.ok(someProblem(r, 'run setup again'), JSON.stringify(r.problems));
+    assert.ok(someProblem(r, PLAIN_SETUP_RETRY), JSON.stringify(r.problems));
+    assertNoCliOrders(r.problems, 'lease timeout');
     assert.notEqual(r.alreadySetUp, true);
     assert.deepEqual(w.google.ops(w.google.since(mark), 'publish'), []);
     assert.equal(lease.check(), true, 'the mailroom keeps its lease');
@@ -1003,41 +1008,55 @@ describe('doctor changes nothing', { skip: SKIP }, () => {
     }
   });
 
-  test('nothing set up: not set up, run heyfleet setup --harness; no folder made', async (t) => {
+  test('nothing set up: says not set up in plain words without ordering heyfleet setup; no folder made', async (t) => {
     const w = world(t);
     const d = await doctor(w.deps());
     assert.equal(d.ok, false);
     assert.deepEqual(d.harnesses, []);
     assert.equal(d.problems.length, 1);
-    assert.equal(d.problems[0], 'not set up: run heyfleet setup --harness <harness>', 'no install line: who runs doctor has the command');
+    assert.match(d.problems[0], /^not set up\b/i, d.problems[0]);
+    assert.match(d.problems[0], PLAIN_SETUP_RETRY, d.problems[0]);
+    assertNoCliOrder(d.problems[0], 'doctor nothing set up');
     assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
     assert.deepEqual(w.google.calls, []);
   });
 
-  test('a harness given but not set up: names run heyfleet setup --harness codex; no folder made', async (t) => {
+  test('a harness given but not set up: says not set up for codex in plain words without ordering heyfleet setup; no folder made', async (t) => {
     const w = world(t);
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, false);
-    assert.ok(d.problems.some((p) => p.endsWith('not set up: run heyfleet setup --harness codex')), d.problems.join('\n'));
+    assert.ok(
+      d.problems.some((p) => /not set up/i.test(p) && /codex/i.test(p) && PLAIN_SETUP_RETRY.test(p)),
+      d.problems.join('\n'),
+    );
+    assertNoCliOrders(d.problems, 'doctor harness not set up');
     assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
   });
 
-  test('store.db missing: doctor does not create it', async (t) => {
+  test('store.db missing: doctor does not create it and orders no CLI command', async (t) => {
     const { w, dir } = await setUp(t);
     for (const f of fs.readdirSync(dir).filter((f) => f.startsWith('store.db'))) fs.rmSync(path.join(dir, f));
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, false);
+    assertNoCliOrders(d.problems, 'doctor missing store');
     assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith('store.db')), []);
   });
 
-  test('identity.json at 0644: reported, left at 0644, the other checks still run', async (t) => {
+  test('identity.json at 0644: reported as readable by others with owner-only 600 advice and no chmod command, left at 0644, the other checks still run', async (t) => {
     const { w, dir } = await setUp(t);
     const file = path.join(dir, 'identity.json');
     fs.chmodSync(file, 0o644);
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, false);
     const h = d.harnesses[0];
-    assert.equal(check(h, 'identity').ok, false);
+    const idCheck = check(h, 'identity');
+    assert.equal(idCheck.ok, false);
+    assert.ok(idCheck.text.includes('identity.json'), idCheck.text);
+    assert.match(idCheck.text, /read(?:able)? by others/i, idCheck.text);
+    assert.match(idCheck.text, /\bowner[-\s]*only\b|\bonly\s+(?:the\s+)?(?:owner|you)\b/i, idCheck.text);
+    assert.match(idCheck.text, /\b0?600\b/, idCheck.text);
+    assert.doesNotMatch(idCheck.text, /delet|remov|\brm\b|erase/i, idCheck.text);
+    assertNoCliOrder(idCheck.text, 'doctor 0644 identity');
     assert.equal(modeOf(file), 0o644, 'the mode is reported, not fixed');
     assert.ok(check(h, 'inbox'), 'the checks go on');
     assert.equal(check(h, 'inbox').ok, true);
@@ -1065,10 +1084,11 @@ describe('doctor finds what is missing or wrong (harness-plugins "Setup and doct
     assert.match(text, /missing/i);
     assert.match(text, /deleted/i);
     assert.doesNotMatch(text, /expired/i);
-    assert.ok(text.includes('heyfleet setup --harness codex'), `names the setup command: ${text}`);
+    assert.match(text, PLAIN_SETUP_RETRY, `says to set up again in plain words: ${text}`);
+    assertNoCliOrder(text, 'doctor missing subscription');
   }
 
-  test('a missing inbox (it was deleted): read again for existsWaitMs, then reported with run setup', async (t) => {
+  test('a missing inbox (it was deleted): read again for existsWaitMs, then reported in plain words without a CLI command', async (t) => {
     const { w, r, h } = await doctorAfter(t, (w, r) => w.google.remove(`inbox-${r.id}`));
     const c = check(h, 'inbox');
     assert.equal(c.ok, false);
@@ -1206,7 +1226,7 @@ describe('an immediate retry must not say already set up with no card published'
     return { w, dir: w.dir('codex'), file: path.join(w.dir('codex'), 'store.db') };
   }
 
-  test('a crashed holder (lease row with a recent heartbeat, never released): not ok, incomplete, run setup again, nothing published', async (t) => {
+  test('a crashed holder (lease row with a recent heartbeat, never released): not ok, incomplete, plain setup retry without CLI order, nothing published', async (t) => {
     const { w, file } = await stoppedBeforeCard(t);
     setLeaseRow(file, { holder: 'crashed-mailroom', heartbeat: Date.now() });
     const mark = w.google.mark();
@@ -1214,7 +1234,8 @@ describe('an immediate retry must not say already set up with no card published'
     const r = await run(w, { leaseWaitMs: 50, leasePollMs: 10 });
     assert.equal(r.ok, false);
     assert.equal(r.incomplete, true);
-    assert.ok(someProblem(r, 'run setup again'), JSON.stringify(r.problems));
+    assert.ok(someProblem(r, PLAIN_SETUP_RETRY), JSON.stringify(r.problems));
+    assertNoCliOrders(r.problems, 'crashed holder lease timeout');
     assert.notEqual(r.alreadySetUp, true, 'never already set up');
     assert.deepEqual(w.google.ops(w.google.since(mark), 'publish'), []);
     const sleeps = w.sleeps.slice(sleepsBefore);
@@ -1296,6 +1317,13 @@ describe('setup refuses each wrong existing subscription before writing', { skip
         assertRefusedBeforeWrites(w, r, { mark, firstRun: false });
         assert.deepEqual(snapshot(w.home), before, 'every file keeps its bytes and mode');
         assert.ok(someProblem(r, name, c.word), JSON.stringify(r.problems));
+        assertNoCliOrders(r.problems, `setup wrong ${kind} (${c.what})`);
+        if (kind === 'inbox') {
+          assert.ok(
+            r.problems.some((p) => /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i.test(p)),
+            `wrong inbox subscription must warn deletion loses waiting inbox mail: ${JSON.stringify(r.problems)}`,
+          );
+        }
       });
     }
   }
@@ -1343,6 +1371,16 @@ describe('doctor reports each wrong subscription', { skip: SKIP }, () => {
         const ch = check(d.harnesses[0], checkName);
         assert.equal(ch.ok, false);
         assert.ok(wordMatch(ch.text, c.word), `${checkName}: ${ch.text}`);
+        assert.ok(ch.text.includes(`${kind}-${r.id}`), `doctor names ${kind}-${r.id}: ${ch.text}`);
+        assert.ok(ch.text.includes(PROJECT), `doctor names ${PROJECT}: ${ch.text}`);
+        assertNoCliOrder(ch.text, `doctor wrong ${kind} (${c.what})`);
+        if (kind === 'inbox') {
+          assert.match(
+            ch.text,
+            /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
+            `doctor wrong inbox must warn deletion loses waiting inbox mail: ${ch.text}`,
+          );
+        }
       });
     }
   }
@@ -1405,7 +1443,8 @@ describe('the last publish is recorded apart from config.json', { skip: SKIP }, 
     const c = check(d.harnesses[0], 'card');
     assert.equal(c.ok, false);
     assert.ok(c.text.includes('proj-a'), `says what was last published: ${c.text}`);
-    assert.match(c.text, /setup/);
+    assert.match(c.text, PLAIN_SETUP_RETRY, c.text);
+    assertNoCliOrder(c.text, 'doctor card project mismatch');
     assert.equal(check(d.harnesses[0], 'inbox').ok, true, 'the subscriptions in proj-b are there');
   });
 
@@ -1420,7 +1459,8 @@ describe('the last publish is recorded apart from config.json', { skip: SKIP }, 
     const c = check(d.harnesses[0], 'card');
     assert.equal(c.ok, false);
     assert.ok(c.text.includes('alice/mac-mini/codex'), `says what was last published: ${c.text}`);
-    assert.match(c.text, /setup/);
+    assert.match(c.text, PLAIN_SETUP_RETRY, c.text);
+    assertNoCliOrder(c.text, 'doctor card person mismatch');
   });
 
   test('after the failed publish, the next setup publishes the changed person', async (t) => {

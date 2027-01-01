@@ -23,6 +23,7 @@ import {
   snapshot,
   sink,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder } from './helpers/cli-diagnostics.js';
 import { A, B, T0, NOW, HOUR, certs, notice, befriend, fakePubSub } from './helpers/messages.js';
 
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
@@ -289,6 +290,7 @@ describe('CLI setup: --fallback, TTY prompt, non-TTY notice, and usage', { skip:
     assert.ok(res.outLines.includes('fallback: main'), res.out);
     assert.match(res.out, /main/, res.out);
     assert.ok(res.out.includes('--fallback'), `mentions --fallback to change it: ${res.out}`);
+    assertNoCliOrder(res.out + res.err, 'cli setup non-TTY default fallback');
     assert.equal(readJson(path.join(w.dir('codex'), 'config.json')).fallback, 'main');
   });
 
@@ -439,6 +441,7 @@ describe('partial/incomplete setup after writing default main preserves fallback
     assert.equal(res.code, 1, res.out + res.err);
     assert.ok(res.err.includes('main'), `stderr names main: ${res.err}`);
     assert.ok(res.err.includes('--fallback'), `stderr names --fallback: ${res.err}`);
+    assertNoCliOrder(res.out + res.err, 'cli incomplete setup default fallback');
   });
 
   test('contrast: phase-1 refusal before config.json is written sets no fallbackDefaulted and prints no --fallback note on stderr', async (t) => {
