@@ -718,6 +718,9 @@ test('9. order: a tick while a panel_change is held calls no panel_state until t
   clock.advance(LOOK_WAIT_MS - 40);
   await waitForSettled(heldDraw, 'held pane draw at LOOK_WAIT_MS');
   assert.equal(srv.held.length, 1, 'pane draw returned on LOOK_WAIT_MS expiry while panel_state is still held');
+  clock.advance(40);
+  await drainUnheld(s, srv);
+  assert.equal(reads(s), before + 1, 'no second panel_state at or after LOOK_WAIT_MS expiry while one is in flight');
   srv.release('panel_state');
   await drainUnheld(s, srv);
   assert.ok(reads(s) <= before + 2, `no run of reads after it: ${reads(s) - before}`);
