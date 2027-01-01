@@ -27,6 +27,7 @@ import { friendCode } from '../../core/friend-code.js';
 import { SKIP, ROBOT, DAY, sink } from './helpers/setup-fakes.js';
 import { identity } from './helpers/messages.js';
 import { connectHome, editConfig, pairOf, assertNames } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { afterFriendWrites, insideOneLook, rotateInChild, setupInChild, harnessOf } from './helpers/stop-points.js';
 
 const T = { timeout: 120_000, skip: SKIP };
@@ -252,7 +253,10 @@ describe('config.json without an account', () => {
         assert.equal(seen.harnesses[0].checks.find((c) => c.name === 'config').ok, false, 'set-up: doctor refuses this config');
         const r = run(h);
         assert.deepEqual(r.left.map((l) => [l.harness, l.reason]), [[CX, 'setup']], JSON.stringify(r.pairs));
-        assertNames(r.left[0].text, 'heyfleet setup --harness codex');
+        assertNames(r.left[0].text, CX, 'connect the apps again');
+        assert.match(r.left[0].text, /\bsetup has not finished\b/i, r.left[0].text);
+        assert.match(r.left[0].text, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, r.left[0].text);
+        assert.doesNotMatch(r.left[0].text, FORBIDDEN_CLI, r.left[0].text);
         assert.equal(h.rowOf(CC, CX), null);
         h.assertFriends(CC, OR);
       });
@@ -441,7 +445,9 @@ describe('errors quote nothing that was read', () => {
     fs.writeFileSync(h.configFile(OR), `${ACCOUNT} is no JSON`);
     const r = await cli(h, ['connect']);
     quotesNothing(r);
-    assert.ok(r.out.includes('heyfleet setup --harness orca'), `the damaged config is named: ${r.out}`);
+    assert.match(r.out, /orca: left out:.*setup has not finished/i, `the damaged config is named: ${r.out}`);
+    assert.match(r.out, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, r.out);
+    assert.doesNotMatch(r.out, FORBIDDEN_CLI, r.out);
     assert.ok([0, 1].includes(r.code));
     const offered = await cli(h, ['setup', '--harness', CX, '--fallback', 'main']);
     quotesNothing(offered);

@@ -32,6 +32,7 @@ import { identity, certs } from './helpers/messages.js';
 import { idText } from './helpers/peers.js';
 import { waitFor } from './helpers/procs.js';
 import { connectHome, editConfig, pairOf, outcomes, assertNames } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { afterFriendWrites, duringFriendWrites, failIdentitySwitch, harnessOf } from './helpers/stop-points.js';
 
 const T = { timeout: 60_000, skip: SKIP };
@@ -600,20 +601,27 @@ describe('an ask that is not sent yet is cancelled when connect makes the friend
 
 describe('identities that are left out', () => {
   // codex is broken, claude-code and orca are not.
-  async function leftOut(t, spoil, { reason, command, home = connectHome(t) }) {
+  async function leftOut(t, spoil, { reason, check, home = connectHome(t) }) {
     const h = home;
     if (!fs.existsSync(h.dir(CC))) await h.installAll(CC, CX, OR);
     await spoil(h);
     const r = run(h);
     assert.deepEqual(r.left.map((l) => [l.harness, l.reason]), [[CX, reason]], JSON.stringify(r));
-    assertNames(r.left[0].text, command);
-    assert.ok(!r.left[0].text.includes('heyfleet connect'), `no command for the user to connect (2026-12-25): ${r.left[0].text}`);
+    check(r.left[0].text);
+    assert.doesNotMatch(r.left[0].text, FORBIDDEN_CLI, `no CLI command to type: ${r.left[0].text}`);
     assert.deepEqual(outcomes(r), { 'claude-code+orca': 'connected' }, 'the other identities are still connected');
     h.assertFriends(CC, OR);
     assert.equal(h.dump(CC).friends.length, 1, 'claude-code got no friend but orca');
     return { h, r };
   }
-  const SETUP = { reason: 'setup', command: 'run heyfleet setup --harness codex, then connect the apps again' };
+  const SETUP = {
+    reason: 'setup',
+    check(text) {
+      assertNames(text, CX, 'connect the apps again');
+      assert.match(text, /\bsetup has not finished\b/i, text);
+      assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, text);
+    },
+  };
   const write = (name, text) => (h) => fs.writeFileSync(path.join(h.dir(CX), name), text);
   const remove = (name) => (h) => fs.rmSync(path.join(h.dir(CX), name));
 
@@ -674,7 +682,14 @@ describe('identities that are left out', () => {
     h.assertFriends(CC, CX);
   });
 
-  const ROTATE = { reason: 'rotation', command: 'run heyfleet rotate --harness codex, then connect the apps again' };
+  const ROTATE = {
+    reason: 'rotation',
+    check(text) {
+      assertNames(text, CX, 'connect the apps again');
+      assert.match(text, /\b(?:key\s+rotation|rotate)\s+has not finished\b/i, text);
+      assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b.*\brotat/i, text);
+    },
+  };
 
   test('left out, rotate not finished: it stopped before the new keys were in place; after rotate is run again the next run connects', T, async (t) => {
     const { h, r } = await leftOut(t, async (home) => {
@@ -718,7 +733,14 @@ describe('identities that are left out', () => {
     const { h, r } = await leftOut(t, (home) => {
       for (const name of fs.readdirSync(home.dir(CX))) if (name.startsWith('store.db')) fs.rmSync(path.join(home.dir(CX), name));
       fs.writeFileSync(home.file(CX), garbage);
-    }, { reason: 'unreadable', command: CX });
+    }, {
+      reason: 'unreadable',
+      check(text) {
+        assertNames(text, CX);
+        assert.match(text, /\bstore could not be read\b/i, text);
+        assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, text);
+      },
+    });
     assert.equal(r.ok, false);
     assert.equal(fs.readFileSync(h.file(CX), 'utf8'), garbage);
   });

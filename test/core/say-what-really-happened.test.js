@@ -105,6 +105,7 @@ import {
 } from './helpers/peers.js';
 import { waitFor } from './helpers/procs.js';
 import { connectHome, editConfig, pairOf, outcomes, assertNames } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { insideOneLook } from './helpers/stop-points.js';
 
 const ENDPOINT = 'http://pubsub.test.invalid';
@@ -2047,9 +2048,10 @@ describe('validProject exported and enforced in rotate and connect', { skip: SKI
 
         const text = r.left[0].text;
         assert.ok(text.startsWith('codex: left out:'), `must start with "codex: left out:": ${text}`);
-        assertNames(text, 'run heyfleet setup --harness codex --project <id>, then connect the apps again');
-        assert.ok(!text.includes('heyfleet connect'), text);
-        assert.match(text, /project/i, text);
+        assertNames(text, CX, 'connect the apps again');
+        assert.match(text, /\binvalid Google Cloud project ID\b/i, text);
+        assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\b(?:update|fix|set|change)\b.*\bproject\b/i, text);
+        assert.doesNotMatch(text, FORBIDDEN_CLI, `must not name any CLI command: ${text}`);
         assert.ok(!text.includes(String(bad)), `must NOT quote raw invalid project value "${bad}": ${text}`);
         assert.ok(!text.includes(OWNER), `must NOT leak owner account: ${text}`);
         assertNoSecret(text, cxMe.identity, 'connect left-out text');

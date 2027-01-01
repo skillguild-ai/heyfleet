@@ -20,7 +20,7 @@ import { friendCode } from '../../core/friend-code.js';
 import { cardKeys } from '../../core/directory.js';
 
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
-import { notSetUp } from './helpers/not-set-up.js';
+import { assertNotSetUp } from './helpers/not-set-up.js';
 import { fakeGoogle } from './helpers/google.js';
 import {
   setup as setupReceive,
@@ -442,7 +442,6 @@ test('tool server started before setup answers "not set up" even after setup run
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const harness = 'claude-code';
-  const expectedNotSetUp = notSetUp(harness);
 
   const google = fakeGoogle({ emptyWaitMs: 10 });
   const firstStreams = mcpStreams();
@@ -470,10 +469,7 @@ test('tool server started before setup answers "not set up" even after setup run
     for (const [name, args] of calls) {
       const res = await firstClient.call(name, args);
       assert.equal(res.isError, true, `${name} before setup must return isError: true`);
-      assert.ok(
-        resultText(res).includes(expectedNotSetUp),
-        `${name} before setup must include "${expectedNotSetUp}", got: ${resultText(res)}`,
-      );
+      assertNotSetUp(resultText(res), harness, `${name} before setup`);
     }
 
     // Write setup files while the first tool server is still running.
@@ -491,10 +487,7 @@ test('tool server started before setup answers "not set up" even after setup run
         true,
         `${name} on still-running server must keep returning isError: true after setup`,
       );
-      assert.ok(
-        resultText(stillNotSetUp).includes(expectedNotSetUp),
-        `${name} on still-running server must keep reporting "${expectedNotSetUp}", got: ${resultText(stillNotSetUp)}`,
-      );
+      assertNotSetUp(resultText(stillNotSetUp), harness, `${name} on still-running server`);
     }
   } finally {
     firstClient.end();

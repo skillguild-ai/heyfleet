@@ -29,6 +29,7 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { LAST_MAIL, CLOSE } from '../../core/helpers/answers.js';
+import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import {
   A, HOUR, notice, KQ_ID, HELPER_ID, HOME_S, HELPER_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore, orcaDir,
@@ -141,7 +142,11 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
   ]);
 });
 
-test('on a home that is not set up the mailroom does not start, and its log line names the setup only', async (t) => {
+test('on a home that is not set up the mailroom does not start, and its error says plain not set up with no CLI command', async (t) => {
   const s = scratch(t, 'orca-room-bare-');
-  await assert.rejects(startOrcaMailroom({ home: s.dir, certs, log: () => {} }), { message: 'not set up: run heyfleet setup --harness orca' });
+  await assert.rejects(startOrcaMailroom({ home: s.dir, certs, log: () => {} }), (error) => {
+    assert.match(error.message, /\bnot set up\b/i, error.message);
+    assert.doesNotMatch(error.message, FORBIDDEN_CLI, error.message);
+    return true;
+  });
 });

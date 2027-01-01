@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { AGENT_SETUP_URL } from '../core/helpers/not-set-up.js';
 import { PLUGIN_DIR } from './helpers.js';
 import {
   loadMod, engine, isPassed, allText, buttonsOf, inputsOf, textLinesOf, result, errorResult, press, fire, pause, drawWith, AGENT_TOOL,
@@ -29,7 +30,7 @@ import {
 const PANE = 'heyfleet-panel';
 const AT_ONCE_LINE =
   'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time.';
-const NOT_SET_UP = 'not set up: this app still needs heyfleet setup --harness claude-code (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)';
+const NOT_SET_UP = `not set up: Heyfleet is not set up for Claude yet; ask your agent to set it up (agents: follow ${AGENT_SETUP_URL} only if the user asks)`;
 const C1 = '5f0c2a1e-0000-4000-8000-0000000000c1';
 const C2 = '5f0c2a1e-0000-4000-8000-0000000000c2';
 const CODE_ME = 'A'.repeat(52);

@@ -38,7 +38,7 @@ import { listUnread } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { notSetUp } from '../../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../../core/helpers/not-set-up.js';
 import { fakeHolder } from '../../core/helpers/peers.js';
 import {
   KQ_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
@@ -48,7 +48,6 @@ import {
 
 const ADDRESS = 'owner/mac-a/orca';
 const B_KQ = 'owner/mac-b/codex/kq-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
-const NOT_SET_UP = notSetUp('orca');
 // After the first round of live checks (2026-12-26), Orca lists the three
 // choice tools beside the five tools.
 const ON_TOOLS = [...TOOL_NAMES, 'choice_press', 'choice_state', 'show_choice'].sort();
@@ -116,7 +115,7 @@ test('the five tools and the three choice tools are listed; not set up, each cal
     for (const [tool, args] of [['whoami', {}], ['whoami', { bot: 'kq' }], ['send', { to: B_KQ, body: 'x' }], ['inbox', {}], ['friends', {}]]) {
       const r = await client.call(tool, args);
       assert.equal(r.isError, true, `${tool}: isError`);
-      assert.equal(textOf(r), NOT_SET_UP, tool);
+      assertNotSetUp(textOf(r), 'orca', tool);
     }
   } finally {
     client.end();

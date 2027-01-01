@@ -17,6 +17,7 @@ import { withServers, STEADY } from './copilot/server-helpers.js';
 import { startCodexToolServer } from '../../plugins/codex/scripts/server.js';
 import { APP_CODEX, TOKENS } from './codex/helpers.js';
 import { certs } from '../core/helpers/messages.js';
+import { APP_NAME, FORBIDDEN_CLI } from '../core/helpers/not-set-up.js';
 import { scratch, waitFor } from '../core/helpers/procs.js';
 import { appHome, assertNothingPrivate, countBrokenCommits, BROKEN_WRITE, QUOTE } from './app-home.js';
 
@@ -61,8 +62,21 @@ const recorder = () => {
   return { written, stderr: { write: (text) => written.push(String(text)) } };
 };
 
-const lineOf = (harness, what) =>
-  `heyfleet tool server: ${what}: ${BROKEN_WRITE}. If notices do not arrive, run heyfleet doctor --harness ${harness}\n`;
+function assertProblemLines(lines, harness, whats) {
+  assert.equal(lines.length, whats.length, `expected ${whats.length} line(s), got:\n${lines.join('')}`);
+  const app = APP_NAME[harness] ?? harness;
+  const remaining = [...lines];
+  for (const what of whats) {
+    const prefix = `heyfleet tool server: ${what}: ${BROKEN_WRITE}.`;
+    const idx = remaining.findIndex((l) => l.startsWith(prefix));
+    assert.ok(idx >= 0, `expected "${prefix}" in:\n${lines.join('')}`);
+    const [line] = remaining.splice(idx, 1);
+    assert.equal(line.indexOf('\n'), line.length - 1, `one line: ${JSON.stringify(line)}`);
+    assert.ok(line.includes(app), `names ${app}: ${line}`);
+    assert.match(line, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, line);
+    assert.doesNotMatch(line, FORBIDDEN_CLI, `no CLI command: ${line}`);
+  }
+}
 
 for (const harness of ['codex', 'copilot']) {
   describe(`${harness}: each round of waking chats fails`, () => {
@@ -74,7 +88,7 @@ for (const harness of ['codex', 'copilot']) {
         const failed = countBrokenCommits(server.mailroom.lease);
         await waitFor(() => failed() >= ROUNDS, { timeoutMs: LONG, what: `${ROUNDS} failed rounds` });
         assert.deepEqual(woken(), [], 'set-up: no wake went out');
-        assert.deepEqual(written, [lineOf(harness, 'waking chats failed')]);
+        assertProblemLines(written, harness, ['waking chats failed']);
         for (const line of written) assertNothingPrivate(line, w.home);
 
         w.repairWrites('attempts');
@@ -115,7 +129,7 @@ for (const harness of ['codex', 'copilot']) {
         await waitFor(() => failed() >= ROUNDS, { timeoutMs: LONG, what: `${ROUNDS} failed rounds` });
       });
       ours.mock.restore();
-      assert.deepEqual(written.filter((text) => text.includes('heyfleet')), [lineOf(harness, 'waking chats failed')]);
+      assertProblemLines(written.filter((text) => text.includes('heyfleet')), harness, ['waking chats failed']);
     });
 
     test('the mailroom fails for the same reason: a line of its own, so that both are known', T, async (t) => {
@@ -126,7 +140,7 @@ for (const harness of ['codex', 'copilot']) {
       await withServers(async (open, openWith) => {
         await START[harness](open, openWith, w, { stderr });
         await waitFor(() => written.length >= 2, { timeoutMs: 5000, what: 'the second line' });
-        assert.deepEqual([...written].sort(), [lineOf(harness, 'the mailroom has a problem'), lineOf(harness, 'waking chats failed')]);
+        assertProblemLines(written, harness, ['the mailroom has a problem', 'waking chats failed']);
       });
     });
   });

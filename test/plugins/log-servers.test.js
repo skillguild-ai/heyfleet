@@ -27,7 +27,7 @@ import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
-import { notSetUp } from '../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -101,12 +101,12 @@ for (const harness of HARNESSES) {
     fs.mkdirSync(home);
     const google = fakeGoogle({ emptyWaitMs: 20 });
     const client = await serve(t, harness, home, { pubsub: google.client(`${harness}-bare`) });
-    assert.equal(textOf(await client.call('inbox', {})), notSetUp(harness), 'set-up: the server is not set up');
+    assertNotSetUp(textOf(await client.call('inbox', {})), harness, 'set-up: the server is not set up');
     assertLogDefinition((await client.request('tools/list')).result.tools, harness);
     for (const args of [{}, { from: 'owner/mac-b/codex' }, { id: '0'.repeat(32) }]) {
       const r = await client.call('log', args);
       assert.equal(r.isError, true, `${harness} ${JSON.stringify(args)}: isError`);
-      assert.equal(textOf(r), notSetUp(harness), harness);
+      assertNotSetUp(textOf(r), harness, harness);
     }
   });
 }

@@ -15,7 +15,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { googleCerts } from '../../core/account-proof.js';
 import { loadOrCreateIdentity, readIdentity } from '../../core/identity.js';
 import { PubSubError, topicsReader } from '../../core/pubsub.js';
+import { LOGIN_PROBLEM } from '../../core/login.js';
 import * as toolServer from '../../core/tool-server.js';
+import { APP_NAME, FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { scratch } from './helpers/procs.js';
 
 // Loaded in each test: a missing module fails its own tests only.
@@ -152,22 +154,36 @@ describe('problemLines({ what, from }): what failed, and which program writes', 
     report(error);
     return lines;
   };
+  const assertProblemLine = (lines, { from, what, harness }) => {
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    const [line] = lines;
+    const app = APP_NAME[harness] ?? harness;
+    assert.equal(line.indexOf('\n'), line.length - 1, `one line: ${JSON.stringify(line)}`);
+    assert.ok(line.startsWith(`${from}: ${what}: pull inbox-abc: HTTP 403 PERMISSION_DENIED.`), line);
+    assert.match(line, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, line);
+    assert.ok(line.includes(app), `names ${app}: ${line}`);
+    assert.doesNotMatch(line, FORBIDDEN_CLI, `no CLI command: ${line}`);
+  };
 
   test('the words given stand in the line', () => {
-    assert.deepEqual(linesOf({ what: 'waking chats failed' }), [
-      'heyfleet tool server: waking chats failed: pull inbox-abc: HTTP 403 PERMISSION_DENIED. If notices do not arrive, run heyfleet doctor --harness codex\n',
-    ]);
+    assertProblemLine(linesOf({ what: 'waking chats failed' }), { from: 'heyfleet tool server', what: 'waking chats failed', harness: 'codex' });
   });
 
   test('the program given begins the line', () => {
-    assert.deepEqual(linesOf({ harness: 'orca', from: 'heyfleet mailroom' }), [
-      'heyfleet mailroom: the mailroom has a problem: pull inbox-abc: HTTP 403 PERMISSION_DENIED. If notices do not arrive, run heyfleet doctor --harness orca\n',
-    ]);
+    assertProblemLine(linesOf({ harness: 'orca', from: 'heyfleet mailroom' }), { from: 'heyfleet mailroom', what: 'the mailroom has a problem', harness: 'orca' });
   });
 
-  test('left out, it is the mailroom of a tool server, as before', () => {
-    assert.deepEqual(linesOf({}), [
-      'heyfleet tool server: the mailroom has a problem: pull inbox-abc: HTTP 403 PERMISSION_DENIED. If notices do not arrive, run heyfleet doctor --harness codex\n',
-    ]);
+  test('left out, it is the mailroom of a tool server, as before; unknown harness falls back to its own name', () => {
+    assertProblemLine(linesOf({}), { from: 'heyfleet tool server', what: 'the mailroom has a problem', harness: 'codex' });
+    assertProblemLine(linesOf({ harness: 'copilot' }), { from: 'heyfleet tool server', what: 'the mailroom has a problem', harness: 'copilot' });
+    assertProblemLine(linesOf({ harness: 'custom-app' }), { from: 'heyfleet tool server', what: 'the mailroom has a problem', harness: 'custom-app' });
   });
+});
+
+test('LOGIN_PROBLEM stays unchanged and still names gcloud auth login', () => {
+  assert.equal(
+    LOGIN_PROBLEM,
+    'notices do not travel: the Google login of gcloud ran out or cannot be read; the user should run gcloud auth login',
+  );
+  assert.ok(LOGIN_PROBLEM.includes('gcloud auth login'));
 });

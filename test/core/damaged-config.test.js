@@ -16,11 +16,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { main } from '../../core/cli.js';
-import { CONFIG_UNREADABLE, requireTopics } from '../../core/pubsub.js';
+import { CONFIG_UNREADABLE, requireTopics, topicsReader } from '../../core/pubsub.js';
 import { identityReader, readIdentity } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { readSetup, readSetupConfig, startToolServer } from '../../core/tool-server.js';
 import { createTools } from '../../core/tools.js';
+import { APP_NAME, FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import {
   ACCOUNT, BAD_TOPICS, IDENTITY_DAMAGED, LACKS, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP,
   assertQuotesNothing, configOf, damageIdentity, piecesIn, setUpDir, whole,
@@ -125,42 +126,99 @@ describe('startProblem: what a program says that cannot start', () => {
     return startProblem;
   };
 
-  test('config.json: the safe words with one full stop, and doctor for that harness', async () => {
+  test('config.json: the safe words with one full stop, asking the agent to check status for the app (all harnesses + unknown fallback)', async () => {
     const startProblem = await load();
     const unreadable = Object.assign(new Error(NOT_READABLE), { code: CONFIG_UNREADABLE });
-    assert.equal(startProblem(unreadable, 'orca'), `${NOT_READABLE}. Run heyfleet doctor --harness orca`);
+    for (const [harness, app] of [...Object.entries(APP_NAME), ['custom-app', 'custom-app']]) {
+      const msg = startProblem(unreadable, harness);
+      assert.equal(msg, `${NOT_READABLE}. Ask your agent to check Heyfleet's status for ${app}`);
+      assert.doesNotMatch(msg, FORBIDDEN_CLI, msg);
+    }
     const same = thrownBy(() => requireTopics(JSON.parse(BAD_TOPICS['the same topic twice'](H))));
     same.code = CONFIG_UNREADABLE;
-    assert.equal(startProblem(same, H), 'config.json: messagesTopic and directoryTopic must be different topics. Run heyfleet doctor --harness codex');
+    const sameMsg = startProblem(same, H);
+    assert.equal(sameMsg, "config.json: messagesTopic and directoryTopic must be different topics. Ask your agent to check Heyfleet's status for Codex");
+    assert.doesNotMatch(sameMsg, FORBIDDEN_CLI, sameMsg);
   });
 
-  test('identity.json: the safe words without its folder, and doctor for that harness', async (t) => {
+  test('identity.json: the safe words without its folder, asking the agent to check status for that app', async (t) => {
     const startProblem = await load();
     const { dir } = scratch(t, 'damaged-config-');
     setUpDir(dir, whole(H));
     damageIdentity(dir);
     const error = thrownBy(() => readIdentity(dir));
     assert.ok(error.message.includes(dir), 'set-up: its message holds the folder');
-    assert.equal(startProblem(error, 'orca'), `${IDENTITY_DAMAGED}. Run heyfleet doctor --harness orca`);
+    const msg = startProblem(error, 'orca');
+    assert.equal(msg, `${IDENTITY_DAMAGED}. Ask your agent to check Heyfleet's status for Orca`);
+    assert.ok(!msg.includes(dir), msg);
+    assert.doesNotMatch(msg, FORBIDDEN_CLI, msg);
   });
 
   test('any other error: its message, as before', async () => {
     const startProblem = await load();
-    const error = new Error('not set up: run heyfleet setup --harness orca');
+    const error = new Error('something else went wrong');
     assert.equal(startProblem(error, 'orca'), error.message);
   });
 });
 
-test('createTools: whoami, and an add, with a damaged identity.json throw the safe words', async (t) => {
+test('createTools: whoami, add, and panel_state with a damaged identity.json report the safe words with no CLI command', async (t) => {
   const s = scratch(t, 'damaged-config-');
   setUpDir(s.dir, whole(H));
   const store = openStore(path.join(s.dir, 'store.db'));
   s.onCleanup(() => store.close());
   const tools = createTools({ store, identity: identityReader(s.dir), address: 'owner/mac-a/orca', account: ACCOUNT });
   damageIdentity(s.dir);
-  const wanted = { name: 'Error', message: `${IDENTITY_DAMAGED}. Run heyfleet doctor --harness orca` };
+  const expectedMsg = `${IDENTITY_DAMAGED}. Ask your agent to check Heyfleet's status for Orca`;
+  const wanted = { name: 'Error', message: expectedMsg };
   await assert.rejects(async () => tools.whoami({}, {}), wanted);
   await assert.rejects(async () => tools.friends({ action: 'add', code: 'A'.repeat(52) }), wanted);
+  const panel = await tools.panel_state();
+  assert.equal(panel.state.code, null);
+  assert.equal(panel.state.codeProblem, expectedMsg);
+  assert.doesNotMatch(panel.state.codeProblem, FORBIDDEN_CLI, panel.state.codeProblem);
+});
+
+test('createTools: whoami, send, and panel_state with a damaged config.json tell the user to ask their agent to check status and restart (no CLI command, nothing quoted); CONFIG_CHANGED keeps restart advice', async (t) => {
+  const s = scratch(t, 'damaged-config-');
+  const initial = configOf('claude-code');
+  setUpDir(s.dir, JSON.stringify(initial));
+  const store = openStore(path.join(s.dir, 'store.db'));
+  s.onCleanup(() => store.close());
+  const tools = createTools({
+    store,
+    identity: identityReader(s.dir),
+    address: 'owner/mac-a/claude-code',
+    account: ACCOUNT,
+    checkConfig: topicsReader(s.dir, initial),
+  });
+  const assertDamagedConfigMsg = (text, label) => {
+    assert.match(text, /\bconfig\.json\b/i, `${label}: ${text}`);
+    assert.match(text, /\b(?:could not be read|unreadable|invalid)\b/i, `${label}: ${text}`);
+    assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, `${label}: ${text}`);
+    assert.match(text, /\bquit Claude and open it again\b/i, `${label}: ${text}`);
+    assert.doesNotMatch(text, FORBIDDEN_CLI, `${label}: ${text}`);
+    assertQuotesNothing(text, { what: label });
+  };
+
+  fs.writeFileSync(path.join(s.dir, 'config.json'), NO_JSON['the quote before the account is missing']('claude-code'));
+  const who = await tools.whoami({}, {});
+  assert.equal(who.status, 'refused');
+  assertDamagedConfigMsg(who.text, 'whoami');
+
+  const sent = await tools.send({ from: 'kq', reply_to: 'owner/mac-a/claude-code/kq/home', to: 'owner/mac-b/codex/kq', body: 'hi' }, { chat: null });
+  assert.equal(sent.status, 'not-sent');
+  assertDamagedConfigMsg(sent.text, 'send');
+
+  const panel = await tools.panel_state();
+  assert.equal(panel.state.connected, false);
+  assert.equal(panel.state.address, null);
+  assertDamagedConfigMsg(panel.state.problem, 'panel_state');
+
+  // Contrast: CONFIG_CHANGED keeps its existing restart advice.
+  fs.writeFileSync(path.join(s.dir, 'config.json'), JSON.stringify({ ...initial, machine: 'mac-other' }));
+  const changed = await tools.whoami({}, {});
+  assert.equal(changed.status, 'refused');
+  assert.match(changed.text, /config\.json changed address \(machine\); quit Claude and open it again to restart it/, changed.text);
 });
 
 describe('a tool server that already runs', () => {
@@ -192,11 +250,11 @@ describe('a tool server that already runs', () => {
     return { dir, client, lines };
   }
 
-  test('identity.json is damaged: whoami answers with the safe words and doctor', { timeout: 60_000 }, async (t) => {
+  test('identity.json is damaged: whoami answers with the safe words asking the agent to check status (no CLI command)', { timeout: 60_000 }, async (t) => {
     const { dir, client } = await running(t);
     damageIdentity(dir);
     assert.deepEqual(await client.call('whoami'), {
-      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Run heyfleet doctor --harness ${H}` }],
+      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Ask your agent to check Heyfleet's status for Codex` }],
       isError: true,
     });
   });
@@ -208,7 +266,7 @@ describe('a tool server that already runs', () => {
     assert.ok(!before.isError, 'set-up: whoami answers');
     fs.renameSync(file, `${file}.away`);
     assert.deepEqual(await client.call('whoami'), {
-      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Run heyfleet doctor --harness ${H}` }],
+      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Ask your agent to check Heyfleet's status for Codex` }],
       isError: true,
     });
     fs.renameSync(`${file}.away`, file);
@@ -224,14 +282,22 @@ describe('a tool server that already runs', () => {
     assert.match(lines[0], /config\.json changed address \(person\); /);
   });
 
-  test('its topics cannot be used any more: the line has one full stop before its next sentence', { timeout: 60_000 }, async (t) => {
+  test('its topics cannot be used any more: the line has one full stop before its next sentence and asks the agent to check status (no CLI command)', { timeout: 60_000 }, async (t) => {
     const { dir, lines } = await running(t);
     fs.writeFileSync(path.join(dir, 'config.json'), BAD_TOPICS['a topic with a space'](H));
     await waitFor(() => lines.length > 0, { timeoutMs: 20_000, what: 'the line' });
-    assert.deepEqual(lines, [
-      'heyfleet tool server: config.json: messagesTopic must be a valid Pub/Sub topic name (3 to 255 characters starting with a letter, not goog*). ' +
-        `The mailroom stands still: run heyfleet doctor --harness ${H}\n`,
-    ]);
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    const [line] = lines;
+    assert.ok(
+      line.startsWith('heyfleet tool server: config.json: messagesTopic must be a valid Pub/Sub topic name (3 to 255 characters starting with a letter, not goog*). '),
+      line,
+    );
+    assert.ok(!line.includes('..'), line);
+    assert.match(line, /\bmailroom\b.*\b(?:stands still|stopped)\b/i, line);
+    assert.match(line, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, line);
+    assert.ok(line.includes('Codex'), line);
+    assert.equal(line.indexOf('\n'), line.length - 1, line);
+    assert.doesNotMatch(line, FORBIDDEN_CLI, line);
   });
 });
 
@@ -262,7 +328,9 @@ describe('the commands in the terminal', { skip: SKIP }, () => {
       }
       const connected = await run('connect');
       assertQuotesNothing(connected.text, { known, what: 'connect' });
-      assert.ok(connected.text.includes('heyfleet setup --harness codex'), connected.text);
+      assert.match(connected.text, /codex: left out:.*setup has not finished/i, connected.text);
+      assert.match(connected.text, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, connected.text);
+      assert.doesNotMatch(connected.text, /heyfleet setup|--harness/, connected.text);
       assert.equal(fs.readFileSync(file, 'utf8'), text(H), 'the file is left as it is');
     });
   }

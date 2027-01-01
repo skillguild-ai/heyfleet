@@ -28,6 +28,7 @@ import { idText } from '../../../core/friends.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { MINUTE, certs } from '../../core/helpers/messages.js';
 import { NO_TOKENS, PROBLEM, STEADY, gated } from '../../core/helpers/login-issue173.js';
+import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import { A, fakeOrca, orcaDir, orcaStore, writeOrcaIdentity } from './helpers.js';
 import { googleForA } from './copilot-helpers.js';
 
@@ -200,7 +201,9 @@ test('Damaged settings: the item says so within a few starts, the log has one li
   assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
   assert.equal(logs.length, 1, JSON.stringify(logs));
   assert.match(logs[0], /config\.json/);
-  assert.ok(logs[0].includes('heyfleet doctor --harness orca'), logs[0]);
+  assert.match(logs[0], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, logs[0]);
+  assert.ok(logs[0].includes('Orca'), logs[0]);
+  assert.doesNotMatch(logs[0], FORBIDDEN_CLI, logs[0]);
   fs.writeFileSync(config, good);
   damaged = false;
   await waitFor(() => updates.length > 1, { timeoutMs: LONG, what: 'the item after the repair' });

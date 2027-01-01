@@ -24,7 +24,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { waitFor, sleep } from '../../core/helpers/procs.js';
-import { notSetUp } from '../../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../../core/helpers/not-set-up.js';
 import { TOOL_NAMES } from '../codex/helpers.js';
 import { CHAT_1, CHAT_2, cliAncestry, copilotDir, setIdentity, listTree } from './helpers.js';
 import { logRecorder } from './waker-helpers.js';
@@ -151,7 +151,7 @@ test('on, with no Copilot folder: no record, and nothing created; the server sti
     await client.initialize();
     const result = await client.call('whoami', {});
     assert.equal(result.isError, true);
-    assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'));
+    assertNotSetUp(result.content.map((c) => c.text).join(''), 'copilot');
     await close();
   });
   assert.deepEqual(listTree(bare), [], 'nothing under home');
@@ -176,7 +176,7 @@ test('on, but not set up (only the Copilot folder, or only one of identity.json 
       await client.initialize();
       const result = await client.call('whoami', {});
       assert.equal(result.isError, true, name);
-      assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'), name);
+      assertNotSetUp(result.content.map((c) => c.text).join(''), 'copilot', name);
       await close();
     });
     assert.equal(fs.existsSync(serversOf(home)), false, `${name}: no servers folder`);
