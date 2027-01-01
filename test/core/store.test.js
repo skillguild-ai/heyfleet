@@ -17,7 +17,7 @@ import path from 'node:path';
 import { openStore } from '../../core/store.js';
 import * as storeModule from '../../core/store.js';
 import { idText, removeFriend } from '../../core/friends.js';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, constants } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
 import { PRE_CHAT_SCHEMA } from './helpers/pre-chat-schema.js';
@@ -226,37 +226,55 @@ test('another process can read while one holds an open write transaction', async
   assert.deepEqual(messageIds(store.db), ['m-committed', 'm-uncommitted'], 'after commit the reader sees the row');
 });
 
-// interface: the busy timeout lets a second writer wait instead of failing.
-test('a second writer waits for the first one to commit instead of failing', async (t) => {
+// interface: the busy timeout lets a second writer wait instead of failing. No
+// test sees SQLite waiting. Checked here: the store's connection is set to wait
+// 5 s, before and after its write, and the write goes through when the lock,
+// held as the write is called, is given up inside it.
+test('a second writer is set to wait 5 s, and writes when the first one commits inside its write', (t) => {
   const s = scratch(t);
   const store = open(s);
-  const writer = await s.worker({ file: store.file });
-  assert.equal(writer.startError, null, `writer could not open the store: ${JSON.stringify(writer.startError)}`);
-  const locked = await writer.request('holdWrite', { id: 'm-first' }); // commits only when told to
-  assert.equal(locked.ok, true, `writer failed: ${JSON.stringify(locked.error)}`);
+  // The first writer and a third connection, which tells whether the lock is
+  // held. Neither waits.
+  const holder = new DatabaseSync(store.file, { timeout: 0 });
+  s.onCleanup(() => holder.close());
+  const third = new DatabaseSync(store.file, { timeout: 0 });
+  s.onCleanup(() => third.close());
+  holder.exec('BEGIN IMMEDIATE');
+  insertMessage(holder, 'm-first');
 
-  // Whether the write lock is held is asked on a connection of its own, which
-  // does not wait, so the store's connection stays as openStore set it.
-  const probe = new DatabaseSync(store.file, { timeout: 0 });
-  s.onCleanup(() => probe.close());
-  assert.throws(() => probe.exec('BEGIN IMMEDIATE'), /database is locked/, 'the first writer holds the write lock');
-
-  // The write is prepared while the lock is held, and the store's connection is
-  // then set to wait for it.
+  const busyTimeout = () => Object.values(store.db.prepare('PRAGMA busy_timeout').get())[0];
   const insert = messageInsert(store.db);
-  const [waitMs] = Object.values(store.db.prepare('PRAGMA busy_timeout').get());
-  assert.ok(waitMs >= 5000, `the store waits for another writer (busy timeout ${waitMs} ms)`);
+  assert.equal(busyTimeout(), 5000, 'the store is set to wait for another writer');
 
-  // Nothing here can show that SQLite waited: the write starts the moment the
-  // commit is asked for, so the writer normally still holds the lock, and this
-  // process is blocked until it has committed.
-  const committed = writer.request('commitWrite', {}, { timeoutMs: 120_000 });
+  // An authorizer set now makes SQLite prepare the insert again inside run(),
+  // before it takes the write lock. There, once, the third connection tries for
+  // the lock and the first writer commits: the order is fixed, with no clock.
+  const found = []; // recorded in the callback, asserted after it
+  let running = false;
+  store.db.setAuthorizer((action) => {
+    if (action === constants.SQLITE_INSERT && found.length === 0) {
+      let answer = 'the lock was free';
+      try {
+        third.exec('BEGIN IMMEDIATE');
+        third.exec('ROLLBACK'); // given up at once
+      } catch (error) {
+        answer = error.message;
+      }
+      found.push({ running, answer });
+      if (holder.isTransaction) holder.exec('COMMIT');
+    }
+    return constants.SQLITE_OK;
+  });
   try {
-    assert.doesNotThrow(() => insert.run('m-second', 'unread'), 'the second write waits instead of failing');
+    running = true;
+    assert.doesNotThrow(() => insert.run('m-second', 'unread'), 'the second write does not fail');
   } finally {
-    assert.equal((await committed).ok, true);
+    running = false;
+    store.db.setAuthorizer(null);
   }
+  assert.deepEqual(found, [{ running: true, answer: 'database is locked' }], 'the lock was held inside the second write');
   assert.deepEqual(messageIds(store.db), ['m-first', 'm-second']);
+  assert.equal(busyTimeout(), 5000, 'the store is still set to wait after its write');
 });
 
 // ---- audit ----
