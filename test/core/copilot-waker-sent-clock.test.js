@@ -23,8 +23,8 @@
 // stand-in run: no program runs. The line is written out here.
 //
 // No real time decides a result (2027-01-01). The waker's cases run on mocked
-// timers (node:test mock.timers, setTimeout and setInterval): the check's timer
-// fires only on tick. A send, `session send` or the queue read that takes time
+// timers (node:test mock.timers, setTimeout and setInterval), held before the
+// store is set up: the check's timer fires only on tick. A send, `session send` or the queue read that takes time
 // waits on a gate that the test opens, so "before", "while" and "after" are
 // the order of explicit events, and "after checkAfterMs" is a tick of that
 // many mocked milliseconds. The intruder takes the lease on its first try (its
@@ -74,7 +74,11 @@ async function world(t) {
 // (setImmediate is not mocked where mock.timers is used here).
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
-// setTimeout and setInterval on a clock that moves only on tick.
+// setTimeout and setInterval on a clock that moves only on tick. A case holds
+// them before it sets up the store: the store's lease starts its renewal timer
+// when it is taken, and node:test puts the real timers back only after the
+// after hooks have released that lease, so the timer must be made and cleared
+// on the same mocked clock, or a real one stays live (2027-01-01).
 const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 
 // A promise and the function that resolves it.
@@ -183,8 +187,8 @@ test('wakeDue passes a sent callback to send', T, async (t) => {
 // ============================================================ the clock starts at the send
 
 test('the line comes about checkAfterMs after session send ended, while the queue is still being read', T, async (t) => {
-  const w = await world(t);
   holdTimers(t);
+  const w = await world(t);
   // session send itself takes mocked time here, so a clock that starts with
   // the round or with the send, and not at its end, shows (2027-01-01).
   const sendEnds = gate();
@@ -218,8 +222,8 @@ test('the line comes about checkAfterMs after session send ended, while the queu
 });
 
 test('a send that calls sent() and then waits past checkAfterMs before true: the line comes before the send returns', T, async (t) => {
-  const w = await world(t);
   holdTimers(t);
+  const w = await world(t);
   const ends = gate();
   let returned = false;
   const send = async (chat, message, options) => {
@@ -247,8 +251,8 @@ test('a send that calls sent() and then waits past checkAfterMs before true: the
 
 for (const [what, outcome] of [["'unknown'", 'unknown'], ['false', false], ['a throw', null]]) {
   test(`sent() called, then the send ends as ${what} before the timer fires: no line`, T, async (t) => {
-    const w = await world(t);
     holdTimers(t);
+    const w = await world(t);
     const ends = gate();
     const send = async (chat, message, options) => {
       options.sent();
@@ -270,8 +274,8 @@ for (const [what, outcome] of [["'unknown'", 'unknown'], ['false', false], ['a t
 }
 
 test('sent() called, then stop() while the send is still running: no line', T, async (t) => {
-  const w = await world(t);
   holdTimers(t);
+  const w = await world(t);
   const ends = gate();
   let called = false;
   const send = async (chat, message, options) => {
@@ -284,9 +288,22 @@ test('sent() called, then stop() while the send is still running: no line', T, a
   assert.equal(called, true, 'set-up: the first round, run at once, is in the send');
   t.mock.timers.tick(149);
   assert.deepEqual(w.asked, [], 'set-up: the timer has not fired yet');
-  const stopped = waker.stop();
+  // stop() gives the promise of the round that runs. It is followed with no
+  // await: once the send has ended, it must settle in promise steps alone, with
+  // no tick, and only then is it awaited, so that a stop() put off on the held
+  // clock fails an assertion and does not hang the case (2027-01-01).
+  let stopped = false;
+  let failed = false;
+  let error = null;
+  const stopping = waker.stop();
+  stopping.then(() => { stopped = true; }, (reason) => { stopped = true; failed = true; error = reason; });
+  await settled();
+  assert.equal(stopped, false, 'set-up: stop() waits for the round, whose send still runs');
   ends.open(true);
-  await stopped;
+  for (let i = 0; i < 3 && !stopped; i += 1) await settled();
+  assert.equal(stopped, true, 'stop() settles once the round has ended, with no tick');
+  if (failed) throw error;
+  await stopping;
   t.mock.timers.tick(500);
   await settled();
   assert.deepEqual(noServerLines(w.log.lines), []);
@@ -294,9 +311,9 @@ test('sent() called, then stop() while the send is still running: no line', T, a
 });
 
 test('sent() called, then the lease is lost during the send, found before the timer fires: no such line', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
   const { intruder } = intruderOn(w.s, w.ctx.file);
-  holdTimers(t);
   const ends = gate();
   let called = false;
   const send = async (chat, message, options) => {
@@ -320,8 +337,8 @@ test('sent() called, then the lease is lost during the send, found before the ti
 });
 
 test('a send that never calls sent() and resolves true: the timer starts at its return', T, async (t) => {
-  const w = await world(t);
   holdTimers(t);
+  const w = await world(t);
   const ends = gate();
   let returned = false;
   const send = async () => {

@@ -18,8 +18,9 @@
 // must not have happened yet, or that must have happened by now, comes after
 // idle(): the promise steps that are due, and a few minutes on the mocked
 // clock (node:test mock.timers, setTimeout and setInterval), so that a step
-// the code under test puts off on a timer of its own shows too. A test awaits
-// only what it has seen is sure to settle, so no break makes it hang. The real
+// the code under test puts off on a timer of its own shows too. A real child
+// must be up after the promise steps alone, with no tick. A test awaits only
+// what it has seen is sure to settle, so no break makes it hang. The real
 // children are set out above their tests.
 
 import { test } from 'node:test';
@@ -116,7 +117,11 @@ const abortListeners = (signal) => getEventListeners(signal, 'abort').length;
 // (setImmediate is not mocked where mock.timers is used here).
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
-// setTimeout and setInterval on a clock that moves only on tick.
+// setTimeout and setInterval on a clock that moves only on tick. A case with a
+// store holds them before it sets the store up: the store's lease starts its
+// renewal timer when it is taken, and node:test puts the real timers back only
+// after the after hooks have released that lease, so the timer must be made
+// and cleared on the same mocked clock, or a real one stays live (2027-01-01).
 const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 
 // All that the code under test can do by itself now, with no event from the
@@ -132,6 +137,15 @@ async function idle(t, done = () => false) {
     t.mock.timers.tick(MINUTE);
     await settled();
   }
+}
+
+// The promise steps that are due, over a few setImmediate turns, with no tick:
+// it stops as soon as done() is true. What copilotSend does before a step's
+// child starts is promise steps only, so the child must be up after this; a
+// wait on a timer before the launch then fails the assertion that follows,
+// at once (2027-01-01).
+async function promiseSteps(done) {
+  for (let i = 0; i < 3 && !done(); i += 1) await settled();
 }
 
 // ============================================================ the move
@@ -477,9 +491,11 @@ test('with a signal that is never aborted: the item is moved, and no abort liste
 // Right after the spawn the step holds this process's event loop until that
 // file is there, so any kill comes after the trap is set. The options are
 // checked before the child starts, so a wrong or missing timeout or killSignal
-// fails on an assertion, not by hanging. The test lets the code reach the step
-// with idle(), which stops at the spawn, and asserts that the child started
-// before it awaits anything of it.
+// fails on an assertion, not by hanging. The steps before the child are
+// promise steps only, so the test lets those run, with no tick, and asserts
+// that the child started before it awaits anything of it: a wait on a timer
+// before the launch fails that assertion, and nothing awaits the call that
+// waits (2027-01-01).
 //
 // The time limit is execFile's real one, at 1 ms. A real 1 ms timer set right
 // after the spawn fires after execFile's own kill, and there the test asserts
@@ -619,7 +635,7 @@ test('a real child that ignores SIGTERM and never ends: the time limit ends the 
       const a = app(steps);
       holdTimers(st);
       const sent = child.track(copilotSend(APP, { run: a.run, timeoutMs: 1 })(CHAT, OURS));
-      await idle(st, () => child.children.length > 0 || child.error !== null);
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
       if (child.error) throw child.error;
       assert.equal(child.children.length, 1, `set-up: the ${step} step started its child`);
       await child.marked;
@@ -643,7 +659,7 @@ test('a real child that ignores SIGTERM: an abort ends the queue read, and the m
       const stop = new AbortController();
       holdTimers(st);
       const sent = child.track(copilotSend(APP, { run: a.run, timeoutMs: NEVER_MS })(CHAT, OURS, { signal: stop.signal }));
-      await idle(st, () => child.children.length > 0 || child.error !== null);
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
       if (child.error) throw child.error;
       assert.equal(child.children.length, 1, `set-up: the ${step} child is up`);
       assert.deepEqual(child.kills, [], 'set-up: not killed before the abort');
@@ -744,6 +760,7 @@ test('wakeDue: a queue that cannot be read for one chat does not keep the next c
 });
 
 test('startWaker.stop() while the queue is read: the child is killed and has ended before stop() resolves; the wake counts as sent, with no log line', T, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-1', 'kq');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
@@ -751,7 +768,6 @@ test('startWaker.stop() while the queue is read: the child is killed and has end
   const a = app({ queue: child.run });
   const logged = logRecorder();
   const errors = [];
-  holdTimers(t);
   const waker = startWaker({
     store: w.store, lease: w.ctx.lease, send: copilotSend(APP, { run: a.run, timeoutMs: NEVER_MS }),
     everyMs: 20, clock: () => NOW, log: logged.log, onError: (error) => errors.push(error),
@@ -759,8 +775,9 @@ test('startWaker.stop() while the queue is read: the child is killed and has end
   // Not awaited: after a failed assertion the round may wait on a step that
   // never ends on the held clock, and it must not hold the run.
   t.after(() => { waker.stop(); });
-  // The first round, run at once: the send, then the queue read with its child up.
-  await idle(t, () => child.children.length > 0 || child.error !== null);
+  // The first round, run at once: the send, then the queue read with its child
+  // up, in promise steps alone.
+  await promiseSteps(() => child.children.length > 0 || child.error !== null);
   if (child.error) throw child.error;
   assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), READ('chat-1')], 'set-up: the queue is being read');
   assert.equal(child.children.length, 1, 'set-up: its child is up');

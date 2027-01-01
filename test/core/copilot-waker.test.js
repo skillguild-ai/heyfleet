@@ -106,19 +106,17 @@ const retries = (store, chat) => kept(store, chat).filter((r) => r.ids.length > 
 // no timer (setImmediate is not mocked where mock.timers is used here).
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
-// setTimeout and setInterval on a clock that moves only on tick.
+// setTimeout and setInterval on a clock that moves only on tick. A case with a
+// store holds them before it sets the store up: the store's lease starts its
+// renewal timer when it is taken, and node:test puts the real timers back only
+// after the after hooks have released that lease, so the timer must be made
+// and cleared on the same mocked clock, or a real one stays live (2027-01-01).
 const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 
-// Lets the code under test go on by itself until done() is true: the promise
-// steps that are due, then, a few times over, a minute on the mocked clock
-// (holdTimers first) and the promise steps that those timers lead to. No tick
-// comes once done() is true; the count bounds it, not a clock (2027-01-01).
-async function idleUntil(t, done) {
-  await settled();
-  for (let i = 0; i < 4 && !done(); i += 1) {
-    t.mock.timers.tick(MINUTE);
-    await settled();
-  }
+// The promise steps that are due, over a few setImmediate turns, with no tick:
+// it stops as soon as done() is true (2027-01-01).
+async function promiseSteps(done) {
+  for (let i = 0; i < 3 && !done(); i += 1) await settled();
 }
 
 // Another connection to the store file, and a Lease on it that takes the lease
@@ -211,9 +209,12 @@ test('copilotSend runs the app\'s github once with exactly session send <chat> <
 // SIGTERM. Right after the spawn run holds this process's event loop until
 // that file is there, so the kill always comes after the trap is set. The
 // time limit is execFile's real one, at 1 ms, and the options are checked
-// before the child starts. The test asserts that the child started before it
-// awaits anything of it. A real 1 ms timer set right after the spawn fires
-// after execFile's own kill: there the test asserts that the kill was SIGKILL.
+// before the child starts. What copilotSend does before the child is promise
+// steps only, so the test lets those run, with no tick, and asserts that the
+// child started before it awaits anything of it: a wait on a timer before the
+// launch fails that assertion, and nothing awaits the call that waits. A
+// real 1 ms timer set right after the spawn fires after execFile's own kill:
+// there the test asserts that the kill was SIGKILL.
 // setTimeout and setInterval are held on a mocked clock (it does not reach
 // execFile's own timer): the answer must not come before the child has
 // closed, and must have come one setImmediate turn after, so a delay added
@@ -328,7 +329,7 @@ test('copilotSend gives \'unknown\' at its time limit even when the child traps 
       const child = trapChild(st, s.dir, script, timeoutMs);
       holdTimers(st);
       const answer = child.track(copilotSend(APP, { run: child.run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq'));
-      await idleUntil(st, () => child.children.length > 0 || child.error !== null);
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
       if (child.error) throw child.error;
       assert.equal(child.children.length, 1, 'set-up: the child started');
       await child.marked;
@@ -1512,13 +1513,14 @@ test('fallback given as a function is read each round: a live config change rout
 // ============================================================ startWaker
 
 test('startWaker runs a round at once, before everyMs has passed', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  holdTimers(t);
   const q = sendRecorder(true);
   const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 60_000, clock: () => NOW, log: () => {} });
-  t.after(() => running.stop());
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
   await settled(); // no timer has fired: the mocked clock has not moved
   assert.deepEqual(q.calls, [['chat-1', fixedLine('kq', 1)]]);
 });
@@ -1530,11 +1532,11 @@ test('startWaker runs a round at once, before everyMs has passed', { timeout: 20
 // during either send, and ops is woken once the send to kq has ended. The
 // rounds every everyMs are counted once no send is in flight.
 test('startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-kq', 'kq');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  holdTimers(t);
   let commits = 0;
   const lease = watchLease(w.ctx.lease, { afterCommit: () => { commits += 1; } });
   let inFlight = 0;
@@ -1596,8 +1598,19 @@ test('startWaker runs rounds every everyMs, never two at once, until stop()', { 
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops']);
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
+  // stop() gives the promise of the round that runs, here none: it must settle
+  // in promise steps alone, with no tick. It is followed with no await until
+  // it has, so that a stop() put off on the held clock fails an assertion and
+  // does not hang the case (2027-01-01).
+  let done = false;
+  let failed = false;
+  let error = null;
   const stopping = running.stop();
   stopped = true;
+  stopping.then(() => { done = true; }, (reason) => { done = true; failed = true; error = reason; });
+  for (let i = 0; i < 3 && !done; i += 1) await settled();
+  assert.equal(done, true, 'stop() settles with no tick when no round runs');
+  if (failed) throw error;
   await stopping;
   const at = commits;
   await w.take('chat-late', 'late');
@@ -1619,16 +1632,17 @@ test('startWaker runs rounds every everyMs, never two at once, until stop()', { 
 // makes two, the list of chats and the selection) and the send's own call.
 // No real time passes between them; the test's timeout is only containment.
 test('startWaker measures the time to the retry with its injected clock', { timeout: 20_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let commits = 0;
   const lease = watchLease(w.ctx.lease, { afterCommit: () => { commits += 1; } });
   let time = NOW;
   const q = sendRecorder(true);
   const running = W().startWaker({ store: w.store, lease, send: q.send, everyMs: 10, clock: () => time, holdMs: 1000, log: () => {} });
-  t.after(() => running.stop());
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
   assert.equal(q.calls.length, 1, 'the first round, run at once, made the first wake');
   await settled();
   assert.deepEqual(kept(w.store, 'chat-1').map((r) => r.at), [NOW], 'at is the injected clock\'s time');
@@ -1661,9 +1675,9 @@ test('startWaker gives a round\'s error to onError; a throwing onError stops not
       return true;
     },
   };
+  holdTimers(t);
   const s = scratch(t, 'issue88-onerror-');
   const ctx = codexStore(s, path.join(s.dir, 'home'));
-  holdTimers(t);
   const errors = [];
   const running = W().startWaker({
     store: ctx.store,
@@ -1697,18 +1711,19 @@ test('startWaker gives a round\'s error to onError; a throwing onError stops not
 });
 
 test('startWaker follows a live fallback change through a fallback function', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-triage', 'triage');
   await w.take('chat-ops', 'ops');
   await w.take('chat-intake', 'intake');
-  holdTimers(t);
   let current = 'triage';
   const q = sendRecorder(true);
   const running = W().startWaker({
     store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 10, clock: () => NOW + 1000,
     fallback: () => current, log: () => {},
   });
-  t.after(() => running.stop());
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
   await settled(); // the first round, run at once, found nothing to send
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }], { now: NOW });
   t.mock.timers.tick(10);
