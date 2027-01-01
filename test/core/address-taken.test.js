@@ -890,7 +890,11 @@ describe('main setup', { skip: SKIP }, () => {
       name === 'messages-topic' ? 'messagesTopic' : name === 'directory-topic' ? 'directoryTopic' : name;
     for (const [label, given] of cases) {
       await t.test(label, async (st) => {
-        const w = await setUp(st, { machine: 'macbook' });
+        const initTopics = {
+          ...(given['messages-topic'] ? { messagesTopic: given['messages-topic'] } : {}),
+          ...(given['directory-topic'] ? { directoryTopic: given['directory-topic'] } : {}),
+        };
+        const w = await setUp(st, { machine: 'macbook', ...initTopics });
         putCard(w, { address: `${given.person ?? 'sam'}/studio/codex` });
         const flags = Object.entries(given).flatMap(([name, value]) => [`--${name}`, value]);
         const refused = await cli(w, LOOK, ['setup', '--harness', 'codex', '--machine', 'studio', ...flags]);
