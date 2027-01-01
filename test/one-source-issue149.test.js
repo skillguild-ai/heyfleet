@@ -53,9 +53,38 @@ const TOKENS = {
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const PKG_VERSION = readJson(path.join(REPO_ROOT, 'package.json')).version;
 
+// A folder in the system's temp folder, outside the repository, so that a
+// plugin copy in it finds no package.json or node_modules above it. It goes
+// when the test ends, but only after every after-hook that the test registers
+// later: node:test runs its after-hooks in the order they were registered, so
+// a store or server closed in one of those was still open when the folder
+// went, which Windows refuses (2027-01-01). So those later hooks run inside
+// this one, in their order; one that throws stops none of the others, and its
+// error fails the test once the folder is gone.
 function makeTempDir(t, prefix = 'issue149-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const later = [];
+  const after = t.after;
+  t.after = (fn) => {
+    later.push(fn);
+  };
+  after.call(t, async function removeLast(...args) {
+    const errors = [];
+    for (const fn of later) {
+      try {
+        await Reflect.apply(fn, this, args);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'after-hooks failed');
+  });
   return dir;
 }
 
@@ -122,8 +151,8 @@ async function initServerVersion(t, startFn) {
   try {
     reply = await client.initialize();
   } finally {
-    // Closed here, not in an after-hook: the after-hook that removes a copy's
-    // folder is registered earlier, so it runs earlier.
+    // Closed here, whether initialize answered or not, so that each server
+    // has closed before the test starts the next one in the same folder.
     client.end();
     await gives(t, server.closed, 'tool server closed').catch(() => {});
   }
