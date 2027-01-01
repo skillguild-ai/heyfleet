@@ -413,30 +413,245 @@ test('guard: a Glob pattern that reaches .heyfleet through nested braces is deni
   ]);
 });
 
-// One Glob call in a process of its own, which is killed when it does not end.
-// The time is that of the guard alone, without the start of the process.
-function timedGlob(home, pattern) {
+// Deterministic bounded-work budget for a single Glob guardHook call
+// (2026-12-31): replaces wall-clock elapsed assertions with (1) a count of
+// work steps (path.resolve, RegExp.prototype.exec, String.prototype.split,
+// String.prototype.toLowerCase), (2) a cap on total characters scanned across
+// RegExp.prototype.exec calls, and (3) a linear-matcher audit on every
+// compiled RegExp invoked during guardHook (run before exec so catastrophic
+// backtracking or million-character bounded scans fail immediately with exit 1
+// instead of hanging). The subprocess timeout remains only as a safety limit
+// against infinite loops.
+const STEP_BUDGET = 2000;
+const MAX_BRACE_REPEAT = 32;
+const maxRegexCharsFor = (pattern) => pattern.length * 40 + 32_768;
+
+// Pure character-index regex tokenizer (no regex calls inside) that returns a
+// list of non-linear-matcher violations for `source`. Respects `\` escapes and
+// `[...]` character classes so metacharacters inside `[...]` are not flagged.
+function auditLinearRegex(source) {
+  const violations = [];
+  const stack = [];
+  let lastAtom = null;
+  let branchUnbounded = 0;
+  let branchTotal = 0;
+  let i = 0;
+
+  const isDigit = (c) => c >= '0' && c <= '9';
+  const parseBraceQuantifier = (start) => {
+    let j = start + 1;
+    let mStr = '';
+    while (j < source.length && isDigit(source[j])) {
+      mStr += source[j];
+      j += 1;
+    }
+    if (mStr === '') return null;
+    let min = Number(mStr);
+    let max = min;
+    if (source[j] === ',') {
+      j += 1;
+      let nStr = '';
+      while (j < source.length && isDigit(source[j])) {
+        nStr += source[j];
+        j += 1;
+      }
+      max = nStr === '' ? Infinity : Number(nStr);
+    }
+    if (source[j] !== '}') return null;
+    return { next: j + 1, min, max };
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') {
+      const next = source[i + 1];
+      if (next >= '1' && next <= '9') {
+        violations.push(`backreference \\${next} at ${i}`);
+      } else if (next === 'k' && source[i + 2] === '<') {
+        violations.push(`named backreference \\k<...> at ${i}`);
+      }
+      if ((next === 'u' || next === 'p' || next === 'P') && source[i + 2] === '{') {
+        const end = source.indexOf('}', i + 3);
+        i = end === -1 ? source.length : end + 1;
+      } else {
+        i += next === undefined ? 1 : 2;
+      }
+      lastAtom = 'atom';
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      while (i < source.length && source[i] !== ']') {
+        if (source[i] === '\\') i += 2;
+        else i += 1;
+      }
+      if (i < source.length) i += 1;
+      lastAtom = 'atom';
+      continue;
+    }
+    if (ch === '(') {
+      let lookaround = false;
+      if (source[i + 1] === '?') {
+        if (source.startsWith('(?<=', i) || source.startsWith('(?<!', i)) {
+          lookaround = true;
+          i += 4;
+        } else if (source.startsWith('(?=', i) || source.startsWith('(?!', i)) {
+          lookaround = true;
+          i += 3;
+        } else if (source.startsWith('(?:', i)) {
+          i += 3;
+        } else if (source.startsWith('(?<', i)) {
+          const end = source.indexOf('>', i + 3);
+          i = end === -1 ? source.length : end + 1;
+        } else {
+          const colon = source.indexOf(':', i + 2);
+          i = colon === -1 ? i + 2 : colon + 1;
+        }
+      } else {
+        i += 1;
+      }
+      const inLookaround = lookaround || (stack.length > 0 && stack[stack.length - 1].lookaround);
+      stack.push({ lookaround: inLookaround, hasQuantifier: false, hasAlternation: false });
+      lastAtom = null;
+      continue;
+    }
+    if (ch === '|') {
+      if (stack.length > 0) stack[stack.length - 1].hasAlternation = true;
+      else {
+        branchUnbounded = 0;
+        branchTotal = 0;
+      }
+      lastAtom = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const frame = stack.pop();
+      if (frame && stack.length > 0 && frame.hasQuantifier) {
+        stack[stack.length - 1].hasQuantifier = true;
+      }
+      lastAtom = frame
+        ? { kind: 'group', hasQuantifier: frame.hasQuantifier, hasAlternation: frame.hasAlternation }
+        : 'atom';
+      i += 1;
+      continue;
+    }
+    if (ch === '.') {
+      lastAtom = 'dot';
+      i += 1;
+      continue;
+    }
+    let quant = null;
+    if (ch === '*' || ch === '+' || ch === '?') {
+      quant = { kind: ch, min: ch === '+' ? 1 : 0, max: ch === '?' ? 1 : Infinity, next: i + 1 };
+    } else if (ch === '{') {
+      const brace = parseBraceQuantifier(i);
+      if (brace) quant = { kind: 'brace', ...brace };
+    }
+    if (quant) {
+      if (stack.length > 0 && stack[stack.length - 1].lookaround) {
+        violations.push(`quantifier inside lookaround at ${i}`);
+      }
+      if (quant.kind === 'brace' && (quant.min > MAX_BRACE_REPEAT || (Number.isFinite(quant.max) && quant.max > MAX_BRACE_REPEAT))) {
+        violations.push(`bounded repetition > ${MAX_BRACE_REPEAT} at ${i}`);
+      }
+      if (lastAtom === 'dot' && (quant.kind === '*' || quant.kind === '+' || (quant.kind === 'brace' && quant.max === Infinity))) {
+        violations.push(`wildcard repetition at ${i}`);
+      }
+      if (lastAtom === 'quantified') {
+        violations.push(`adjacent quantifiers at ${i}`);
+      }
+      if (lastAtom && typeof lastAtom === 'object' && lastAtom.kind === 'group') {
+        if (lastAtom.hasQuantifier) violations.push(`nested quantifiers at ${i}`);
+        if (lastAtom.hasAlternation) violations.push(`alternation inside quantified group at ${i}`);
+      }
+      branchTotal += 1;
+      if (quant.max === Infinity) branchUnbounded += 1;
+      if (branchUnbounded > 1) {
+        violations.push(`multiple unbounded quantifiers in branch at ${i}`);
+      }
+      if (branchTotal > 2) {
+        violations.push(`more than 2 quantifiers in branch at ${i}`);
+      }
+      if (stack.length > 0) stack[stack.length - 1].hasQuantifier = true;
+      i = quant.next;
+      if (source[i] === '?') i += 1; // lazy modifier on the same quantifier
+      lastAtom = 'quantified';
+      continue;
+    }
+    lastAtom = 'atom';
+    i += 1;
+  }
+  return violations;
+}
+
+function boundedGlob(home, pattern) {
+  const maxRegexChars = maxRegexCharsFor(pattern);
   const script = `
+    import path from 'node:path';
     const { guardHook } = await import(${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)});
     let text = '';
     for await (const chunk of process.stdin) text += chunk;
-    const call = JSON.parse(text);
-    const started = performance.now();
-    const out = await guardHook(call);
-    process.stdout.write(JSON.stringify({ out, ms: performance.now() - started }));`;
+    const { call, budget, maxRegexChars } = JSON.parse(text);
+    const MAX_BRACE_REPEAT = ${MAX_BRACE_REPEAT};
+    const auditLinearRegex = ${auditLinearRegex.toString()};
+    const origResolve = path.resolve;
+    const origExec = RegExp.prototype.exec;
+    const origSplit = String.prototype.split;
+    const origLower = String.prototype.toLowerCase;
+    let steps = 0;
+    let regexChars = 0;
+    const seenRegexes = new Map();
+    const step = () => {
+      steps += 1;
+      if (steps > budget) throw new RangeError(\`guardHook exceeded step budget (\${budget} steps)\`);
+    };
+    path.resolve = function (...args) { step(); return origResolve.apply(this, args); };
+    RegExp.prototype.exec = function (...args) {
+      step();
+      const key = \`/\${this.source}/\${this.flags}\`;
+      if (!seenRegexes.has(key)) {
+        const violations = auditLinearRegex(this.source);
+        if (violations.length > 0) {
+          throw new RangeError(\`guardHook used non-linear regex \${key}: \${violations.join(', ')}\`);
+        }
+        seenRegexes.set(key, { source: this.source, flags: this.flags });
+      }
+      regexChars += String(args[0]).length;
+      if (regexChars > maxRegexChars) {
+        throw new RangeError(\`guardHook exceeded regex character budget (\${regexChars} > \${maxRegexChars})\`);
+      }
+      return origExec.apply(this, args);
+    };
+    String.prototype.split = function (...args) { step(); return origSplit.apply(this, args); };
+    String.prototype.toLowerCase = function (...args) { step(); return origLower.apply(this, args); };
+    let out;
+    try {
+      out = await guardHook(call);
+    } finally {
+      path.resolve = origResolve;
+      RegExp.prototype.exec = origExec;
+      String.prototype.split = origSplit;
+      String.prototype.toLowerCase = origLower;
+    }
+    process.stdout.write(JSON.stringify({ out, steps, regexChars, regexes: [...seenRegexes.values()] }));`;
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    input: JSON.stringify({ env: envOf(home, ON_ENV), home, input: toolInput('Glob', { pattern }, home) }),
+    input: JSON.stringify({
+      call: { env: envOf(home, ON_ENV), home, input: toolInput('Glob', { pattern }, home) },
+      budget: STEP_BUDGET,
+      maxRegexChars,
+    }),
     env: { PATH: process.env.PATH, HOME: home },
     encoding: 'utf8',
     timeout: 5000,
     killSignal: 'SIGKILL',
   });
   assert.equal(run.error?.code, undefined, `no answer in 5 s (${run.error?.code})`);
-  assert.equal(run.status, 0, `the guard ends well: ${run.stderr.slice(-600)}`);
-  return JSON.parse(run.stdout);
+  assert.equal(run.status, 0, `the guard ends within bounded work: ${run.stderr.slice(-600)}`);
+  return { ...JSON.parse(run.stdout), maxRegexChars };
 }
 
-test('guard: a Glob pattern with very many lists gets its answer well under a second: denied when it names .heyfleet, else allowed', { timeout: 120_000 }, async (t) => {
+test('guard: a Glob pattern with very many lists gets its answer within bounded work: denied when it names .heyfleet, else allowed', { timeout: 120_000 }, async (t) => {
   const { home } = await setup(t);
   const nested = (n, inner) => '{a,'.repeat(n) + inner + '}'.repeat(n);
   const cases = [
@@ -452,10 +667,15 @@ test('guard: a Glob pattern with very many lists gets its answer well under a se
   ];
   for (const [what, pattern, stopped] of cases) {
     await t.test(what, () => {
-      const { out, ms } = timedGlob(home, pattern);
+      const { out, steps, regexChars, maxRegexChars, regexes } = boundedGlob(home, pattern);
       if (stopped) denied(out, what);
       else assert.equal(out, '', `${what}: allowed`);
-      assert.ok(ms < 1000, `well under a second, not ${Math.round(ms)} ms`);
+      assert.ok(steps > 0 && steps <= STEP_BUDGET, `bounded work: 1..${STEP_BUDGET} steps, got ${steps}`);
+      assert.ok(regexChars > 0 && regexChars <= maxRegexChars, `bounded regex scan: 1..${maxRegexChars} chars, got ${regexChars}`);
+      assert.ok(regexes.length >= 1, 'audited at least one compiled RegExp');
+      for (const { source, flags } of regexes) {
+        assert.deepEqual(auditLinearRegex(source), [], `linear matcher required for /${source}/${flags}`);
+      }
     });
   }
 });
