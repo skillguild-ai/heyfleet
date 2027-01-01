@@ -1530,12 +1530,17 @@ export function createTools({
   // drains the outbox row of the call (Antigravity) sees its kick.
   // A change that was made is reported as made, also when the state cannot be
   // read again afterwards (2026-12-25).
-  async function panelChange({ action, code, address: friendAddress, start, mailbox } = {}) {
+  async function panelChange({ action, code, address: friendAddress, start, mailbox, chat } = {}) {
     let result;
     if (action === 'add' || action === 'remove') result = await friends({ action, code });
     else if (action === 'jobs') result = jobs(friendAddress, start, typeof code === 'string' ? code : '');
     else if (action === 'open') result = await press(mailbox);
-    else result = { status: 'refused', text: 'action must be add, remove, jobs or open' };
+    else if (action === 'free') {
+      result =
+        typeof chat === 'string' && chat.trim() !== ''
+          ? freeMailbox(mailbox, chat)
+          : { status: 'refused', text: 'give the chat id shown holding the mailbox' };
+    } else result = { status: 'refused', text: 'action must be add, remove, jobs, open or free' };
     const outcome = { status: result.status, text: result.text };
     try {
       const state = await panelStateOf();

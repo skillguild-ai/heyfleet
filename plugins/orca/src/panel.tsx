@@ -30,6 +30,7 @@ type Change =
   | { action: 'jobs'; address: string; start: 'ask' | 'at-once' }
   | { action: 'copy' }
   | { action: 'open'; mailbox: string }
+  | { action: 'free'; mailbox: string; chat: string }
 
 const REFRESH_MS = 30_000
 const TIMEOUT_MS = 90_000
@@ -168,22 +169,31 @@ function AddedRow({ entry }: { entry: AddedYou }) {
 }
 
 // A mailbox row: its name, the chat that holds it (title first, then the id
-// and since when), and, when the worker says `press`, an Open chat button that
-// opens that chat in Orca; otherwise no control.
+// and since when), an Open chat button when the worker says `press`, and a
+// quiet Free button for held named chats (never for a bot's Home Chat or an
+// unheld row; 2026-12-31).
 function MailboxRow({ box }: { box: Mailbox }) {
   const tag = box.homeChat ? 'the Home Chat' : box.fallback ? 'the fallback name' : null
   const held = box.homeChat || box.chat
+  const canFree = !box.homeChat && typeof box.chat === 'string' && box.chat !== ''
+  const mailbox = `${box.bot}/${box.name}`
   const meta = [box.chat ? `chat ${box.chat}` : null, !box.homeChat && box.chat && box.sinceText ? `since ${box.sinceText}` : null]
     .filter(Boolean)
     .join(' · ')
+  const hasActions = box.press === true || canFree
   return (
     <Box paddingX="sm" paddingY="xs" gap="none">
       <Box direction="row" justify="between" align="center" gap="sm">
         <Text weight="medium">{box.bot}/{box.name}</Text>
-        {box.press === true ? (
+        {hasActions ? (
           <Box direction="row" align="center" gap="sm" shrink={false}>
             {tag ? <Badge>{tag}</Badge> : null}
-            <Button size="sm" disabled={read(busy)} onPress={() => change({ action: 'open', mailbox: `${box.bot}/${box.name}` })}>Open chat</Button>
+            {box.press === true ? (
+              <Button size="sm" disabled={read(busy)} onPress={() => change({ action: 'open', mailbox })}>Open chat</Button>
+            ) : null}
+            {canFree ? (
+              <Button variant="ghost" size="sm" disabled={read(busy)} onPress={() => change({ action: 'free', mailbox, chat: box.chat as string })}>Free</Button>
+            ) : null}
           </Box>
         ) : tag ? <Badge>{tag}</Badge> : null}
       </Box>

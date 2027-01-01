@@ -517,7 +517,7 @@ test('the pane: a row with press true but no link string, or a link on a row wit
   assert.ok(linesOf(drawn).some((l) => l.includes(`kq/home — chat ${C1} since ${local(SINCE)}`)), 'the held row is still shown as text');
 });
 
-test('the pane: no control calls whoami or sends an action other than add, remove or jobs; the mod never sends open', async () => {
+test('the pane: no control calls whoami or sends an action other than add, remove, jobs or free; the mod never sends open', async () => {
   const srv = panelServer(stateOf({ press: true }));
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
@@ -532,7 +532,7 @@ test('the pane: no control calls whoami or sends an action other than add, remov
   }
   const tools = new Set(s.calls.map((c) => c.tool));
   for (const tool of tools) assert.ok(['panel_state', 'panel_change'].includes(tool), `only the panel's tools: ${tool}`);
-  for (const change of srv.changes) assert.ok(['add', 'remove', 'jobs'].includes(change.action), JSON.stringify(change));
+  for (const change of srv.changes) assert.ok(['add', 'remove', 'jobs', 'free'].includes(change.action), JSON.stringify(change));
   assertCallsShape(s);
 });
 

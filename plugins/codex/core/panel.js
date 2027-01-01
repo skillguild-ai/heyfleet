@@ -9,7 +9,7 @@
 // refuses it. What it shows comes only from the page-only tool panel_state,
 // asked each time it is drawn, shown again or refreshed, and after each change;
 // a change goes through panel_change, which does what `friends` does. The
-// panel takes, gives and moves no name.
+// panel takes, gives and moves no name; it may free a held non-Orca-home name.
 //
 // Claude Code draws the same panel with the plugin's mod, in a pane at the
 // right (decisions 18 and 70): its tool server lists panel_state and
@@ -110,11 +110,12 @@ export const PANEL_TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['add', 'remove', 'jobs', 'open'], description: 'what the user did' },
+        action: { type: 'string', enum: ['add', 'remove', 'jobs', 'open', 'free'], description: 'what the user did' },
         code: { type: 'string', description: 'for add and remove: the whole friend code; for jobs: the friend code of the row shown' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask or at-once' },
-        mailbox: { type: 'string', description: 'for open: the mailbox, name/chat name' },
+        mailbox: { type: 'string', description: 'for open: the mailbox, name/chat name; for free: name or name/chat name (default home)' },
+        chat: { type: 'string', description: 'for free: the id of the chat shown holding the mailbox' },
       },
       required: ['action'],
     },
@@ -199,6 +200,9 @@ ul{list-style:none;padding:0;margin:0}
 .rows>li{border-top:1px solid var(--line);min-width:0}
 .rows>li:first-child{border-top:0}
 .rows>li.empty{padding:8px 12px}
+.mb-row{display:flex;align-items:center;gap:8px;min-width:0}
+.mb-row>.mb{flex:1 1 auto;min-width:0;width:auto}
+.mb-row>.quiet{flex:none;margin-right:6px}
 .mb{display:grid;gap:2px;padding:8px 12px;width:100%;text-align:left;border:0;border-radius:0;background:transparent;white-space:normal}
 button.mb:hover:not(:disabled){background:var(--soft)}
 .mb .line{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
@@ -305,7 +309,7 @@ function draw(s){
   li.append(row);
   return li;}):[el('li','Nobody','empty')]));
  $('mailboxes').replaceChildren(...s.mailboxes.map(m=>{
-  const li=el('li');const name=m.bot+'/'+m.name;
+  const li=el('li','','mb-row');const name=m.bot+'/'+m.name;
   const box=m.press?button('',()=>change({action:'open',mailbox:name}),'mb'):el('div','','mb');
   const line=el('div','','line');line.append(el('span',name,'name'));
   if(m.fallback)line.append(el('span','the fallback name','tag'));
@@ -315,6 +319,7 @@ function draw(s){
   if(m.chat!==null&&Object.hasOwn(m,'title'))box.append(typeof m.title==='string'?el('div',m.title,'title'):el('div','no title found','title none'));
   box.append(where);
   li.append(box);
+  if(typeof m.chat==='string'&&m.chat!==''&&m.homeChat!==true)li.append(button('Free',()=>change({action:'free',mailbox:name,chat:m.chat}),'quiet danger'));
   return li;}));
  setBusy(busy);
  size();

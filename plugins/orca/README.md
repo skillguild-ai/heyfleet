@@ -89,7 +89,7 @@ Give no name here: a bot's name is its folder name, and another name is refused.
 - **Version:** Each received notice, job, end of a job (in `inbox` or Orca mail, excluding internal Heyfleet reports), job choice, `send` answer for a confirmed friend, and `log` entry shows the other side's unverified Heyfleet version or says that none is known or recorded (display only).
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
 - **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the bot's chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Orca does not draw a turn that ends silently, so Heyfleet tells the bot to end that turn with one line that a job waits for you. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
-- **Panel:** Heyfleet's icon in Orca's right sidebar opens the panel of Orca's identity: its address and friend code, your friends with their setting for jobs, and which bot chat holds each name, with Orca's title of that chat. A press on such a row opens that chat.
+- **Panel:** Heyfleet's icon in Orca's right sidebar opens the panel of Orca's identity: its address and friend code, your friends with their setting for jobs, and which bot chat holds each name, with Orca's title of that chat. A press on such a row opens that chat, and held named chats (other than a bot's Home Chat) also show a **Free** button to give up that name (or ask the agent to free it).
 
 Every notice goes to the bot's chat as Orca mail, and an idle bot starts a turn with it. If a Claude bot chat is already in a turn, Orca brings the mail into that turn at its next step without stopping the turn, or starts a new turn right after if no tool call is left (bots that run Codex have not been tried). Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. In a rare case a reminder can come late, but the message is not lost: it stays in the inbox, and the next reminder counts it. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
@@ -222,7 +222,7 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
 - `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`, `log`, `show_choice`,
   and the page's own `choice_state` and `choice_press`), added to each bot (see Install). It runs no mailroom; its writes go through the outbox.
 - `src/panel.tsx`, `bin/panel.js` and `lib/panel.js`: the panel in Orca's right sidebar. For each request the worker starts
-  `bin/panel.js` on Node 26, which does what the `friends` tool does and exits; a chat's title comes from
+  `bin/panel.js` on Node 26, which does what the `friends` tool does (including freeing held named chats while refusing a bot's `home`) and exits; a chat's title comes from
   `orca bot chats` and is kept nowhere.
 - `skills/heyfleet/SKILL.md`: the habit, for a bot's skills folder.
 
