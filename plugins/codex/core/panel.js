@@ -114,7 +114,7 @@ export const PANEL_TOOL_DEFINITIONS = [
         code: { type: 'string', description: 'for add and remove: the whole friend code; for jobs: the friend code of the row shown' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask or at-once' },
-        mailbox: { type: 'string', description: 'for open and free: the mailbox, name or name/chat name' },
+        mailbox: { type: 'string', description: 'for open: the mailbox, name/chat name; for free: name or name/chat name (default home)' },
         chat: { type: 'string', description: 'for free: the id of the chat shown holding the mailbox' },
       },
       required: ['action'],
