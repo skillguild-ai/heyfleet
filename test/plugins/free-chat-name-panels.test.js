@@ -157,9 +157,10 @@ test('panel_change free: frees held <name>/<chat> and <name> (default /home) wit
   const oldJob = jobFrom({ toBot: 'kq', toChat: 'review', body: 'SECRET-JOB-BODY', created: clock.now - 9 * DAY, expires: clock.now - 2 * DAY });
   await deliver({ store, lease }, [unread, oldJob], clock.now - 8 * DAY);
   // Mark oldJob as read 8 days ago (still unfinished, outside 7-day inbox list window).
-  store.db
+  const markedOld = store.db
     .prepare(`UPDATE messages SET state = 'read', read_at = ?, start = 'at-once', start_at = ? WHERE message_id = ?`)
-    .run(clock.now - 8 * DAY, clock.now - 8 * DAY, oldJob.messageId);
+    .run(clock.now - 8 * DAY, clock.now - 8 * DAY, oldJob.idHex);
+  assert.equal(Number(markedOld.changes), 1, 'set-up: oldJob marked read');
 
   const tablesBefore = tableSnapshot(store);
   const res = await tools.panel_change({ action: 'free', mailbox: 'kq/review', chat: C1 });
@@ -668,9 +669,10 @@ async function orcaPanelWorld(t, { withReview = true, withWaiting = false } = {}
     // 1 unfinished read job read 8 days before ORCA_NOW (outside listOpenJobs 7-day window).
     const oldJob = jobFrom({ from: B, toBot: 'kq', toChat: 'review', body: 'ORCA-SECRET-JOB-BODY', created: T0 + MINUTE, expires: T0 + 3 * DAY });
     await deliver(ctx, [oldJob], T0 + 2 * DAY);
-    ctx.store.db
+    const markedOld = ctx.store.db
       .prepare(`UPDATE messages SET state = 'read', read_at = ?, start = 'at-once', start_at = ? WHERE message_id = ?`)
-      .run(T0 + 2 * DAY, T0 + 2 * DAY, oldJob.messageId);
+      .run(T0 + 2 * DAY, T0 + 2 * DAY, oldJob.idHex);
+    assert.equal(Number(markedOld.changes), 1, 'set-up: oldJob marked read');
   }
   ctx.lease.release();
   const fake = fakeOrca({
