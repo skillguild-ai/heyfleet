@@ -74,9 +74,16 @@ function create(file) {
   }
 }
 
-// The program that ownerOnly runs on Windows.
+// Windows' icacls, by its full path under %SystemRoot%\System32. A bare name
+// is looked up in the current folder before PATH, so an icacls.exe there
+// would run instead, and a PATH without System32 finds none (2027-01-01).
+// Windows matches the variable's name without regard to case; a value that is
+// not a full drive path falls back to C:\Windows.
+const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
 export function icaclsPath(env = process.env) {
-  return 'icacls';
+  const name = Object.keys(env).find((key) => key.toUpperCase() === 'SYSTEMROOT' && DRIVE_PATH.test(env[key]));
+  return path.win32.join(name ? env[name] : 'C:\\Windows', 'System32', 'icacls.exe');
 }
 
 // Windows: the current user alone, nothing inherited. /reset first drops
