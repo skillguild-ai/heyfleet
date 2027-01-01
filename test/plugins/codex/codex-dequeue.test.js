@@ -20,14 +20,66 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn as realSpawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import * as waker from '../../../plugins/codex/scripts/waker.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
-import { pluginDir } from './helpers.js';
+import { pluginDir, scriptsDir } from './helpers.js';
 
 const BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
+const WAKER_URL = pathToFileURL(path.join(scriptsDir, 'waker.js')).href;
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
 const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
+
+function controlledLater() {
+  const scheduled = [];
+  const later = (ms, fn) => {
+    const entry = { ms, fn, cancelled: false, fired: false };
+    scheduled.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+  return {
+    scheduled,
+    later,
+    fire(index = 0) {
+      const entry = scheduled[index];
+      assert.ok(entry, `expected timer #${index} to be scheduled (have ${scheduled.length})`);
+      assert.equal(entry.cancelled, false, `timer #${index} was already cancelled`);
+      entry.fired = true;
+      entry.fn();
+    },
+  };
+}
+
+// Runs an isolated ESM Node subprocess so any late unhandled 'error' event or
+// uncaught exception exits the subprocess non-zero and fails the test cleanly.
+async function runIsolatedScript(s, name, source) {
+  const scriptPath = path.join(s.dir, `${name}.mjs`);
+  fs.writeFileSync(scriptPath, source);
+  const child = realSpawn(process.execPath, [scriptPath], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  s.onCleanup(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+    await exited;
+  });
+  const { code, signal } = await exited;
+  return { code, signal, stdout, stderr };
+}
 
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
@@ -582,26 +634,32 @@ test('codexDequeue rechecks stillHeld() synchronously after initialize reply and
   assert.deepEqual(received.map((m) => m.method), ['initialize'], 'neither initialized nor thread/queue/delete was sent');
 });
 
-test('codexDequeue aborts an in-flight initialize on signal abort, kills with SIGKILL + reaps, and sends zero thread/queue/delete', posixOnly, async (t) => {
+test('codexDequeue aborts an in-flight initialize on signal abort, kills with SIGKILL + reaps, cancels timer before advancing time, and sends zero thread/queue/delete', posixOnly, async (t) => {
   assert.equal(typeof waker.codexDequeue, 'function', 'waker.js must export codexDequeue');
   const s = scratch(t, 'codex-dequeue-abort-init-');
   const codexHome = path.join(s.dir, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
   const srv = fakeAppServer(s, 'hang-init', { mode: 'hang-on-initialize' });
   const spy = spyRealSpawn();
+  const timers = controlledLater();
   const ac = new AbortController();
 
   const dequeue = waker.codexDequeue(srv.file, {
     spawn: spy.spawn,
     env: { CODEX_HOME: codexHome },
-    timeoutMs: 10_000,
+    later: timers.later,
   });
   const pending = dequeue('chat-1', 'sub-abort-init', { signal: ac.signal, stillHeld: () => true });
 
   await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
+  assert.equal(timers.scheduled.length, 1, 'codexDequeue schedules its deadline via later');
+  assert.equal(timers.scheduled[0].ms, 5000, 'default timeoutMs is 5000');
+  assert.equal(timers.scheduled[0].cancelled, false, 'timer active before abort');
   ac.abort();
 
   assert.strictEqual(await pending, false, 'resolves false on abort');
+  assert.equal(timers.scheduled[0].fired, false, 'aborted before timer fired');
+  assert.equal(timers.scheduled[0].cancelled, true, 'timer cancelled on abort');
   assert.equal(spy.spawns.length, 1);
   assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'killed with SIGKILL (child trapped SIGTERM)');
   assert.equal(pidAlive(readPid(srv.pidFile)), false, 'child reaped');
@@ -712,14 +770,254 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
     }
   });
 
-  await t.test('hard timeoutMs kills hanging SIGTERM-trapping child with SIGKILL and reaps', async () => {
-    for (const mode of ['hang-on-initialize', 'hang-on-delete']) {
-      const srv = fakeAppServer(s, `timeout-${mode}`, { mode });
+  await t.test('hard timeout via controlled later checks default 5000 ms and custom timeoutMs, waits for phase event, then kills SIGTERM-trapping child with SIGKILL and reaps', async () => {
+    // 1. hang-on-initialize with timeoutMs omitted -> verifies production default 5000 ms.
+    {
+      const srv = fakeAppServer(s, 'timeout-hang-on-initialize', { mode: 'hang-on-initialize' });
       const spy = spyRealSpawn();
-      const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 150 });
-      assert.strictEqual(await dequeue('chat-1', `sub-timeout-${mode}`), false, `${mode}: resolves false on timeout`);
-      assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', `${mode}: killed with SIGKILL`);
-      assert.equal(pidAlive(readPid(srv.pidFile)), false, `${mode}: reaped`);
+      const timers = controlledLater();
+      const dequeue = waker.codexDequeue(srv.file, {
+        spawn: spy.spawn,
+        env: { CODEX_HOME: codexHome },
+        later: timers.later,
+      });
+      let settled = false;
+      const pending = dequeue('chat-1', 'sub-timeout-init').then((v) => { settled = true; return v; });
+
+      await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
+      assert.deepEqual(readJsonLines(srv.receivedFile).map((m) => m.method), ['initialize'], 'initialize was received before timeout');
+      assert.equal(timers.scheduled.length, 1, 'codexDequeue scheduled one timeout via later');
+      assert.equal(timers.scheduled[0].ms, 5000, 'default timeoutMs is 5000 ms');
+      assert.equal(settled, false, 'not resolved before deadline fires');
+      const pid = readPid(srv.pidFile);
+      assert.equal(pidAlive(pid), true, 'child still alive before deadline fires');
+
+      timers.fire(0);
+      assert.strictEqual(await pending, false, 'hang-on-initialize: resolves false on timeout');
+      assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'hang-on-initialize: killed with SIGKILL');
+      assert.equal(pidAlive(pid), false, 'hang-on-initialize: reaped');
     }
+
+    // 2. hang-on-delete with explicit timeoutMs: 1234 -> waits for thread/queue/delete before firing deadline.
+    {
+      const srv = fakeAppServer(s, 'timeout-hang-on-delete', { mode: 'hang-on-delete' });
+      const spy = spyRealSpawn();
+      const timers = controlledLater();
+      const dequeue = waker.codexDequeue(srv.file, {
+        spawn: spy.spawn,
+        env: { CODEX_HOME: codexHome },
+        timeoutMs: 1234,
+        later: timers.later,
+      });
+      let settled = false;
+      const pending = dequeue('chat-1', 'sub-timeout-delete').then((v) => { settled = true; return v; });
+
+      await waitFor(
+        () => fs.existsSync(srv.readyFile) && fs.readFileSync(srv.readyFile, 'utf8') === 'delete',
+        { timeoutMs: 5000, what: 'fake app-server to receive thread/queue/delete' },
+      );
+      assert.deepEqual(
+        readJsonLines(srv.receivedFile).map((m) => m.method),
+        ['initialize', 'initialized', 'thread/queue/delete'],
+        'thread/queue/delete was received before timeout',
+      );
+      assert.equal(timers.scheduled.length, 1, 'codexDequeue scheduled one timeout via later');
+      assert.equal(timers.scheduled[0].ms, 1234, 'custom timeoutMs forwarded to later');
+      assert.equal(settled, false, 'not resolved before deadline fires');
+      const pid = readPid(srv.pidFile);
+      assert.equal(pidAlive(pid), true, 'child still alive before deadline fires');
+
+      timers.fire(0);
+      assert.strictEqual(await pending, false, 'hang-on-delete: resolves false on timeout');
+      assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'hang-on-delete: killed with SIGKILL');
+      assert.equal(pidAlive(pid), false, 'hang-on-delete: reaped');
+    }
+  });
+});
+
+// ============================================================ codexDequeue: isolated-subprocess crash resistance
+
+// Spec: "Codex wake withdrawal falls back silently to the prompt hook"
+//   - scenario "Unsupported, failing, or timed-out delete falls back silently"
+test('codexDequeue never crashes the host process on missing pipes + EMFILE error, stdout error, or throwing stillHeld() (verified in isolated subprocesses)', posixOnly, async (t) => {
+  assert.equal(typeof waker.codexDequeue, 'function', 'waker.js must export codexDequeue');
+
+  await t.test('missing pipes (stdin/stdout null) + next-tick EMFILE error and live missing-pipe child kill/reap', async (st) => {
+    const s = scratch(st, 'codex-dequeue-sub-emfile-');
+    const codexHome = path.join(s.dir, 'codex-home');
+    fs.mkdirSync(codexHome, { recursive: true });
+    const res = await runIsolatedScript(s, 'emfile-case', `
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import * as waker from ${JSON.stringify(WAKER_URL)};
+
+const BUNDLED = ${JSON.stringify(BUNDLED)};
+const CODEX_HOME = ${JSON.stringify(codexHome)};
+
+// Case 1: spawn returns a child with missing pipes and emits EMFILE on nextTick.
+let resolveEmitted;
+const emitted = new Promise((r) => { resolveEmitted = r; });
+const spawnEmfile = () => {
+  const child = new EventEmitter();
+  child.stdin = null;
+  child.stdout = null;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = () => true;
+  process.nextTick(() => {
+    child.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' }));
+    resolveEmitted();
+  });
+  return child;
+};
+const ok1 = await waker.codexDequeue(BUNDLED, { spawn: spawnEmfile, env: { CODEX_HOME } })('chat-1', 'sub-emfile');
+await emitted;
+assert.strictEqual(ok1, false, 'EMFILE with missing pipes resolves false');
+
+// Case 2: live child with missing pipes is killed with SIGKILL and reaped before resolving false.
+const kills = [];
+let reapedBeforeResolve = false;
+const spawnLiveMissingPipes = () => {
+  const child = new EventEmitter();
+  child.stdin = null;
+  child.stdout = null;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = (sig) => {
+    kills.push(sig);
+    child.signalCode = sig;
+    process.nextTick(() => {
+      reapedBeforeResolve = true;
+      child.emit('exit', null, sig);
+      child.emit('close', null, sig);
+    });
+    return true;
+  };
+  return child;
+};
+const ok2 = await waker.codexDequeue(BUNDLED, { spawn: spawnLiveMissingPipes, env: { CODEX_HOME } })('chat-1', 'sub-missing-live');
+assert.strictEqual(ok2, false, 'live missing-pipe child resolves false');
+assert.deepEqual(kills, ['SIGKILL'], 'live missing-pipe child killed with SIGKILL');
+assert.strictEqual(reapedBeforeResolve, true, 'live missing-pipe child reaped before resolving');
+`);
+    assert.equal(res.signal, null, `subprocess killed by signal ${res.signal}; stderr:\n${res.stderr}`);
+    assert.equal(res.code, 0, `subprocess exited ${res.code} (late unhandled error?);\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  });
+
+  await t.test('child.stdout error while live child runs kills with SIGKILL, reaps, resolves false, exits 0', async (st) => {
+    const s = scratch(st, 'codex-dequeue-sub-stdout-');
+    const codexHome = path.join(s.dir, 'codex-home');
+    fs.mkdirSync(codexHome, { recursive: true });
+    const srv = fakeAppServer(s, 'stdout-err', { mode: 'hang-on-initialize' });
+    const res = await runIsolatedScript(s, 'stdout-error-case', `
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawn as realSpawn } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
+import * as waker from ${JSON.stringify(WAKER_URL)};
+
+const BIN = ${JSON.stringify(srv.file)};
+const CODEX_HOME = ${JSON.stringify(codexHome)};
+const READY_FILE = ${JSON.stringify(srv.readyFile)};
+const PID_FILE = ${JSON.stringify(srv.pidFile)};
+
+let spawnedChild = null;
+let exitInfo = null;
+const spawn = (file, args, opts) => {
+  const child = realSpawn(file, args, opts);
+  spawnedChild = child;
+  child.once('exit', (code, signal) => { exitInfo = { code, signal }; });
+  return child;
+};
+
+const dequeue = waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, timeoutMs: 30_000 });
+const pending = dequeue('chat-1', 'sub-stdout-err');
+
+const deadline = performance.now() + 5000;
+while (!fs.existsSync(READY_FILE)) {
+  if (performance.now() > deadline) throw new Error('child did not reach initialize');
+  await new Promise((r) => setTimeout(r, 10));
+}
+spawnedChild.stdout.emit('error', Object.assign(new Error('stdout EIO'), { code: 'EIO' }));
+
+const ok = await pending;
+assert.strictEqual(ok, false, 'stdout error resolves false');
+assert.equal(exitInfo?.signal, 'SIGKILL', 'live child killed with SIGKILL on stdout error');
+const pid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
+let alive = true;
+try { process.kill(pid, 0); } catch (e) { alive = e.code !== 'ESRCH'; }
+assert.strictEqual(alive, false, 'live child reaped');
+await new Promise((r) => setImmediate(r));
+`);
+    assert.equal(res.signal, null, `subprocess killed by signal ${res.signal}; stderr:\n${res.stderr}`);
+    assert.equal(res.code, 0, `subprocess exited ${res.code} (unhandled stdout error?);\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  });
+
+  await t.test('throwing stillHeld() pre-spawn fails closed without spawning and exits 0', async (st) => {
+    const s = scratch(st, 'codex-dequeue-sub-stillheld-pre-');
+    const codexHome = path.join(s.dir, 'codex-home');
+    fs.mkdirSync(codexHome, { recursive: true });
+    const res = await runIsolatedScript(s, 'stillheld-pre-case', `
+import assert from 'node:assert/strict';
+import * as waker from ${JSON.stringify(WAKER_URL)};
+
+const BUNDLED = ${JSON.stringify(BUNDLED)};
+const CODEX_HOME = ${JSON.stringify(codexHome)};
+
+let preSpawns = 0;
+const preOk = await waker.codexDequeue(BUNDLED, {
+  spawn: () => { preSpawns += 1; throw new Error('must not spawn'); },
+  env: { CODEX_HOME },
+})('chat-1', 'sub-pre-throw', { stillHeld: () => { throw new Error('SQLITE_BUSY pre-spawn'); } });
+assert.strictEqual(preOk, false, 'pre-spawn throwing stillHeld resolves false');
+assert.strictEqual(preSpawns, 0, 'pre-spawn throwing stillHeld spawns nothing');
+await new Promise((r) => setImmediate(r));
+`);
+    assert.equal(res.signal, null, `subprocess killed by signal ${res.signal}; stderr:\n${res.stderr}`);
+    assert.equal(res.code, 0, `subprocess exited ${res.code} (uncaught pre-spawn stillHeld error?);\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  });
+
+  await t.test('throwing stillHeld() synchronously after initialize reply kills with SIGKILL, reaps, sends zero delete, exits 0', async (st) => {
+    const s = scratch(st, 'codex-dequeue-sub-stillheld-post-');
+    const codexHome = path.join(s.dir, 'codex-home');
+    fs.mkdirSync(codexHome, { recursive: true });
+    const srv = fakeAppServer(s, 'stillheld-throw', { mode: 'hang-after-init' });
+    const res = await runIsolatedScript(s, 'stillheld-post-case', `
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawn as realSpawn } from 'node:child_process';
+import * as waker from ${JSON.stringify(WAKER_URL)};
+
+const BIN = ${JSON.stringify(srv.file)};
+const CODEX_HOME = ${JSON.stringify(codexHome)};
+const PID_FILE = ${JSON.stringify(srv.pidFile)};
+const RECEIVED_FILE = ${JSON.stringify(srv.receivedFile)};
+
+let exitInfo = null;
+const spawn = (file, args, opts) => {
+  const child = realSpawn(file, args, opts);
+  child.once('exit', (code, signal) => { exitInfo = { code, signal }; });
+  return child;
+};
+let checks = 0;
+const stillHeld = () => {
+  checks += 1;
+  if (checks === 1) return true;
+  throw new Error('SQLITE_BUSY during lease recheck');
+};
+const ok = await waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, timeoutMs: 30_000 })('chat-1', 'sub-post-init-throw', { stillHeld });
+assert.strictEqual(ok, false, 'post-initialize throwing stillHeld resolves false');
+assert.ok(checks >= 2, 'stillHeld called before spawn and after initialize');
+assert.equal(exitInfo?.signal, 'SIGKILL', 'live child killed with SIGKILL');
+const pid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
+let alive = true;
+try { process.kill(pid, 0); } catch (e) { alive = e.code !== 'ESRCH'; }
+assert.strictEqual(alive, false, 'live child reaped');
+const received = fs.readFileSync(RECEIVED_FILE, 'utf8').split('\\n').filter(Boolean).map((l) => JSON.parse(l));
+assert.deepEqual(received.map((m) => m.method), ['initialize'], 'zero initialized or thread/queue/delete sent');
+await new Promise((r) => setImmediate(r));
+`);
+    assert.equal(res.signal, null, `subprocess killed by signal ${res.signal}; stderr:\n${res.stderr}`);
+    assert.equal(res.code, 0, `subprocess exited ${res.code} (uncaught post-init stillHeld error?);\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   });
 });
