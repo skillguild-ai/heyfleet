@@ -1,21 +1,19 @@
 // Child process for identity.test.js. Waits for { cmd: 'go', at } over IPC,
-// then (at that wall-clock time, so several children start together) calls
-// loadOrCreateIdentity(dir) and replies with the values as hex.
+// then calls loadOrCreateIdentity(dir) and replies with the values as hex.
+// With `at`, it starts together with the other children given the same `at`:
+// it says it is armed and waits for the test's release, which the test sends
+// to all of them at once (helpers/procs.js); no clock lines them up
+// (2027-01-01).
 
 import { loadOrCreateIdentity } from '../../../core/identity.js';
+import { armed } from './start-together.js';
 
 const dir = process.argv[2];
 process.on('disconnect', () => process.exit(0));
 
 const hex = (b) => (b == null ? null : Buffer.from(b).toString('hex'));
 
-process.on('message', async (m) => {
-  if (m.cmd !== 'go') return;
-  if (m.at) {
-    const wait = m.at - Date.now();
-    if (wait > 5) await new Promise((r) => setTimeout(r, wait - 5));
-    while (Date.now() < m.at) { /* spin to line up with the other children */ }
-  }
+function run(m) {
   try {
     const ident = loadOrCreateIdentity(dir);
     process.send({
@@ -31,6 +29,12 @@ process.on('message', async (m) => {
   } catch (e) {
     process.send({ rid: m.rid, ok: false, error: { message: String(e && e.message), code: e && e.code } });
   }
+}
+
+process.on('message', (m) => {
+  if (m.cmd !== 'go') return;
+  if (m.at === undefined || m.at === null) run(m);
+  else armed(m.rid, () => run(m));
 });
 
 process.send({ type: 'ready' });

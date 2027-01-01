@@ -7,6 +7,10 @@
 // - Other topics are recorded only.
 // - pull returns what is queued (at most 50), after a short wait when empty;
 //   a pulled message not acknowledged within redeliverMs is delivered again.
+//   The wait is emptyWait({ subscription, ms: emptyWaitMs, signal }) when the
+//   test gives one (its own clock or event, 2027-01-01), else emptyWaitMs on
+//   this process's setTimeout, looked up at each call, so a test that holds
+//   setTimeout holds it too.
 // - acknowledge removes.
 // - seek puts every message that was ever published to the directory topic back
 //   into the queue of a `dir-*` subscription, also one from before the subscription
@@ -19,7 +23,13 @@ import { PubSubError } from '../../../core/pubsub.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic = 'messages', directoryTopic = 'directory' } = {}) {
+export function fakeGoogle({
+  emptyWaitMs = 20,
+  redeliverMs = 2000,
+  messagesTopic = 'messages',
+  directoryTopic = 'directory',
+  emptyWait = () => sleep(emptyWaitMs),
+} = {}) {
   const subs = new Map(); // name -> { queue: [], outstanding: Map(ackId -> { message, at }) }
   const published = []; // { topic, message, client }
   let seq = 0;
@@ -90,7 +100,7 @@ export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic
         if (!sub) throw new PubSubError('NOT_FOUND', `pull ${subscription}: HTTP 404 NOT_FOUND`, 404);
         requeue(sub);
         if (sub.queue.length === 0) {
-          await sleep(emptyWaitMs);
+          await emptyWait({ subscription, ms: emptyWaitMs, signal: opts?.signal });
           requeue(sub);
         }
         opts?.guard?.();

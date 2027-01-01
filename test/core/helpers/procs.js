@@ -5,7 +5,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fork, spawnSync } from 'node:child_process';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -13,15 +12,41 @@ const helpersDir = fileURLToPath(new URL('./', import.meta.url));
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Poll until fn() returns a truthy value; return that value, or throw after timeoutMs.
-// The timeout runs on performance.now(), so it still ends when a test holds Date.
-export async function waitFor(fn, { timeoutMs = 5000, intervalMs = 20, what = 'condition' } = {}) {
-  const deadline = performance.now() + timeoutMs;
-  for (;;) {
+// The process's own monotonic clock in milliseconds. No mock timer, Date
+// stand-in or performance.now probe of a test moves it (2027-01-01).
+const monotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+
+// The real setImmediate, kept before any test puts the timers on its own clock.
+const realSetImmediate = setImmediate;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+// Event-loop turns after a step of the lease clock: enough for the promise
+// chains that the step and its kicks set off, with no timer (2027-01-01).
+const STEP_TURNS = 4;
+
+// Poll until fn() returns a truthy value; return that value. Between looks it
+// waits pause(intervalMs), by default on this process's setTimeout.
+// timeoutMs is only a safety bound against a hang, never a verdict that a
+// busy machine or a test's clock can decide: it ends the wait only once both
+// more than timeoutMs have passed on now() (the process's monotonic clock,
+// not Date and not performance.now) and fn was asked as many times as that
+// many milliseconds of polls take. A process that stood still has then still
+// looked often enough (2027-01-01).
+export async function waitFor(fn, {
+  timeoutMs = 5000,
+  intervalMs = 20,
+  what = 'condition',
+  now = monotonicMs,
+  pause = sleep,
+} = {}) {
+  const started = now();
+  const looks = Math.max(1, Math.ceil(timeoutMs / intervalMs));
+  for (let looked = 1; ; looked += 1) {
     const value = await fn();
     if (value) return value;
-    if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
-    await sleep(intervalMs);
+    if (looked >= looks && now() - started > timeoutMs) {
+      throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    }
+    await pause(intervalMs);
   }
 }
 
@@ -34,29 +59,40 @@ export function holdLeaseClock(t) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
 }
 
-// Moves that clock by ms in steps of 10 ms, with real time after each step for
-// the loops that run on it, then calls onStep with the time passed so far.
-export async function moveLeaseClock(t, ms, onStep = () => {}) {
+// Moves that clock by ms in steps of 10 ms. After each step it kicks every
+// mailroom in `waiting`, so that one on standby tries for the lease once at
+// this reading of the clock, lets what the step and the kicks set off run
+// (event-loop turns, no timer), then awaits onStep with the time passed so
+// far. No real time passes on purpose (2027-01-01).
+export async function moveLeaseClock(t, ms, onStep = () => {}, { waiting = [] } = {}) {
   for (let passed = 10; passed <= ms; passed += 10) {
     t.mock.timers.tick(10);
-    await sleep(10);
-    onStep(passed);
+    for (const room of waiting) room.kick();
+    for (let i = 0; i < STEP_TURNS; i += 1) await turn();
+    await onStep(passed);
   }
 }
 
-// Moves that clock over twice takeoverMs; a mailroom that waits for the lease
-// tries many times meanwhile. After each step, takeoverMs itself among them, the
-// holder of `lease` must have renewed it in time: the stored heartbeat is younger
-// than takeoverMs, under that lease's generation. That does not depend on when
-// the other mailroom tries.
-export async function keepsLease(t, store, lease, takeoverMs) {
+// Moves that clock over twice takeoverMs; each mailroom in `waiting` tries for
+// the lease at every step. After each step, takeoverMs itself among them, the
+// holder of `lease` must have renewed it in time: the stored heartbeat is
+// younger than takeoverMs on the test's clock, under that lease's generation.
+// The age is counted from the clock's reading at the start plus the time
+// moved, and Date must show that same reading: a Date that is not held
+// (holdLeaseClock) is an error, not a wall-clock age (2027-01-01).
+export async function keepsLease(t, store, lease, takeoverMs, { waiting = [] } = {}) {
   const stored = store.db.prepare('SELECT generation, heartbeat FROM lease WHERE one = 1');
+  const start = Date.now();
   await moveLeaseClock(t, 2 * takeoverMs, (passed) => {
+    const now = start + passed;
+    if (Date.now() !== now) {
+      throw new Error(`after ${passed} ms Date reads ${Date.now() - start} ms since the start, not ${passed}: keepsLease needs the lease clock held (holdLeaseClock)`);
+    }
     const { generation, heartbeat } = stored.get();
     if (generation !== lease.generation) throw new Error(`after ${passed} ms the lease has generation ${generation}, not ${lease.generation}: its holder lost it`);
-    const age = Date.now() - heartbeat;
+    const age = now - heartbeat;
     if (age >= takeoverMs) throw new Error(`after ${passed} ms the lease's heartbeat is ${age} ms old, not younger than takeoverMs (${takeoverMs} ms): its holder did not renew in time`);
-  });
+  }, { waiting });
 }
 
 class Child {
@@ -89,6 +125,7 @@ class Child {
         return;
       }
       this.messages.push(m);
+      this.onNote?.(m);
       for (const w of [...this.waiters]) {
         if (w.match(m)) {
           this.waiters.splice(this.waiters.indexOf(w), 1);
@@ -142,6 +179,50 @@ class Child {
   }
 }
 
+// A child (helpers/identity-child.js, helpers/open-child.js) whose requests
+// with the same `at`, given in one turn, start together. `at` only names the
+// group: it is not read as a time. Each child of a group says it is armed and
+// holds the request; once every child of the group has armed, a release to
+// each, sent in one loop, starts them all at once. No clock lines them up
+// (2027-01-01).
+class TogetherChild extends Child {
+  constructor(script, args, groups) {
+    super(script, args);
+    this.groups = groups; // at -> the group still open for requests of this turn
+    this.held = new Map(); // rid -> its group, until the child has armed
+  }
+
+  request(cmd, args = {}, options) {
+    const at = args.at;
+    if (at === undefined || at === null) return super.request(cmd, args, options);
+    let group = this.groups.get(at);
+    if (!group) {
+      group = { members: [], armed: 0 };
+      this.groups.set(at, group);
+      realSetImmediate(() => {
+        if (this.groups.get(at) === group) this.groups.delete(at);
+      });
+    }
+    const rid = this.nextId; // the rid that super.request gives this request
+    group.members.push({ child: this, rid });
+    this.held.set(rid, group);
+    return super.request(cmd, args, options);
+  }
+
+  onNote(m) {
+    if (m?.type !== 'armed') return;
+    const group = this.held.get(m.of);
+    if (!group) return;
+    this.held.delete(m.of);
+    group.armed += 1;
+    if (group.armed < group.members.length) return;
+    for (const [at, open] of this.groups) if (open === group) this.groups.delete(at);
+    // With a callback, a child that has just ended gives no 'error' event:
+    // its pending request fails when it exits.
+    for (const { child, rid } of group.members) child.proc.send({ cmd: 'release', of: rid }, () => {});
+  }
+}
+
 // One scratch folder under <repo>/.tmp per test, plus every child started in
 // it. All children are killed and the folder removed when the test ends,
 // pass or fail.
@@ -151,8 +232,28 @@ export function scratch(t, prefix = 'issue9-') {
   const dir = fs.mkdtempSync(path.join(base, prefix));
   const children = [];
   const closers = [];
-  t.after(async () => {
-    const errors = [];
+  const groups = new Map(); // at -> the children asked to start together
+  const errors = [];
+  const remove = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+    const all = errors.splice(0);
+    if (all.length === 1) throw all[0];
+    if (all.length > 1) throw new AggregateError(all, 'scratch cleanup failed');
+  };
+  // node:test runs after-hooks in the order they were registered, and stops
+  // at the first that throws. A hook that the test registers after this one,
+  // such as a stop of a worker that still writes into the folder, therefore
+  // ran after the folder was removed (ENOTEMPTY), or not at all. So every
+  // later hook goes through this t.after: it runs in its place, its error is
+  // kept for the end, and the removal moves behind it (2027-01-01).
+  const original = t.after;
+  let later = false; // a hook was registered after this one
+  let tail = null; // the one hook, behind all others, that removes the folder
+  original.call(t, async () => {
     const childResults = await Promise.allSettled(children.map((c) => c.destroy()));
     for (const r of childResults) {
       if (r.status === 'rejected') errors.push(r.reason);
@@ -165,14 +266,25 @@ export function scratch(t, prefix = 'issue9-') {
         errors.push(err);
       }
     }
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch (err) {
-      errors.push(err);
-    }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, 'scratch cleanup failed');
+    if (!later) remove();
   });
+  t.after = function after(fn, ...rest) {
+    later = true;
+    const result = original.call(t, async function (...args) {
+      try {
+        await Reflect.apply(fn, this, args);
+      } catch (err) {
+        errors.push(err);
+      }
+    }, ...rest);
+    if (tail) tail.cancelled = true;
+    const mine = { cancelled: false };
+    tail = mine;
+    original.call(t, () => {
+      if (!mine.cancelled) remove();
+    });
+    return result;
+  };
   return {
     dir,
     // A worker process (helpers/worker.js) that opens the store at cfg.file
@@ -186,14 +298,14 @@ export function scratch(t, prefix = 'issue9-') {
     },
     // A process (helpers/identity-child.js) that loads or creates the identity in dir.
     async identityChild(identityDir) {
-      const c = new Child('identity-child.js', [identityDir]);
+      const c = new TogetherChild('identity-child.js', [identityDir], groups);
       children.push(c);
       await c.ready();
       return c;
     },
     // A process (helpers/open-child.js) that opens a store file on command.
     async openChild() {
-      const c = new Child('open-child.js', []);
+      const c = new TogetherChild('open-child.js', [], groups);
       children.push(c);
       await c.ready();
       return c;
