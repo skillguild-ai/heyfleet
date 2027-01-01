@@ -22,3 +22,11 @@ export function assertNoCliOrder(text, label = 'diagnostic') {
 export function assertNoCliOrders(items, label = 'diagnostics') {
   for (const item of items) assertNoCliOrder(item, label);
 }
+
+// Whole-token match for a service host name (e.g., pubsub.googleapis.com),
+// rejecting prefix/suffix lookalikes while tolerating surrounding punctuation.
+export function hasServiceToken(text, service) {
+  return String(text)
+    .split(/[^a-z0-9.-]+/i)
+    .some((tok) => tok.replace(/\.+$/, '') === service);
+}

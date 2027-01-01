@@ -25,7 +25,7 @@ import {
   identityFromFile,
   sink,
 } from './helpers/setup-fakes.js';
-import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import { assertNoCliOrder, assertNoCliOrders, hasServiceToken, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -74,7 +74,7 @@ function assertPlainRetryAdvice(
     assert.match(joined, /\b(?:user|you|yourself|Google Cloud Console)\b/i, `deletion must stay with the user:\n${joined}`);
   }
   if (requirePermission) {
-    assert.ok(joined.includes('pubsub.googleapis.com'), `403 advice must name pubsub.googleapis.com:\n${joined}`);
+    assert.ok(hasServiceToken(joined, 'pubsub.googleapis.com'), `403 advice must name pubsub.googleapis.com:\n${joined}`);
     assert.ok(joined.includes('Pub/Sub Editor'), `403 advice must name Pub/Sub Editor:\n${joined}`);
     assert.ok(joined.includes('roles/pubsub.editor'), `403 advice must name roles/pubsub.editor:\n${joined}`);
   }

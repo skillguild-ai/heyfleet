@@ -24,7 +24,7 @@ import { SKIP, DAY, OWNER, PROJECT, ROBOT, world, identityFromFile, assertNoSecr
 import { B, ACCOUNT_B, REPLY_TO, befriend, storeCardOf, hex, mid } from './helpers/messages.js';
 import { idText } from './helpers/peers.js';
 import { MISSING } from './helpers/damaged-config.js';
-import { assertNoCliOrder, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import { assertNoCliOrder, hasServiceToken, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const T = { timeout: 60_000 };
 const NO_ROOT = process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a user whom file modes bind' : false;
@@ -489,7 +489,7 @@ function assertGoogleAdvice(text, kind, project = PROJECT) {
   const holds = {
     refused:
       /\benable\b/i.test(text) &&
-      text.includes('pubsub.googleapis.com') &&
+      hasServiceToken(text, 'pubsub.googleapis.com') &&
       text.includes(project) &&
       text.includes('Pub/Sub Editor') &&
       text.includes('roles/pubsub.editor'),
