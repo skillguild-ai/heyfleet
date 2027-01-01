@@ -45,7 +45,7 @@ import {
   makeToken,
 } from './helpers/messages.js';
 import { world, snapshot, SKIP } from './helpers/setup-fakes.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 import { befriendOn } from './helpers/peers.js';
 
 const FAST_MAILROOM = {
@@ -105,7 +105,7 @@ test('non-integer lifetime refused with -32602 before send runs, out-of-range in
   google.addSubscription(`dir-${idText(identity.id)}`);
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startToolServer({
     harness,
     home,
@@ -287,6 +287,20 @@ test('setup rejects messagesTopic or directoryTopic starting with goog in any ca
 // Scenario 4: Running mailroom stops when config.json changes project/account/robot or becomes unreadable
 // ---------------------------------------------------------------------------
 
+// Moves the test's clock, a small step and a turn of the event loop at a time,
+// until done() says yes (2027-01-01). The mailroom waits on timers only, over a
+// store and a fake Google in this process, so what is due has run by the next
+// turn, however busy the machine is. One that never gets there fails here, by
+// assertion, after a set number of steps.
+async function onTheClock(t, done, what, { ms = 5000 } = {}) {
+  for (let passed = 0; passed < ms; passed += 10) {
+    if (done()) return;
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`${what} did not happen in ${ms} ms of the test's clock`);
+}
+
 test('running mailroom stops, reports error, enters standby, and releases lease on config.json drift or corruption', { timeout: 20_000 }, async (t) => {
   const mutations = [
     {
@@ -309,6 +323,9 @@ test('running mailroom stops, reports error, enters standby, and releases lease 
 
   for (const mutation of mutations) {
     await t.test(mutation.name, { timeout: 20_000 }, async (st) => {
+      // Every wait of the mailroom and of its lease, and the leases' age, is on
+      // a clock that only the test moves.
+      st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
       const s = scratch(st, 'issue150-s4-');
       const dir = path.join(s.dir, 'claude-code');
       fs.mkdirSync(dir, { recursive: true });
@@ -380,24 +397,17 @@ test('running mailroom stops, reports error, enters standby, and releases lease 
       s.onCleanup(() => rival.release());
 
       try {
-        await waitFor(() => states.at(-1) === 'active' && pubsub.pulls >= 1, {
-          timeoutMs: 5000,
-          what: `${mutation.name}: mailroom active and pulling`,
-        });
+        await onTheClock(st, () => states.at(-1) === 'active' && pubsub.pulls >= 1, `${mutation.name}: mailroom active and pulling`);
         assert.equal(errors.length, 0, `${mutation.name}: no errors before config mutation`);
         assert.equal(rival.tryAcquire(), false, `${mutation.name}: mailroom holds the lease while active`);
 
         fs.writeFileSync(configPath, mutation.apply(initialConfig));
 
-        await waitFor(() => errors.length > 0 && states.at(-1) === 'standby', {
-          timeoutMs: 5000,
-          what: `${mutation.name}: mailroom error and standby`,
-        });
+        await onTheClock(st, () => errors.length > 0 && states.at(-1) === 'standby', `${mutation.name}: mailroom error and standby`);
 
-        await waitFor(() => rival.tryAcquire() === true, {
-          timeoutMs: 2000,
-          what: `${mutation.name}: rival acquires released lease well before takeoverMs`,
-        });
+        // At most 2 s of the test's clock pass here, far less than takeoverMs:
+        // the rival gets the lease only if the mailroom released it.
+        await onTheClock(st, () => rival.tryAcquire() === true, `${mutation.name}: rival acquires released lease well before takeoverMs`, { ms: 2000 });
         rival.release();
 
         const statesAfterStandby = states.length;
@@ -406,8 +416,11 @@ test('running mailroom stops, reports error, enters standby, and releases lease 
           .get().generation;
         const pullsAtStop = pubsub.pulls;
         const publishesAtStop = pubsub.publishes.length;
+        const errorsAtStop = errors.length;
         mailroom.kick();
-        await sleep(250);
+        // Each standby round finds the config still wrong and says so. Ten of
+        // them cover more than 250 ms of the test's clock.
+        await onTheClock(st, () => errors.length >= errorsAtStop + 10, `${mutation.name}: ten standby rounds`);
 
         assert.ok(
           !states.slice(statesAfterStandby).includes('active'),
@@ -427,7 +440,11 @@ test('running mailroom stops, reports error, enters standby, and releases lease 
         assert.equal(rival.tryAcquire(), true, `${mutation.name}: stopped mailroom must not re-acquire lease`);
         rival.release();
       } finally {
-        await mailroom.stop();
+        // Its loops end their waits only as the clock moves.
+        let stopped = false;
+        const stop = mailroom.stop().then(() => { stopped = true; });
+        await onTheClock(st, () => stopped, `${mutation.name}: mailroom.stop()`);
+        await stop;
       }
     });
   }
@@ -445,7 +462,7 @@ test('tool server started before setup answers "not set up" even after setup run
 
   const google = fakeGoogle({ emptyWaitMs: 10 });
   const firstStreams = mcpStreams();
-  const firstClient = mcpClient(firstStreams.input, firstStreams.output);
+  const firstClient = mcpClient(firstStreams.input, firstStreams.output, { timeoutMs: null });
   const firstServer = await startToolServer({
     harness,
     home,
@@ -496,7 +513,7 @@ test('tool server started before setup answers "not set up" even after setup run
 
   // A new tool server started after setup succeeds and returns the configured address.
   const secondStreams = mcpStreams();
-  const secondClient = mcpClient(secondStreams.input, secondStreams.output);
+  const secondClient = mcpClient(secondStreams.input, secondStreams.output, { timeoutMs: null });
   const secondServer = await startToolServer({
     harness,
     home,

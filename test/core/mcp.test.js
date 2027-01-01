@@ -11,7 +11,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { serveMcp } from '../../core/mcp.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
-import { sleep } from './helpers/procs.js';
 
 const T = { timeout: 15_000 };
 const SERVER = { name: 'heyfleet-test', version: '9.9.9' };
@@ -45,24 +44,55 @@ const TOOLS = [
   },
 ];
 
+// No result here depends on a clock (2027-01-01). The server and its client run
+// in this process over streams in memory, with no socket, file or child, so what
+// the server is going to do about what was written to it, it does within a few
+// turns of the event loop, however busy the machine is. The timers are on a
+// clock of the test, and each turn runs them, so that something put off by a
+// timer happens too.
+async function settle(t) {
+  for (let turn = 0; turn < 20; turn += 1) {
+    t.mock.timers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// The reply, or a failed assertion for one that never comes.
+async function replied(t, reply, what) {
+  let outcome;
+  reply.then((value) => { outcome = { value }; }, (error) => { outcome = { error }; });
+  await settle(t);
+  assert.ok(outcome, `no reply to ${what}`);
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
+
+// Ends the input. `closed` must then resolve, and by then every reply that
+// there will be is here.
+async function endInput(t, served, client) {
+  let closed = false;
+  served.closed.then(() => { closed = true; });
+  client.end();
+  await settle(t);
+  assert.ok(closed, 'closed did not happen once the input ended');
+}
+
+const held = new WeakSet(); // the tests whose timers are on their own clock
+
 function serve(t, tools = TOOLS) {
+  if (!held.has(t)) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  held.add(t);
   const { input, output } = mcpStreams();
   const served = serveMcp({ input, output, server: SERVER, tools });
-  const client = mcpClient(input, output, { timeoutMs: 5000 });
+  // The client times no reply: replied() ends each wait.
+  const client = mcpClient(input, output, { timeoutMs: null });
+  const { request, waitReply } = client;
+  client.request = (method, params, options) => replied(t, request(method, params, options), method);
+  client.waitReply = (id, what) => replied(t, waitReply(id, what), what);
   t.after(() => {
     if (!input.writableEnded) input.end();
   });
   return { served, client, input, output };
-}
-
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-    }),
-  ]);
 }
 
 test('initialize answers with the client protocol version, the tools capability and the server info', T, async (t) => {
@@ -167,10 +197,14 @@ test('a line that is not JSON is error -32700 with id null, and the server goes 
 });
 
 test('requests split across writes, and several in one write, are each answered once', T, async (t) => {
-  const { client, input } = serve(t);
+  const { served, client, input } = serve(t);
+  let read; // the last chunk that reached the server's reader
+  input.on('data', (chunk) => { read = chunk; });
   const one = JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'ping' });
   input.write(one.slice(0, 10));
-  await sleep(30);
+  await settle(t);
+  assert.equal(String(read), one.slice(0, 10), 'set-up: the first part was read on its own');
+  assert.deepEqual(client.messages, [], 'half a line is not answered');
   input.write(one.slice(10) + '\n' + JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'ping' }) + '\n');
   assert.deepEqual((await client.waitReply(11, 'ping 11')).result, {});
   assert.deepEqual((await client.waitReply(12, 'ping 12')).result, {});
@@ -178,12 +212,13 @@ test('requests split across writes, and several in one write, are each answered 
   const bytes = Buffer.from(s, 'utf8');
   const cut = bytes.indexOf(Buffer.from('漢')) + 1; // inside a multi-byte character
   input.write(bytes.subarray(0, cut));
-  await sleep(30);
+  await settle(t);
+  assert.deepEqual(read, bytes.subarray(0, cut), 'set-up: the part that ends inside a character was read on its own');
   input.write(bytes.subarray(cut));
   const reply = await client.waitReply(13, 'the call split inside a character');
   assert.equal(reply.result.content[0].text, 'you said: é漢😀');
-  await sleep(50);
-  assert.equal(client.messages.filter((m) => m.id === 11).length, 1);
+  await endInput(t, served, client);
+  for (const id of [11, 12, 13]) assert.equal(client.messages.filter((m) => m.id === id).length, 1, `one reply to ${id}`);
 });
 
 test('closed resolves when input ends', T, async (t) => {
@@ -192,10 +227,9 @@ test('closed resolves when input ends', T, async (t) => {
   await client.initialize();
   let done = false;
   served.closed.then(() => { done = true; });
-  await sleep(50);
+  await settle(t);
   assert.equal(done, false, 'not closed while input is open');
-  client.end();
-  await within(served.closed, 3000, 'closed');
+  await endInput(t, served, client);
 });
 
 test('nothing but JSON-RPC lines is written to output', T, async (t) => {
@@ -208,8 +242,7 @@ test('nothing but JSON-RPC lines is written to output', T, async (t) => {
   await client.request('nope/method');
   client.writeLine('not json');
   await client.waitReply(null, 'the parse error');
-  client.end();
-  await within(served.closed, 3000, 'closed');
+  await endInput(t, served, client);
   assert.deepEqual(client.checkOnlyJsonLines(), []);
   assert.deepEqual(client.badLines, []);
   assert.equal(client.messages.length, 7, 'one reply per request, none for the notification');
@@ -268,8 +301,10 @@ async function exchange(t, message, tools = typed()) {
   const { client } = serve(t, tools.tools);
   if (typeof message === 'string') client.writeLine(message);
   else client.send(message);
+  // The reply to the ping shows that the server read past the message. Then
+  // whatever it still does about the message runs.
   await client.request('ping', undefined, { id: 'after' });
-  await sleep(50);
+  await settle(t);
   return { replies: client.messages.filter((m) => m.id !== 'after'), calls: tools.calls, client };
 }
 
@@ -439,12 +474,19 @@ for (const version of ['unsupported', '2099-01-01', '2024-10-07', 5, null]) {
 
 // ============================================================ the test client
 
-test('a timeout error of the test client names the method and id, never the output so far', T, async () => {
+test('a timeout error of the test client names the method and id, never the output so far', T, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] }); // the client's reply timeout runs on the test's clock
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 100 });
   output.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'earlier', result: { content: [{ type: 'text', text: 'NOTICE-BODY-zebra-41' }] } })}\n`);
-  await sleep(10);
-  await assert.rejects(client.request('tools/call', { name: 'inbox' }, { id: 3 }), (e) => {
+  await settle(t);
+  assert.equal(client.messages.length, 1, 'set-up: the earlier output is at the client');
+  const pending = client.request('tools/call', { name: 'inbox' }, { id: 3 });
+  let failed = false;
+  pending.catch(() => { failed = true; });
+  await settle(t); // runs the client's timer
+  assert.ok(failed, 'the request timed out');
+  await assert.rejects(pending, (e) => {
     assert.ok(!e.message.includes('NOTICE-BODY'), `no output text in the error: ${e.message}`);
     assert.match(e.message, /tools\/call/);
     assert.match(e.message, /\b3\b/);
