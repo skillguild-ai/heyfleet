@@ -210,6 +210,11 @@ test('a mailroom takes the lease, becomes active, pulls inbox and directory, and
     assert.equal(card.id, idText(A.id));
     assert.equal(card.address, ADDRESS_A);
     assert.equal(card.account, ACCOUNT_A, 'label = account when no robot');
+    // On through an empty pull and the gap after it, so that an error from a
+    // pull's answer shows too (2027-01-01).
+    const pulls = pullsOf(room, INBOX);
+    await clock.advance(EMPTY_WAIT_MS + FAST.minEmptyGapMs);
+    assert.ok(pullsOf(room, INBOX) > pulls, 'an empty pull was answered and the next one went out');
     assert.equal(room.errors.length, 0, `no errors: ${room.errors.map((e) => e.message)}`);
   });
 });
@@ -425,13 +430,16 @@ test('a deferred row is retried every retryMs: an add waits for its card, then t
     room.m.kick();
     await clock.settle();
     assert.equal(lookups, 1, 'tried at once');
-    await clock.advance(4 * retryMs, (ms) => {
+    // Watched for four and a half retries: the card comes half way between two
+    // tries, and the row is done at the next one, not before (2027-01-01).
+    const watched = 4.5 * retryMs;
+    await clock.advance(watched, (ms) => {
       assert.equal(lookups, 1 + Math.floor(ms / retryMs), `one more try each retryMs, ${ms} ms in`);
       assert.equal(rowStatus(store, id), 'pending', `still deferred, ${ms} ms in`);
     });
     assert.deepEqual(await waitForResult(store, id, { timeoutMs: 0 }), { status: 'timeout' }, 'deferred while no card is stored');
     storeCard(store, cardOf(C).card);
-    await clock.exactly(retryMs, () => rowStatus(store, id) === 'done', 'the next retry finds the card');
+    await clock.exactly(5 * retryMs - watched, () => rowStatus(store, id) === 'done', 'the next retry finds the card');
     assert.deepEqual(await waitForResult(store, id, { timeoutMs: 0 }), {
       status: 'done',
       result: { status: 'added', id: idText(C.id), address: 'owner/mac-c/orca', account: ACCOUNT_C },
@@ -466,13 +474,14 @@ test('stop() ends the loops, releases the lease at once, and kick() after it doe
     const id = enqueue(store, { kind: 'zzz', payload: {} });
     assert.doesNotThrow(() => room.m.kick());
     let clockRan = false;
-    setTimeout(() => { clockRan = true; }, 300);
-    await clock.advance(300, (ms) => {
+    // Watched for 350 ms, so that a late pull or drain shows (2027-01-01).
+    setTimeout(() => { clockRan = true; }, 350);
+    await clock.advance(350, (ms) => {
       assert.equal(pullsOf(room), pulls, `no pull after stop, ${ms} ms in`);
       assert.equal(room.m.state, 'stopped', `still stopped, ${ms} ms in`);
       assert.equal(rowStatus(store, id), 'pending', `nothing drained, ${ms} ms in`);
     });
-    assert.equal(clockRan, true, 'a timer of 300 ms, set after the stop, went off in that span');
+    assert.equal(clockRan, true, 'a timer of 350 ms, set after the stop, went off in that span');
     assert.deepEqual(await waitForResult(store, id, { timeoutMs: 0 }), { status: 'timeout' }, 'nothing drained after stop');
   });
 });

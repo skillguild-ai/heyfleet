@@ -32,7 +32,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { startMailroom } from '../../core/mailroom.js';
@@ -100,6 +100,10 @@ function clearOwnTimersOnly() {
   return () => Object.assign(globalThis, mocked);
 }
 
+// The runs of a stand-in for gcloud that a signal ended.
+const signalled = (runs) => runs.map(({ child }) => child.signalCode).filter(Boolean);
+const NO_SIGNAL = 'a signal ended a run of gcloud: that is no login outcome';
+
 // Puts Date, setTimeout, setInterval and performance.now of this process on a
 // clock that only the test moves.
 function ownClock(t) {
@@ -109,6 +113,7 @@ function ownClock(t) {
   t.mock.method(performance, 'now', () => Date.now());
   const clock = {
     wire: 0, // calls that are on their way to gcloud or to a local server
+    runs: [], // the runs of a stand-in for gcloud, see standIn() in world()
     now: () => Date.now() - NOW, // ms that the test has moved the clock
     // Puts the real timers back.
     end() {
@@ -125,6 +130,7 @@ function ownClock(t) {
           await turn();
         }
       } while (clock.wire !== 0);
+      assert.deepEqual(signalled(clock.runs), [], NO_SIGNAL); // before anything is judged
     },
     // Moves the clock by ms, one millisecond at a time; after each one, when all
     // that it started has run, calls each().
@@ -210,6 +216,17 @@ async function tearDown(t, { clock, rooms, releases, leases, stores }) {
   }
 }
 
+// Kills any run of a stand-in for gcloud that is left at the end of a test, and
+// fails the test for it, as for one that a signal ended.
+async function endRuns({ clock }) {
+  const left = clock.runs.filter((run) => !run.over);
+  for (const { child } of left) child.kill('SIGKILL');
+  await realWork(() => left.every((run) => run.over), 'the end of a run of gcloud');
+  clock.unmock?.();
+  assert.equal(left.length, 0, 'a run of gcloud was left at the end of the test');
+  assert.deepEqual(signalled(clock.runs), [], NO_SIGNAL);
+}
+
 // One scratch store and a maker of mailrooms on it, each with a connection of
 // its own, as another process has.
 function world(t) {
@@ -218,6 +235,7 @@ function world(t) {
   const s = scratch(t, 'issue173-room-');
   if (!b.cleans) {
     b.cleans = true;
+    s.onCleanup(() => endRuns(b)); // the last opened is closed first: after tearDown
     s.onCleanup(() => tearDown(t, b));
   }
   const file = path.join(s.dir, 'store.db');
@@ -313,7 +331,29 @@ function world(t) {
     b.releases.push(() => waiting.resolve(value));
     return waiting;
   };
-  return { clock, s, store, make, sender, intruder, comesBack, hold };
+  // A stand-in for gcloud. The product gives each run of it a deadline on the
+  // real clock, which must decide nothing here, so it runs with that switched
+  // off, as in test/core/gcloud-tokens.test.js; a run that hangs ends at a
+  // bound of the test. Each run is kept: see NO_SIGNAL and endRuns()
+  // (2027-01-01).
+  const standIn = (...modes) => {
+    const gcloud = standInGcloud(s.dir, ...modes);
+    const { execFile } = childProcess;
+    const mocked = t.mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+      const child = execFile(file, args, { ...options, timeout: 0 }, callback);
+      const run = { child, over: false };
+      child.once('close', () => { run.over = true; });
+      clock.runs.push(run);
+      return child;
+    });
+    syncBuiltinESMExports(); // the product's named import of execFile too
+    clock.unmock = () => {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    };
+    return gcloud;
+  };
+  return { clock, s, store, make, sender, intruder, comesBack, hold, standIn };
 }
 
 const tokenErrors = (room) => room.errors.filter((e) => e?.name === 'TokenError').map((e) => e.message);
@@ -393,9 +433,9 @@ describe('a Google login that ran out: the mailroom', () => {
   });
 
   test('one gcloud run that the inbox, the directory and the card share is one try', POSIX, async (t) => {
-    const { clock, s, store, make } = world(t);
+    const { clock, store, make, standIn } = world(t);
     const google = await localGoogle(t);
-    const gcloud = standInGcloud(s.dir, 'fail', 'ok');
+    const gcloud = standIn('fail', 'ok');
     const helper = createTokenHelper({ command: gcloud.command });
     let refused = 0;
     const tokens = {
@@ -476,7 +516,7 @@ describe('a Google login that ran out: the mailroom', () => {
 
   for (const [what, code] of [['answers HTTP 403', 'PERMISSION_DENIED'], ['breaks the connection', 'NETWORK']]) {
     test(`Google cannot be reached with a working login: gcloud gives a token and Google ${what}`, POSIX, async (t) => {
-      const { clock, s, store, make } = world(t);
+      const { clock, store, make, standIn } = world(t);
       let endpoint;
       if (code === 'PERMISSION_DENIED') {
         ({ endpoint } = await localGoogle(t, { handler: () => ({ status: 403, body: {} }) }));
@@ -486,7 +526,7 @@ describe('a Google login that ran out: the mailroom', () => {
         t.after(() => new Promise((resolve) => server.close(resolve)));
         endpoint = `http://127.0.0.1:${server.address().port}`;
       }
-      const gcloud = standInGcloud(s.dir, 'ok');
+      const gcloud = standIn('ok');
       const tokens = createTokenHelper({ command: gcloud.command });
       const room = make({ pubsub: realClient(tokens, endpoint) });
       const inboxErrors = () => room.errors.filter((e) => e.message.includes(`pull ${INBOX}`));
@@ -501,9 +541,9 @@ describe('a Google login that ran out: the mailroom', () => {
   }
 
   test('while the login counts as failed, a request that has a token but fails at Google ends it', POSIX, async (t) => {
-    const { clock, s, store, make } = world(t);
+    const { clock, store, make, standIn } = world(t);
     const google = await localGoogle(t, { handler: () => ({ status: 403, body: {} }) });
-    const gcloud = standInGcloud(s.dir, 'fail');
+    const gcloud = standIn('fail');
     const tokens = createTokenHelper({ command: gcloud.command });
     const room = make({ pubsub: realClient(tokens, google.endpoint) });
     await clock.happensAt(1000, () => room.logins.length >= 1, 'the start of the failure');
@@ -823,10 +863,15 @@ describe('a Google login that ran out: the mailroom', () => {
   // -------------------------------------------------------- what the texts hold
 
   test('with a stand-in gcloud that prints the account and more, neither onLogin nor the store gets any of it, and each TokenError counts, whatever its reason', POSIX, async (t) => {
-    const { clock, s, store, make } = world(t);
+    const { clock, store, make, standIn } = world(t);
     const google = await localGoogle(t);
-    const gcloud = standInGcloud(s.dir, 'fail');
-    const shown = spawnSync(gcloud.command, [`--account=${ACCOUNT}`], { encoding: 'utf8', timeout: 10_000 });
+    const gcloud = standIn('fail');
+    let shown = null; // run by hand, with no deadline either
+    childProcess.execFile(gcloud.command, [`--account=${ACCOUNT}`], {}, (error, stdout, stderr) => {
+      shown = { code: error?.code, stdout, stderr };
+    });
+    await realWork(() => shown !== null, 'the stand-in for gcloud, run by hand');
+    assert.equal(shown.code, 1, 'set-up: it fails');
     for (const out of [shown.stdout, shown.stderr]) assert.ok(out.includes(MARKER) && out.includes(ACCOUNT), 'set-up: it prints both');
     gcloud.say('fail', 'garbage'); // exit 1, then exit 0 with nothing usable
     const tokens = createTokenHelper({ command: gcloud.command });

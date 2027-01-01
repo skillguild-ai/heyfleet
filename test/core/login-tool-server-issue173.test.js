@@ -193,16 +193,29 @@ async function answers(client) {
 const USUAL = [NOT_FRIENDS, NO_INBOX];
 const FAILED = [`${NOT_FRIENDS}\n${PROBLEM}`, `${PROBLEM}\n\n${NO_INBOX}`];
 
+// How much of its clock the real program may still take to end, once its server
+// is done: a few ms, far below the 5 s after which it ends in any case.
+const EXIT_WITHIN_MS = 10;
+
 // Preloaded into the real program. Its Date, setTimeout, setInterval and
 // performance.now run on a clock that only the test moves, over the IPC
 // channel; each answer tells the pauses that the program has asked for, and
 // what it has written on standard error. What a run of gcloud answers is handed
 // on only when the test moves the clock, after what is due then has run: so
-// which calls share one run does not depend on how fast that run was.
+// which calls share one run does not depend on how fast that run was. A run has
+// no deadline on the real clock, and one that a signal ended is told; one that
+// is left when the program ends is killed.
+//
+// When its standard input has ended and all that is due has run, its clock
+// standing still, it tells how many database connections are open; at its end
+// it leaves the same in program-end.json, since it may end before a message of
+// it has gone (2027-01-01).
 const PROGRAM_CLOCK = `
 import childProcess from 'node:child_process';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
 import { mock } from 'node:test';
 import timers from 'node:timers/promises';
 
@@ -223,15 +236,33 @@ timers.setTimeout = (ms, ...rest) => {
 
 let running = 0;
 const done = [];
+const runs = new Set();
+const signalled = [];
 const execFile = childProcess.execFile;
 childProcess.execFile = (file, args, options, callback) => {
   running += 1;
-  return execFile(file, args, options, (...answer) => {
+  const run = execFile(file, args, { ...options, timeout: 0 }, (...answer) => {
     running -= 1;
     done.push(() => callback(...answer));
   });
+  runs.add(run);
+  run.once('exit', (code, signal) => {
+    runs.delete(run);
+    if (signal) signalled.push(signal);
+  });
+  return run;
 };
 syncBuiltinESMExports();
+
+const connections = new Set();
+for (const name of ['exec', 'prepare']) {
+  const use = DatabaseSync.prototype[name];
+  DatabaseSync.prototype[name] = function (...args) {
+    connections.add(this);
+    return use.apply(this, args);
+  };
+}
+const state = () => ({ at: Date.now() - start, open: [...connections].filter((db) => db.isOpen).length, signalled });
 
 let written = '';
 const write = process.stderr.write.bind(process.stderr);
@@ -253,13 +284,23 @@ async function settle() {
   }
 }
 
-process.on('message', async ({ to }) => {
+process.on('message', async ({ to, end }) => {
+  if (end) process.exit(1); // the test is over and the program is still there
   await settle();
   while (Date.now() - start < to) {
     mock.timers.tick(1);
     await settle();
   }
-  process.send({ at: Date.now() - start, pauses, written });
+  process.send({ ...state(), pauses, written });
+});
+process.stdin.once('end', () => realSetImmediate(async () => {
+  await settle();
+  process.send({ stood: state() });
+}));
+process.once('disconnect', () => process.exit(1)); // the test itself is gone
+process.on('exit', () => {
+  for (const run of runs) run.kill('SIGKILL');
+  fs.writeFileSync(new URL('./program-end.json', import.meta.url), JSON.stringify(state()));
 });
 `;
 
@@ -343,7 +384,11 @@ describe('a Google login that ran out: the tool server', () => {
       resolve();
     }));
     t.after(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      // A program that is still there is told to end, and so ends its runs of
+      // gcloud (see PROGRAM_CLOCK); one that does not is killed.
+      if (child.connected) child.send({ end: true }, () => {});
+      await realEvent(() => exit !== null, 'the end of the program').catch(() => {});
+      child.kill('SIGKILL');
       await closed;
     });
     let stderr = '';
@@ -358,6 +403,7 @@ describe('a Google login that ran out: the tool server', () => {
       child.send({ to }, () => {}); // a program that has ended shows below
       await realEvent(() => told !== null || exit !== null, `the program's clock at ${to} ms`);
       assert.ok(told, `the program ended (code ${exit?.code}): ${stderr}`);
+      assert.deepEqual(told.signalled, [], 'a signal ended a run of gcloud: that is no login outcome');
       assert.equal(told.at, to);
       await realEvent(() => stderr.length >= told.written.length, 'its standard error');
       assert.equal(stderr, told.written);
@@ -390,10 +436,28 @@ describe('a Google login that ran out: the tool server', () => {
     assert.equal(gcloud.runs().length, 6, 'the sixth try');
     assert.equal(stderr, line);
 
-    // The end of its input ends it, with its clock standing still.
+    // The end of its input ends it. Its server is done with its clock standing
+    // still: the mailroom has stopped and then the store is closed, so that no
+    // database connection is open. The process may then take EXIT_WITHIN_MS of
+    // its clock to end.
+    const programEnd = () => {
+      const file = path.join(w.s.dir, 'program-end.json');
+      return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+    };
+    let stood = null;
+    child.on('message', (message) => { stood = message.stood ?? stood; });
     client.end();
-    await realEvent(() => exit !== null, 'the exit');
+    await realEvent(() => stood !== null || exit !== null, 'the end of its input');
+    assert.deepEqual(stood ?? programEnd(), { at: 31_000, open: 0, signalled: [] }, 'the server is done, with the clock standing still');
+    if (exit === null) {
+      let moved = false; // it answers only if it is still there at that time
+      child.once('message', () => { moved = true; });
+      child.send({ to: 31_000 + EXIT_WITHIN_MS }, () => {});
+      await realEvent(() => moved || exit !== null, 'the exit');
+    }
+    assert.ok(exit, `the program did not end within ${EXIT_WITHIN_MS} ms of its clock`);
     assert.deepEqual(exit, { code: 0, signal: null });
+    assert.deepEqual(programEnd()?.signalled, []);
     assert.equal(stderr, line);
     assert.ok(!client.raw.includes(MARKER) && !stderr.includes(MARKER), 'nothing gcloud printed');
     assert.ok(!stderr.includes(ACCOUNT), 'no account in the log');
