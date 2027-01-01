@@ -315,10 +315,11 @@ test('when config.json changes its account, project or address, or a set-up file
     ['the person', (w) => writeConfig(w.home, { person: 'someone' })],
     ['config.json removed', (w) => fs.rmSync(path.join(w.dir, 'config.json'))],
     ['identity.json removed', (w) => fs.rmSync(path.join(w.dir, 'identity.json'))],
-    ['the whole folder removed', (w) => fs.rmSync(w.dir, { recursive: true })],
+    ['the whole folder removed', (w) => fs.rmSync(w.dir, { recursive: true }),
+      { skip: process.platform === 'win32' ? 'Windows forbids removing a folder while an open store.db is inside it' : false }],
   ];
-  for (const [what, change] of changes) {
-    await t.test(what, async (st) => {
+  for (const [what, change, opts] of changes) {
+    await t.test(what, opts ?? {}, async (st) => {
       const w = await copilotSetUp(st, 'issue177-gone-', { chats: { [CHAT_1]: 'kq' } });
       const child = await start(w.s, w.home, w.google);
       await active(child);
