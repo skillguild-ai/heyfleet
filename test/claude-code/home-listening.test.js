@@ -22,11 +22,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync, StatementSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync, constants } from 'node:sqlite';
 import {
   plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile, PLUGIN_DIR,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, identityOf,
-  timed, turn, turnsUntil, holdClock, advance, follow, endsIn,
+  timed, turn, turnsUntil, holdClock, advance, follow, endsIn, settlesTo,
 } from './helpers.js';
 
 const P1 = 70001; // the chats' Claude Code process
@@ -175,8 +175,7 @@ test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }
   await advance(t, 150, FAST.pollMs);
   assert.equal(running.settled, false, 'armed');
   controller.abort();
-  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
-  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
+  await settlesTo(running, { code: 0, stderr: '' }, 'the waiter ends on abort, with no timer');
   await advance(t, 600, FAST.pollMs); // past where its lifetime would have ended
   assert.deepEqual(db.announced(), []);
 });
@@ -278,10 +277,13 @@ test('the check at the lifetime end reads the chat\'s identity and liveness insi
 // that look's transaction lets go (a microtask queued from inside it, through
 // isAlive) and holds it; the waiter's result must not wait for that lock.
 // Only a write can wait for it (SQLite's busy wait, a real-time wait inside
-// the write), so the tests watch the writes themselves: between the lock and
-// the result no connection but the test's own starts one (2027-01-01: this
-// replaced a check of the real time between the two). The waiter gets
-// busyTimeoutMs 0, so a wrong write fails at once instead of blocking 5 s.
+// the write), so the tests watch every statement that a connection of this
+// process runs, and SQLite itself judges whether each one is a read: between
+// the lock and the result, no connection but the test's own runs a statement
+// that is not a read (2027-01-01: this replaced a check of the real time
+// between the two; a first spy that looked for five leading keywords missed a
+// write with a comment before it). The waiter gets busyTimeoutMs 0, so a wrong
+// write fails at once instead of blocking 5 s.
 // Limit: a second write that follows the look in the same synchronous stretch
 // (no await between) runs before any microtask, so in one process these tests
 // cannot tell it from a write in the look's own transaction; only another
@@ -289,46 +291,126 @@ test('the check at the lifetime end reads the chat\'s identity and liveness insi
 // between its deciding look and a further write.
 const waiterKey = (chat) => `claude-code/waiter/${chat}`;
 
-// A text that starts a write: BEGIN, INSERT, UPDATE, DELETE or REPLACE, as
-// the text or as one of the statements of an exec text.
-const WRITE_START = /^\s*(?:BEGIN|INSERT|UPDATE|DELETE|REPLACE)\b/i;
-const startsWrite = (sql) => String(sql).split(';').some((part) => WRITE_START.test(part));
+// The actions of SQLite's authorizer that only read.
+const READ_ACTIONS = new Set([constants.SQLITE_SELECT, constants.SQLITE_READ, constants.SQLITE_FUNCTION, constants.SQLITE_RECURSIVE]);
+const onlyReads = (actions) => actions.length > 0 && actions.every(([code]) => READ_ACTIONS.has(code));
 
-// Notes every write that a connection of this process starts, with its
-// connection, before the write runs (so a write that waits for a lock is
-// noted too): through DatabaseSync exec, and through StatementSync run, get,
-// all and iterate (a write with RETURNING reads its rows). Statements are
-// traced to their connection through prepare. Put back when the test ends.
-function spyWrites(t) {
-  const seen = [];
-  const owner = new WeakMap();
+// Notes every statement that a connection of this process runs, through
+// DatabaseSync exec and StatementSync run, get, all and iterate, with its
+// connection, its text, and the actions SQLite compiled it into: each
+// connection gets an authorizer that notes them and answers as the
+// connection's own authorizer does (SQLITE_OK when it has none). `read` is
+// true only when every action only reads; anything else is not a read: a
+// write, a transaction, a pragma, or a statement the spy did not see compiled.
+// A statement is noted before it runs, so a write that waits for a lock is
+// noted too; an exec text is compiled statement by statement as it runs, so it
+// is noted, with the actions of all its statements, when it ends or fails.
+// Put back when the test ends.
+function spyStatements(t) {
   const D = DatabaseSync.prototype;
   const S = StatementSync.prototype;
-  const kept = { exec: D.exec, prepare: D.prepare, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
-  D.exec = function exec(sql) {
-    if (startsWrite(sql)) seen.push({ db: this, sql });
-    return kept.exec.call(this, sql);
+  const kept = { exec: D.exec, prepare: D.prepare, setAuthorizer: D.setAuthorizer, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
+  const seen = [];
+  const compiled = new WeakMap(); // statement -> { db, actions }
+  const theirs = new Map(); // connection -> its own authorizer
+  let actions = null; // the actions of what SQLite compiles now
+  const authorizer = (db) => (...args) => {
+    actions?.push([args[0], args[1]]);
+    const own = theirs.get(db);
+    return typeof own === 'function' ? own(...args) : constants.SQLITE_OK;
   };
-  D.prepare = function prepare(...args) {
-    const statement = kept.prepare.apply(this, args);
-    owner.set(statement, this);
-    return statement;
+  const watch = (db) => {
+    if (theirs.has(db)) return;
+    theirs.set(db, null);
+    kept.setAuthorizer.call(db, authorizer(db));
+  };
+  const note = (db, sql, of) => seen.push({ db, sql: String(sql), actions: of, read: onlyReads(of) });
+  D.setAuthorizer = function setAuthorizer(own) {
+    theirs.set(this, own);
+    return kept.setAuthorizer.call(this, authorizer(this));
+  };
+  D.prepare = function prepare(sql, ...rest) {
+    watch(this);
+    const of = (actions = []);
+    try {
+      const statement = kept.prepare.call(this, sql, ...rest);
+      compiled.set(statement, { db: this, actions: of });
+      return statement;
+    } finally {
+      actions = null;
+    }
+  };
+  D.exec = function exec(sql, ...rest) {
+    watch(this);
+    const of = (actions = []);
+    try {
+      return kept.exec.call(this, sql, ...rest);
+    } finally {
+      actions = null;
+      note(this, sql, of);
+    }
   };
   for (const name of ['run', 'get', 'all', 'iterate']) {
     S[name] = function (...args) {
-      if (startsWrite(this.sourceSQL)) seen.push({ db: owner.get(this), sql: this.sourceSQL });
+      const statement = compiled.get(this);
+      note(statement?.db, this.sourceSQL, statement?.actions ?? []);
       return kept[name].apply(this, args);
     };
   }
   t.after(() => {
-    Object.assign(D, { exec: kept.exec, prepare: kept.prepare });
+    Object.assign(D, { exec: kept.exec, prepare: kept.prepare, setAuthorizer: kept.setAuthorizer });
     Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
+    for (const [db, own] of theirs) if (db.isOpen) kept.setAuthorizer.call(db, own ?? null);
   });
   return seen;
 }
 
+// The spy's judgement, on a connection of its own: every way a write can be
+// written counts as not a read, as does a statement compiled before the spy;
+// plain reads count as reads.
+test('the statement spy: writes with a comment, in lower case, after spaces, under WITH or with RETURNING are not reads; plain SELECTs are', (t) => {
+  const d = new DatabaseSync(':memory:');
+  t.after(() => d.close());
+  d.exec('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)');
+  const early = d.prepare('SELECT value FROM state');
+  const seen = spyStatements(t);
+  const writes = [
+    "/* cleanup */ DELETE FROM state WHERE key = 'x'",
+    "-- note\nUPDATE state SET value = 'v' WHERE key = 'x'",
+    "delete from state where key = 'x'",
+    " \n\tDELETE FROM state WHERE key = 'x'",
+    "WITH gone(key) AS (SELECT 'x') DELETE FROM state WHERE key IN (SELECT key FROM gone)",
+    "DELETE FROM state WHERE key = 'x' RETURNING key",
+    "INSERT OR IGNORE INTO state VALUES ('a', 'b')",
+    "REPLACE INTO state VALUES ('a', 'c')",
+  ];
+  const reads = ["SELECT value FROM state WHERE key = 'x'", 'select count(*) from state', "  /* why */ SELECT key FROM state"];
+  const judged = [];
+  const judge = (sql, how, fn) => {
+    fn();
+    const last = seen.at(-1);
+    judged.push([sql, how, last.sql === sql ? last.read : `noted as ${last.sql}`]);
+  };
+  for (const sql of [...writes, ...reads]) {
+    for (const how of ['run', 'get', 'all']) judge(sql, how, () => d.prepare(sql)[how]());
+    judge(sql, 'iterate', () => [...d.prepare(sql).iterate()]);
+    judge(sql, 'exec', () => d.exec(sql));
+  }
+  for (const sql of ["SELECT 1; /* x */ delete from state where key = 'x'", 'SELECT 1; SELECT 2', 'BEGIN IMMEDIATE', 'COMMIT']) judge(sql, 'exec', () => d.exec(sql));
+  judge(early.sourceSQL, 'all, compiled before the spy', () => early.all());
+  assert.deepEqual(judged, [
+    ...writes.flatMap((sql) => ['run', 'get', 'all', 'iterate', 'exec'].map((how) => [sql, how, false])),
+    ...reads.flatMap((sql) => ['run', 'get', 'all', 'iterate', 'exec'].map((how) => [sql, how, true])),
+    ["SELECT 1; /* x */ delete from state where key = 'x'", 'exec', false],
+    ['SELECT 1; SELECT 2', 'exec', true],
+    ['BEGIN IMMEDIATE', 'exec', false],
+    ['COMMIT', 'exec', false],
+    ['SELECT value FROM state', 'all, compiled before the spy', false],
+  ]);
+});
+
 async function lockedAfterLastLook(t, { path: route }) {
-  const seen = spyWrites(t); // before the test opens any connection
+  const seen = spyStatements(t); // before the test opens any connection
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
@@ -348,12 +430,12 @@ async function lockedAfterLastLook(t, { path: route }) {
 
   // The connection whose write transaction isAlive is called in: the waiter's.
   const looking = () => [...new Set(seen.map((entry) => entry.db))].find((c) => c !== undefined && !mine(c) && c.isOpen && c.isTransaction) ?? null;
-  const began = (connection) => seen.some((entry) => entry.db === connection && /^\s*BEGIN\b/i.test(entry.sql));
+  const began = (connection) => seen.some((entry) => entry.db === connection && entry.actions.some(([code, op]) => code === constants.SQLITE_TRANSACTION && op === 'BEGIN'));
 
   let armed = false;
   let queued = false;
   let lastLook = null; // the waiter's connection, in its deciding look
-  let atLock = null; // how many writes were noted when the lock was taken
+  let atLock = null; // how many statements were noted when the lock was taken
   let lockError = null;
   const isAlive = () => {
     if (armed && !queued) {
@@ -407,8 +489,12 @@ async function lockedAfterLastLook(t, { path: route }) {
   assert.equal(lockError, null, `the other connection took the write lock right after the last look (${lockError?.message})`);
   assert.equal(heldAtResult, true, 'the lock was taken before the waiter resolved');
   assert.ok(lastLook !== null && began(lastLook), 'contrast: the spy saw the waiter\'s connection begin the write transaction of its last look, before the lock');
-  const whileHeld = seen.slice(atLock, atResult).filter((entry) => !mine(entry.db)).map((entry) => entry.sql);
-  assert.deepEqual(whileHeld, [], 'the held lock did not delay the result: no connection but the test\'s started a write between the lock and the result');
+  const whileHeld = seen.slice(atLock, atResult).filter((entry) => !mine(entry.db));
+  assert.deepEqual(
+    whileHeld.filter((entry) => !entry.read).map((entry) => entry.sql),
+    [],
+    `the held lock did not delay the result: no connection but the test's ran a statement that is not a read between the lock and the result (all they ran then: ${JSON.stringify(whileHeld.map((entry) => entry.sql))})`,
+  );
   if (running.error) throw running.error;
   if (route === 'renewal') assert.deepEqual(value, renewal(P));
   else assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` });

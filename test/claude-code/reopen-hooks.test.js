@@ -28,7 +28,7 @@ import { setChat } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, envOf, childEnv, ON_ENV, OFF_ENVS, PLUGIN_DIR,
   promptInput, stopInput, preToolInput, promptHint, hintText,
-  within, runBin, sleep, holdClock, advance, follow, endsIn, atOnce, turnsUntil,
+  within, runBin, sleep, holdClock, advance, follow, endsIn, atOnce, turnsUntil, settlesTo,
 } from './helpers.js';
 
 const P1 = 70101; // the chat's Claude Code process
@@ -222,8 +222,7 @@ test('the Stop waiter records the process when it starts, with local, while it w
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'its own waiter record as today');
   w.stop.abort();
-  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
-  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
+  await settlesTo(running, { code: 0, stderr: '' }, 'the waiter ends on abort, with no timer');
 });
 
 test('a Stop waiter that does not arm, because a live waiter is recorded, still records the process', T, async (t) => {
@@ -424,8 +423,7 @@ test('a notice a Stop waiter claimed before the stop gives the reopened chat\'s 
   assert.equal(reopened.settled, false, 'the reopened chat\'s waiter arms and gives no hint');
   assert.deepEqual(w.record('chat-1'), { pid: P2, local: LOCAL }, 'the new process is recorded');
   w.stop.abort();
-  assert.ok(await turnsUntil(() => reopened.settled), 'the waiter ends on abort, with no timer');
-  assert.deepEqual(reopened, { settled: true, value: { code: 0, stderr: '' } });
+  await settlesTo(reopened, { code: 0, stderr: '' }, 'the waiter ends on abort, with no timer');
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed once, as before');
   assert.equal(w.db.stateOf(id), 'unread', 'it stays unread for the inbox');
 });
@@ -491,8 +489,7 @@ test('SessionStart resume arms when the recorded waiter is dead (the waiter of t
   assert.equal(running.settled, false, 'armed');
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W2, lifetimeMs: LONG.lifetimeMs, before, after }, 'its record');
   w.stop.abort();
-  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
-  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
+  await settlesTo(running, { code: 0, stderr: '' }, 'the waiter ends on abort, with no timer');
 });
 
 test('a SessionStart resume waiter ends with { code: 0, stderr: "" } when the chat\'s process is gone, and clears its record', T, async (t) => {

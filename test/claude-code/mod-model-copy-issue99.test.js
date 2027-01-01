@@ -33,7 +33,7 @@
 
 process.env.TZ = 'UTC';
 
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startToolServer } from '../../core/tool-server.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
@@ -41,6 +41,15 @@ import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs } from '../core/helpers/messages.js';
 import { jobHome, waitingJobs, readerChat, jobRow, within } from '../plugins/choice-home.js';
 import { engine, isPassed, allText, buttonsOf, press, result, errorResult, AGENT_TOOL } from './mod-engine.js';
+
+// Each test holds Date where it stands (Node's mock timers, Date only, so the
+// real tool server's timers and setImmediate stay real). The mod counts a read
+// as fresh for FRESH_MS by Date.now, and on the real clock a slow run that
+// passed FRESH_MS between a press and the next drawing made the mod read
+// again, which hid a mod that dropped what the press answered (2027-01-01).
+// No test here has subtests: one would hold Date a second time and fail at
+// once.
+beforeEach((t) => t.mock.timers.enable({ apis: ['Date'], now: Date.now() }));
 
 const T = { timeout: 120_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };

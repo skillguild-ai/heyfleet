@@ -31,7 +31,7 @@ import { readClaudeWaiter } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, ON_ENV,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, textAs, textOf, identityOf,
-  within, snapshot, MINUTE, HOUR, holdClock, advance, follow, endsIn, atOnce, turnsUntil,
+  within, snapshot, MINUTE, HOUR, holdClock, advance, follow, endsIn, atOnce, turnsUntil, settlesTo,
 } from './helpers.js';
 
 const P1 = 70001; // chat 1's Claude Code process
@@ -336,7 +336,7 @@ test('waiter: a recorded waiter that is no longer alive does not block a new one
   await advance(t, 15 * FAST.pollMs, FAST.pollMs);
   assert.equal(second.settled, false, 'the second waiter arms');
   c1.abort();
-  assert.ok(await turnsUntil(() => first.settled), 'the first waiter ends on abort, with no timer');
+  await settlesTo(first, { code: 0, stderr: '' }, 'the first waiter ends on abort, with no timer');
   await db.put({ wake: true });
   await advance(t, FAST.pollMs);
   assert.deepEqual(second, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } });
@@ -359,8 +359,7 @@ test('waiter: whenever it resolves it clears its own record, so the next Stop ar
   await advance(t, 15 * FAST.pollMs, FAST.pollMs);
   assert.equal(second.settled, false, 'after a lifetime end, a new waiter arms');
   c2.abort();
-  assert.ok(await turnsUntil(() => second.settled), 'abort ends it, with no timer');
-  assert.deepEqual(second, { settled: true, value: { code: 0, stderr: '' } }, 'abort');
+  await settlesTo(second, { code: 0, stderr: '' }, 'abort ends it, with no timer');
 
   const third = follow(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W3, isAlive: () => true, ...FAST }));
   await armed(db, 'chat-1', W3, 'after an abort, a new waiter arms');

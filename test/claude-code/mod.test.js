@@ -16,7 +16,7 @@
 
 process.env.TZ = 'UTC';
 
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +26,15 @@ import { PLUGIN_DIR } from './helpers.js';
 import {
   MOD_FILE, loadMod, engine, isPassed, allText, linesOf, linksOf, buttonsOf, inputsOf, result, errorResult, press, AGENT_TOOL,
 } from './mod-engine.js';
+
+// Each test holds Date where it stands (Node's mock timers, Date only, so
+// setTimeout and setImmediate stay real). The mod counts a read as fresh for
+// FRESH_MS by Date.now, and on the real clock a slow run that passed FRESH_MS
+// between a press or a change and the next drawing made the mod read again,
+// which hid a mod that dropped what the press or change answered
+// (2027-01-01). No test here has subtests: one would hold Date a second time
+// and fail at once.
+beforeEach((t) => t.mock.timers.enable({ apis: ['Date'], now: Date.now() }));
 
 const SERVER = 'plugin:heyfleet:heyfleet';
 const PANE = 'heyfleet-panel';

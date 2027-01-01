@@ -434,6 +434,15 @@ export async function atOnce(promise, what) {
   return seen.value;
 }
 
+// What a followed promise gives when it ends with no clock advance, only turns
+// of the event loop (as after an abort): it must end with `expected`, not with
+// another value and not with an error (2027-01-01: a check of `settled` alone
+// let a promise that rejected pass, since follow() marks that settled too).
+export async function settlesTo(seen, expected, what) {
+  assert.ok(await turnsUntil(() => seen.settled), what);
+  assert.deepEqual(seen, { settled: true, value: expected }, what);
+}
+
 // Moves the clock over the last `ms` that a followed waiter should wait: it must
 // still wait 1 ms before the end of them, and end with the last. Returns what
 // it gave.
