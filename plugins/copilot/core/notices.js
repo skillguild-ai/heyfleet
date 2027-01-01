@@ -44,10 +44,11 @@ import { endId } from './sent.js';
 // names (to_chat NULL) routes as if no chat was named. One that was unread when
 // its friend was removed is for no chat: the times alone do not say so, because
 // the sender's clock can run ahead (2026-12-25).
+const ROUTED_CHAT = ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''");
 const FOR_CHAT = `(m.kind = 'report' OR (m.kind IN ('notice', 'end') AND m.removed IS NULL
     AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
                 AND (f.removed_at IS NULL OR m.created > f.removed_at))))
-  AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;
+  AND ${ROUTED_CHAT} = :chat`;
 const CURRENT = `m.state = 'unread' AND m.expires > :now AND ${FOR_CHAT}`;
 
 const OPEN_JOBS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -154,6 +155,24 @@ export function listOpenJobs(store, { chat, fallback, now = Date.now(), limit = 
     start: row.start ?? null,
   }));
   return { jobs, total: rows.length };
+}
+
+// All unfinished read jobs currently routed to `chat`, regardless of age
+// (matching endJob / countsAsJob eligibility without listOpenJobs()'s 7-day
+// inbox list cap; 2026-12-31). Unread jobs stay in listUnread.
+export function countOpenJobs(store, { chat, fallback } = {}) {
+  needText(chat, 'chat');
+  if (!chatIdentity(store, chat)) return 0;
+  const { n } = store.db
+    .prepare(
+      `SELECT count(*) AS n FROM messages m
+       WHERE m.kind = 'notice' AND m.wake = 2 AND m.state = 'read'
+         AND m.ended IS NULL AND m.removed IS NULL
+         AND NOT (m.read_at IS NULL AND m.start IS NULL)
+         AND ${ROUTED_CHAT} = :chat`,
+    )
+    .get({ chat, fallback: currentFallback(fallback) });
+  return Number(n);
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.

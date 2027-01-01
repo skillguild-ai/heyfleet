@@ -297,6 +297,11 @@ export async function runPass({
         if (typeof idle !== 'number' || !(idle >= IDLE_MS)) return { why: 'the Mac is in use' };
         const at = now();
         if (at < attempt.at || at - attempt.at > STALE_MS) return { why: 'the attempt went stale' };
+        // Final synchronous binding check after await idleMs() immediately
+        // before open(), so freeing during idleMs() never reopens a nameless
+        // chat (2026-12-31).
+        const still = store.db.prepare('SELECT name FROM chats WHERE chat_id = ?').get(chat);
+        if (still?.name !== HOME) return { why: still ? 'not a home chat' : 'the chat holds no name any more' };
         return {
           oldPid,
           wasHidden: seen.hidden === true,

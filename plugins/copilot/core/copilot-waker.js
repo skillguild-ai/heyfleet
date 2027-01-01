@@ -136,10 +136,12 @@ export function wakeRecords(store, chat) {
 }
 
 // Writes one chat's records; with none, the row goes. A record with no ids
-// left, no claims of its own to undo and no send under way has no use. A
-// row that would not change is not written.
-function writeWakes(store, chat, wakes) {
-  const kept = wakes.filter((wake) => wake.pending === true || wake.ids.length > 0);
+// left, no claims of its own to undo and no send under way is kept only while
+// it is still a waiting (waits: true) line inside its 5-minute waiting window,
+// so immediate same-chat reuse after a free or move never sends a duplicate
+// second line (2026-12-31). A row that would not change is not written.
+function writeWakes(store, chat, wakes, at) {
+  const kept = wakes.filter((wake) => wake.pending === true || wake.ids.length > 0 || (at !== undefined && isWaiting(wake, at)));
   const raw = store.getState(WAKE_KEY(chat));
   if (kept.length === 0) {
     if (raw != null) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
@@ -160,6 +162,10 @@ export function clearWake(store, chat) {
 // three times as long).
 const within = (ms, at, since) => Math.abs(at - since) < ms;
 
+// Whether a line left waiting in the chat's queue is still inside its 5-minute
+// waiting window (2026-12-31).
+const isWaiting = (wake, at) => wake.pending !== true && wake.waits === true && within(RETRY_MS, at, wake.at);
+
 // Whether a record's retry is due now: it went out, still has notices of its
 // own, no send carries it yet, and its 5 minutes are over.
 const isDue = (wake, at) => wake.pending !== true && wake.ids.length > 0 && !within(RETRY_MS, at, wake.at);
@@ -171,7 +177,8 @@ const keysLike = (db, prefix) =>
 // holds no name now or that a stop for ready skips. A record that a stopped
 // round left pending goes: it may have been sent, so it gives no retry, and
 // its claims and attempts stay. Then each record keeps only the ids that are still
-// eligible and routed to that chat, and a record with none left goes. Rows of
+// eligible and routed to that chat; a record with none left goes unless it is
+// still a waiting line inside its 5-minute waiting window. Rows of
 // test builds before the fifth review (copilot-wake-again) go.
 function sweep(db, { at, fallback }) {
   for (const key of keysLike(db, OLD_AGAIN_KEY(''))) db.db.prepare('DELETE FROM state WHERE key = ?').run(key);
@@ -186,7 +193,7 @@ function sweep(db, { at, fallback }) {
       const unread = new Set(listUnread(db, { chat, fallback: name(), now: at }).map((notice) => notice.messageId));
       wakes = wakes.map((wake) => ({ ...wake, ids: wake.ids.filter((id) => unread.has(id)) }));
     }
-    writeWakes(db, chat, wakes);
+    writeWakes(db, chat, wakes, at);
   }
 }
 
@@ -209,8 +216,9 @@ function plan(db, chat, { at, fallback }) {
   const retries = dueNow ? owing : [];
   // A line of ours that may still wait in the chat's queue (its move into
   // the running turn was not confirmed) counts for every unread notice until
-  // the chat reads or the shared retry is due (maintainer, 2026-12-28).
-  const waiting = dueNow ? [] : wakes.filter((wake) => wake.pending !== true && wake.waits === true);
+  // the chat reads or its 5-minute waiting window ends / the shared retry is
+  // due (maintainer, 2026-12-28; window check added 2026-12-31).
+  const waiting = dueNow ? [] : wakes.filter((wake) => isWaiting(wake, at));
   const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (retries.length === 0 && due.length === 0) return null;
   return { unread, due, retries, waiting };
@@ -248,27 +256,31 @@ function select(db, chat, { now, clock, fallback }) {
     // The waiting line announces the new notices too, and they owe their
     // retry from it. Nothing is sent.
     const host = waiting.at(-1).token;
-    writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === host ? { ...wake, ids: [...wake.ids, ...causes] } : wake)));
+    writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === host ? { ...wake, ids: [...wake.ids, ...causes] } : wake)), at);
     return null;
   }
   const token = randomBytes(8).toString('hex');
   const carried = new Set(retries.map((wake) => wake.token));
-  const wakes = readWakes(db, chat).map((wake) => (carried.has(wake.token) ? { ...wake, ids: [] } : wake));
+  const wakes = readWakes(db, chat).map((wake) => {
+    if (!carried.has(wake.token)) return wake;
+    const { waits: _waits, ...rest } = wake;
+    return { ...rest, ids: [] };
+  });
   wakes.push({ token, ids: causes, fresh: [...fresh], pending: true });
-  writeWakes(db, chat, wakes);
+  writeWakes(db, chat, wakes, at);
   return { bot: identity.bot, n: all.length, fresh: [...fresh], token };
 }
 
 // After the send ended well: the record may retry, if it is still there (a
-// read in the meantime deleted it) and still has notices of its own.
+// read in the meantime deleted it) and still has notices of its own or waits.
 function promote(db, chat, token, at, waits) {
-  writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === token && wake.pending === true ? { token, ids: wake.ids, at, ...(waits ? { waits: true } : {}) } : wake)));
+  writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === token && wake.pending === true ? { token, ids: wake.ids, at, ...(waits ? { waits: true } : {}) } : wake)), at);
 }
 
 // The record of a send that did not go out, or may not have: it goes, and
 // gives no retry.
-function drop(db, chat, token) {
-  writeWakes(db, chat, readWakes(db, chat).filter((wake) => wake.token !== token));
+function drop(db, chat, token, at) {
+  writeWakes(db, chat, readWakes(db, chat).filter((wake) => wake.token !== token), at);
 }
 
 function release(db, chat, ids) {
@@ -367,7 +379,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       tried.push({ bot, chat, ok: true });
       sent(); // a send that did not say so itself: the check counts from here
     } else if (outcome === UNKNOWN) {
-      if (!commit((db) => drop(db, chat, token))) {
+      if (!commit((db) => drop(db, chat, token, now ?? clock()))) {
         lostInFlight(bot, chat);
         return tried;
       }
@@ -376,7 +388,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     } else {
       const released = commit((db) => {
         release(db, chat, fresh);
-        drop(db, chat, token);
+        drop(db, chat, token, now ?? clock());
       });
       if (!released) {
         lostInFlight(bot, chat);

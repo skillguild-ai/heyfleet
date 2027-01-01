@@ -35,14 +35,14 @@ import {
 } from './friends.js';
 import { connect, connectReport } from './connect.js';
 import { enqueue, waitForResult } from './outbox.js';
-import { countsAsJob, jobRow, listOpenJobs, markRead, readInbox } from './notices.js';
+import { countsAsJob, countOpenJobs, jobRow, listOpenJobs, listUnread, markRead, readInbox } from './notices.js';
 import { listSent, localTime, neverAgain, toldWhenUnread, wasRead, effectiveSentReceiverVersion } from './sent.js';
 import { classifySenderVersion, formatSenderVersionLabel, formatReceiverVersion } from './version.js';
 import { formatEntryDetail, formatRecord, parseDate, readRecord } from './log.js';
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
 import { startProblem } from './problems.js';
-import { chatIdentity, routeChat, setChat, currentFallback, lastMoveAway, HOME } from './chats.js';
+import { chatIdentity, routeChat, setChat, freeChat, currentFallback, lastChatLoss, HOME } from './chats.js';
 import { OUTCOMES } from './wire.js';
 import { listMailboxes, mailboxesText } from './mailboxes.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
@@ -483,13 +483,15 @@ export function createTools({
     `${b}/${n} was held by chat ${from} since ${localTime(since)}. It now belongs to this chat, and chat ${from} receives nothing under it any more.`;
   function lostLine(chat) {
     if (typeof readChatsLog !== 'function' || typeof chat !== 'string' || chat === '') return null;
-    let move;
+    let loss;
     try {
-      move = lastMoveAway(readChatsLog(), chat);
+      loss = lastChatLoss(readChatsLog(), chat);
     } catch {
       return null; // the log is a record only
     }
-    return move ? `${move.bot}/${move.name} moved from this chat to chat ${move.to} at ${localTime(move.at)}.` : null;
+    if (!loss) return null;
+    if (loss.kind === 'freed') return `${loss.bot}/${loss.name} was freed from this chat at ${localTime(loss.at)}.`;
+    return `${loss.bot}/${loss.name} moved from this chat to chat ${loss.to} at ${localTime(loss.at)}.`;
   }
   const NAMELESS = 'no name, so it receives nothing (a temporary chat: send with from and reply_to)';
   const whoText = (own, identity, code, extra, nameless = NAMELESS) =>
@@ -1303,13 +1305,110 @@ export function createTools({
     return { status: 'ok', mailboxes: rows, text: mailboxesText(rows) };
   }
 
-  async function friends({ action = 'list', code, address: friendAddress, start } = {}) {
+  function parseMailbox(mailbox) {
+    if (typeof mailbox !== 'string') return null;
+    const parts = mailbox.split('/');
+    if (parts.length === 1 && isName(parts[0])) return { bot: parts[0], name: HOME };
+    if (parts.length === 2 && isName(parts[0]) && isName(parts[1])) return { bot: parts[0], name: parts[1] };
+    return null;
+  }
+
+  function formatFreeText({ bot, name, chat, unread, openJobs, destination }) {
+    const base = `Freed ${bot}/${name} from chat ${chat}.`;
+    if (unread === 0 && openJobs === 0) return base;
+    const unreadText = unread > 0 ? `${unread} unread ${unread === 1 ? 'message' : 'messages'}` : null;
+    const jobsText = openJobs > 0 ? `${openJobs} open ${openJobs === 1 ? 'job' : 'jobs'}` : null;
+    const parts = [unreadText, jobsText].filter(Boolean);
+    const plural = parts.length > 1 || unread > 1 || openJobs > 1;
+    const waiting = `${parts.join(' and ')} ${plural ? 'were' : 'was'} waiting`;
+    if (destination !== null) {
+      return `${base} ${waiting}; ${plural ? 'they' : 'it'} now ${plural ? 'route' : 'routes'} to ${destination}.`;
+    }
+    if (unread > 0 && openJobs > 0) {
+      return `${base} ${waiting}; no chat holds a destination now, so unread messages wait until a chat takes the name or they expire, and open jobs stay open until a chat takes the name and ends them.`;
+    }
+    if (unread > 0) {
+      return `${base} ${waiting}; no chat holds a destination now, so ${unread === 1 ? 'it waits' : 'they wait'} until a chat takes the name or ${unread === 1 ? 'it expires' : 'they expire'}.`;
+    }
+    return `${base} ${waiting}; no chat holds a destination now, so ${openJobs === 1 ? 'it stays' : 'they stay'} open until a chat takes the name and ends ${openJobs === 1 ? 'it' : 'them'}.`;
+  }
+
+  // Frees a held mailbox locally in one transaction: snapshots waiting unread
+  // notices and all-age routed unfinished read jobs before deleting the chats
+  // row, computes the new destination, and appends to chats.log only after the
+  // outer transaction commits (2026-12-31).
+  function freeMailbox(mailbox, expectedChat = null) {
+    const parsed = parseMailbox(mailbox);
+    if (!parsed) return { status: 'refused', text: 'give the mailbox as name or name/chat' };
+    const { bot, name } = parsed;
+    const rejectHomeKey = harness === 'orca';
+    const result = inTransaction(store, () => {
+      const resolvedFallback = currentFallback(fallback);
+      const now = clock();
+      const held = store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name);
+      let unread = 0;
+      let openJobs = 0;
+      if (
+        held &&
+        !(rejectHomeKey && held.chat_id.startsWith('orca-home:')) &&
+        (expectedChat === null || held.chat_id === expectedChat)
+      ) {
+        unread = listUnread(store, { chat: held.chat_id, fallback: resolvedFallback, now }).length;
+        openJobs = countOpenJobs(store, { chat: held.chat_id, fallback: resolvedFallback });
+      }
+      const outcome = freeChat(store, { bot, name, expectedChat, rejectHomeKey, now, log: () => {} });
+      if (outcome.status === 'not-held') {
+        return { status: 'not-held', text: `Nothing was freed: no chat holds ${bot}/${name}.` };
+      }
+      if (outcome.status === 'home-chat') {
+        return {
+          status: 'refused',
+          text: `refused: in Orca, ${bot}/${HOME} belongs to the bot's Home Chat while the bot exists and cannot be freed`,
+        };
+      }
+      if (outcome.status === 'changed') {
+        return {
+          status: 'refused',
+          text: `nothing was changed: another chat now holds ${bot}/${name}; the panel now shows who holds it`,
+        };
+      }
+      const next = routeChat(store, { bot, chat: name === HOME ? '' : name, fallback: resolvedFallback });
+      const destination =
+        next.via === 'home'
+          ? `${bot}/${HOME}`
+          : next.via === 'fallback'
+            ? `${resolvedFallback}/${HOME}`
+            : null;
+      return {
+        status: 'freed',
+        chat: outcome.chat,
+        since: outcome.since,
+        unread,
+        openJobs,
+        next,
+        text: formatFreeText({ bot, name, chat: outcome.chat, unread, openJobs, destination }),
+        logLine: outcome.logLine,
+      };
+    });
+    if (result.status === 'freed' && result.logLine) {
+      try {
+        log(result.logLine);
+      } catch {
+        // the log is a record only; the free is stored
+      }
+    }
+    const { logLine: _logLine, ...answer } = result;
+    return answer;
+  }
+
+  async function friends({ action = 'list', code, address: friendAddress, start, mailbox } = {}) {
     if (action === 'list') return list();
     if (action === 'jobs') return jobs(friendAddress, start);
     if (action === 'connect') return connectApps();
     if (action === 'mailboxes') return mailboxes();
+    if (action === 'free') return freeMailbox(mailbox);
     if (action !== 'add' && action !== 'remove' && action !== 'confirm') {
-      return { status: 'refused', text: 'action must be list, add, remove, confirm, jobs, connect or mailboxes' };
+      return { status: 'refused', text: 'action must be list, add, remove, confirm, jobs, connect, mailboxes or free' };
     }
     const whole = normalCode(code);
     if (!whole) return { status: 'refused', text: 'give the whole friend code' };

@@ -26,7 +26,7 @@ import { fallbackOf } from './config.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { chatIdentity } from '../core/chats.js';
 import { claimAnnouncements, listUnread } from '../core/notices.js';
-import { clearWake, isWakeMessage, promptSeen } from './waker.js';
+import { isWakeMessage, promptSeen, retireNamelessWake } from './waker.js';
 
 const storeFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
 
@@ -42,12 +42,12 @@ export function hintFor({ input, env, home, now, clock = Date.now } = {}) {
     // One write transaction: the time, the chat's identity, the fallback and
     // the routing are read after the lock is taken.
     const { hint, stop, unread } = inTransaction(store, () => {
+      const at = now ?? clock();
       if (!chatIdentity(store, chat)) {
         const ours = isWakeMessage(input.prompt);
-        if (ours) clearWake(store, chat); // else it would hold up the chat's next name
+        if (ours) retireNamelessWake(store, { chat, prompt: input.prompt, now: at });
         return { hint: null, stop: ours, unread: 0 };
       }
-      const at = now ?? clock();
       const fallback = fallbackOf(home);
       const { hint, unread } = claimAnnouncements(store, { chat, fallback, now: at });
       const unreadIds = unread > 0 ? listUnread(store, { chat, fallback, now: at }).map((notice) => notice.messageId) : [];
