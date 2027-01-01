@@ -578,30 +578,35 @@ describe('googleCerts', () => {
       headers: { 'cache-control': MAX_AGE },
     });
 
-  // Fails the test instead of hanging it when p does not settle in ms.
-  async function within(p, ms) {
-    let timer;
-    const guard = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('did not settle in time')), ms);
-    });
-    try {
-      return await Promise.race([p, guard]);
-    } finally {
-      clearTimeout(timer);
-    }
+  // Lets the promise and stream steps that are already due run. No real timer
+  // and no I/O is involved, so turns of the event loop bound it, not time.
+  async function turns() {
+    for (let i = 0; i < 50; i += 1) await new Promise(setImmediate);
   }
 
-  async function expectRejectNear(p, ms) {
-    const started = Date.now();
-    let err;
-    try {
-      await within(p, ms + 2000);
-    } catch (e) {
-      err = e;
-    }
-    assert.ok(err, 'expected a rejection');
-    assert.notEqual(err.message, 'did not settle in time', 'should reject near timeoutMs');
-    assert.ok(Date.now() - started < ms + 1500, 'rejected near timeoutMs');
+  // Notes how p ends without waiting for it: a broken implementation may leave
+  // it open for good.
+  function watch(p) {
+    const seen = { outcome: null };
+    p.then(
+      (value) => { seen.outcome = { value }; },
+      (error) => { seen.outcome = { error }; },
+    );
+    return seen;
+  }
+
+  // Runs one request on a mocked clock: it is still open 1 ms before timeoutMs
+  // and rejected at timeoutMs.
+  async function expectRejectAt(t, request, timeoutMs) {
+    t.mock.timers.enable({ apis: ['AbortSignal.timeout', 'setTimeout'] });
+    const seen = watch(request());
+    await turns();
+    t.mock.timers.tick(timeoutMs - 1);
+    await turns();
+    assert.equal(seen.outcome, null, 'still open 1 ms before timeoutMs');
+    t.mock.timers.tick(1);
+    await turns();
+    assert.ok(seen.outcome?.error instanceof Error, 'rejected at timeoutMs');
   }
 
   const urlOf = (call) => (typeof call.url === 'string' ? call.url : String(call.url?.url ?? call.url));
@@ -668,32 +673,43 @@ describe('googleCerts', () => {
     await assert.rejects(certs());
   });
 
-  test('concurrent cold calls make one fetch and all get the result', async () => {
-    const slow = () => new Promise((resolve) => setTimeout(() => resolve(respond()), 50));
-    const { fetch, calls } = fakeFetch(slow);
+  test('concurrent cold calls make one fetch and all get the result', async (t) => {
+    t.mock.timers.enable({ apis: ['AbortSignal.timeout'] }); // no deadline passes here
+    // The answer is held back until the test gives it, so all three calls are
+    // made while the one fetch is still open.
+    let answer;
+    const answered = new Promise((resolve) => { answer = resolve; });
+    const { fetch, calls } = fakeFetch(() => answered.then(() => respond()));
     const certs = googleCerts({ fetch, now: () => 1_000_000 });
-    const results = await Promise.all([certs(), certs(), certs()]);
+    const all = watch(Promise.all([certs(), certs(), certs()]));
+    await turns();
+    assert.equal(calls.length, 1, 'one fetch for the three calls');
+    assert.equal(all.outcome, null, 'still open until the fetch answers');
+    answer();
+    await turns();
+    assert.deepEqual(all.outcome, { value: [JWKS, JWKS, JWKS] });
     assert.equal(calls.length, 1);
-    for (const r of results) assert.deepEqual(r, JWKS);
   });
 
-  test('a fetch that never answers (and ignores the signal) rejects near timeoutMs', async () => {
+  test('a fetch that never answers (and ignores the signal) rejects near timeoutMs', async (t) => {
     const { fetch } = fakeFetch(hang);
     const certs = googleCerts({ fetch, now: () => 1_000_000, timeoutMs: 200 });
-    await expectRejectNear(certs(), 200);
+    await expectRejectAt(t, certs, 200);
   });
 
-  test('a body that never finishes rejects near timeoutMs', async () => {
+  test('a body that never finishes rejects near timeoutMs', async (t) => {
     const { fetch } = fakeFetch(hangBody);
     const certs = googleCerts({ fetch, now: () => 1_000_000, timeoutMs: 200 });
-    await expectRejectNear(certs(), 200);
+    await expectRejectAt(t, certs, 200);
   });
 
-  test('after a timeout the next call fetches again', async () => {
+  test('after a timeout the next call fetches again', async (t) => {
     const { fetch, calls } = fakeFetch(hang, () => respond());
     const certs = googleCerts({ fetch, now: () => 1_000_000, timeoutMs: 200 });
-    await expectRejectNear(certs(), 200);
-    assert.deepEqual(await within(certs(), 3000), JWKS);
+    await expectRejectAt(t, certs, 200);
+    const next = watch(certs());
+    await turns();
+    assert.deepEqual(next.outcome, { value: JWKS }, 'the next call gets the keys');
     assert.equal(calls.length, 2);
   });
 

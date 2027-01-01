@@ -3,7 +3,9 @@
 // succeed with empty output, or wedge createTokenHelper's pending cache.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
 import { runCommand, createTokenHelper, TokenError } from '../../core/gcloud-tokens.js';
@@ -18,11 +20,12 @@ const OWNER = 'owner@example.com';
 const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
 const AUDIENCE = 'msg:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 
-// The child must have recorded its PID before it is killed. execFile's timeout is
-// Node's own and stays real, so this leaves a slow machine over 1 s to start the
-// child; it is 1 s less than the child's own delayed exit (2500 ms).
-const TIMEOUT_MS = 1500;
-const WATCHDOG_MS = 4000;
+// execFile's timeout is a real timer that mock timers do not reach, so the order
+// of events is fixed instead of the time (runToDeadline). The value is short, so
+// the runs are quick; no result depends on how long it is.
+const TIMEOUT_MS = 20;
+// A deadline no run reaches, for the cases that are not about the deadline.
+const NEVER_MS = 10 * 60_000;
 
 const SECRETS = [
   'ISSUE103-STDOUT-SECRET',
@@ -78,23 +81,97 @@ function killPidsFrom(pidFile) {
   }
 }
 
-// Races promise against a generous watchdog so a hanging child on a broken
-// implementation fails promptly instead of stalling the test runner.
-async function raceWatchdog(promise, ms, label) {
-  const sentinel = Symbol('watchdog');
-  let timer;
-  const watchdog = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(sentinel), ms);
-  });
-  try {
-    const outcome = await Promise.race([promise, watchdog]);
-    if (outcome === sentinel) {
-      assert.fail(`${label} did not finish within ${ms} ms (child likely ignored SIGTERM and stayed alive)`);
-    }
-    return outcome;
-  } finally {
-    clearTimeout(timer);
+const timer = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const asOutcome = (promise) => promise.then(
+  (value) => ({ status: 'fulfilled', value }),
+  (reason) => ({ status: 'rejected', reason }),
+);
+
+// Only promise steps run here: no timer and no I/O takes part.
+async function promiseSteps() {
+  for (let i = 0; i < 100; i += 1) await null;
+}
+
+const signalName = (signal = 'SIGTERM') =>
+  typeof signal === 'number'
+    ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal)
+    : signal;
+
+// Holds this process's event loop until `file` exists: no timer fires
+// meanwhile. The bound is only a safety limit.
+function holdLoopUntil(file) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 12_000; i += 1) {
+    if (fs.existsSync(file)) return;
+    Atomics.wait(cell, 0, 0, 5);
   }
+  throw new Error('the child never got ready; this run has no result');
+}
+
+// Every child this process starts from now on: the signals sent to it, what it
+// wrote on stderr, and its end. execFile drops the output it has not read when
+// it kills, so destroy is held back until a stream has ended: what a killed
+// child printed then surely reaches runCommand. A child started while `spare`
+// is set takes no signal, so it ends on its own whatever its deadline does. A
+// child left over is killed when the test ends.
+function watchChildren(t) {
+  const watched = { children: [], spare: false };
+  const { spawn, kill } = ChildProcess.prototype;
+  t.mock.method(ChildProcess.prototype, 'spawn', function (options) {
+    const result = spawn.call(this, options);
+    const spared = watched.spare;
+    const entry = { child: this, signals: [], stderr: '', closed: new Promise((resolve) => this.once('close', resolve)) };
+    this.stderr.on('data', (chunk) => { entry.stderr += chunk; });
+    t.mock.method(this, 'kill', (signal) => {
+      entry.signals.push(signalName(signal));
+      return spared || kill.call(this, signal);
+    });
+    for (const stream of [this.stdout, this.stderr]) {
+      const { destroy } = stream;
+      t.mock.method(stream, 'destroy', function (...args) {
+        return this.readableEnded ? destroy.apply(this, args) : this;
+      });
+    }
+    watched.children.push(entry);
+    return result;
+  });
+  t.after(async () => {
+    for (const { child } of watched.children) kill.call(child, 'SIGKILL');
+    await Promise.all(watched.children.map((entry) => entry.closed));
+  });
+  return watched;
+}
+
+// Runs `call`, whose child does not end by itself, and shows when that child is
+// killed and with what:
+// - the loop is held until the child has set its trap, written its output and
+//   made its ready file, so no timer can end it before that;
+// - then a timer set before the call, 1 ms short of timeoutMs, fires before
+//   execFile's own, and one of timeoutMs, set after the child started, fires
+//   after it (timers of one length fire in the order they were set).
+// `afterKill` runs once the signal has been seen, before the child has closed.
+async function runToDeadline(watched, readyFile, call, afterKill = () => {}) {
+  const first = watched.children.length;
+  const early = timer(TIMEOUT_MS - 1);
+  let settled = false;
+  const answer = call().finally(() => { settled = true; });
+  answer.catch(() => {}); // awaited below
+  await promiseSteps();
+  assert.equal(watched.children.length, first + 1, 'one child started');
+  const entry = watched.children[first];
+  const deadline = timer(TIMEOUT_MS);
+  holdLoopUntil(readyFile);
+  await early;
+  assert.deepEqual(entry.signals, [], 'the child gets no signal before timeoutMs');
+  await deadline;
+  assert.deepEqual(entry.signals, ['SIGKILL'], 'the child gets SIGKILL at timeoutMs');
+  afterKill(entry.child);
+  await entry.closed;
+  await new Promise(setImmediate);
+  assert.equal(settled, true, 'the call is answered once the child has closed');
+  assert.match(entry.stderr, /ISSUE103-STDERR-SECRET/, 'set-up: the stderr of the killed child reached runCommand');
+  return answer;
 }
 
 // Fake gcloud executable for createTokenHelper tests. Mode is read from
@@ -118,9 +195,12 @@ const run = previous + 1;
 const isConfigHelper = args[0] === 'config' && args[1] === 'config-helper';
 
 if (control.mode === 'hang') {
-  process.stdout.write('ISSUE103-STDOUT-SECRET ya29.LEAKED-issue103-token\\n');
-  process.stderr.write('ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');
-  setInterval(() => {}, 1000);
+  // The output is written before the ready file, so it is there once the file
+  // is. Then the child lives on its open stdin, with no timer.
+  fs.writeSync(1, 'ISSUE103-STDOUT-SECRET ya29.LEAKED-issue103-token\\n');
+  fs.writeSync(2, 'ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');
+  fs.writeFileSync(process.env.FAKE_GCLOUD_READY, '');
+  process.stdin.resume();
 } else if (control.mode === 'ok') {
   if (isConfigHelper) {
     process.stdout.write(JSON.stringify({
@@ -145,6 +225,7 @@ function setupFakeGcloud(t, initialControl = { mode: 'ok' }) {
   const pidFile = path.join(s.dir, 'pids.log');
   const logFile = path.join(s.dir, 'runs.log');
   const controlFile = path.join(s.dir, 'control.json');
+  const ready = path.join(s.dir, 'ready'); // made by a hanging fake
 
   fs.writeFileSync(fakeBin, FAKE_GCLOUD);
   fs.chmodSync(fakeBin, 0o755);
@@ -161,6 +242,7 @@ function setupFakeGcloud(t, initialControl = { mode: 'ok' }) {
     FAKE_GCLOUD_PIDS: pidFile,
     FAKE_GCLOUD_LOG: logFile,
     FAKE_GCLOUD_CONTROL: controlFile,
+    FAKE_GCLOUD_READY: ready,
   };
 
   const runs = () => {
@@ -172,33 +254,28 @@ function setupFakeGcloud(t, initialControl = { mode: 'ok' }) {
   const now = () => EXPIRY_MS - HOUR;
   const helper = (opts = {}) => createTokenHelper({ command: fakeBin, env, now, ...opts });
 
-  return { s, pidFile, setControl, runs, pids, helper };
+  return { s, ready, setControl, runs, pids, helper };
 }
 
 describe('runCommand: SIGTERM-trapping children are killed with SIGKILL', { skip: SKIP_POSIX }, () => {
   test('child that traps SIGTERM and exits 0 immediately with empty output still rejects as signal', async (t) => {
     const s = scratch(t, 'gcloud-tokens-103-');
     const pidFile = path.join(s.dir, 'pid.log');
+    const ready = path.join(s.dir, 'ready');
     s.onCleanup(() => killPidsFrom(pidFile));
 
     const script = [
       `const fs = require('node:fs');`,
       `process.on('SIGTERM', () => { process.exit(0); });`,
       `fs.appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n');`,
-      `process.stderr.write('ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
-      `setInterval(() => {}, 1000);`,
+      `fs.writeSync(2, 'ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
+      `fs.writeFileSync(${JSON.stringify(ready)}, '');`,
+      `process.stdin.resume();`,
     ].join('\n');
 
-    const settled = runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS }).then(
-      (value) => ({ status: 'fulfilled', value }),
-      (reason) => ({ status: 'rejected', reason }),
-    );
-    t.after(async () => {
-      killPidsFrom(pidFile);
-      await settled;
-    });
-
-    const result = await raceWatchdog(settled, WATCHDOG_MS, 'runCommand (SIGTERM -> exit 0)');
+    const watched = watchChildren(t);
+    const result = await runToDeadline(watched, ready, () =>
+      asOutcome(runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS })));
     assert.equal(
       result.status,
       'rejected',
@@ -215,29 +292,27 @@ describe('runCommand: SIGTERM-trapping children are killed with SIGKILL', { skip
     const s = scratch(t, 'gcloud-tokens-103-');
     const pidFile = path.join(s.dir, 'pid.log');
     const survivedFile = path.join(s.dir, 'survived');
+    const ready = path.join(s.dir, 'ready');
     s.onCleanup(() => killPidsFrom(pidFile));
 
+    // The child's own later exit 0 comes when its stdin closes.
     const script = [
       `const fs = require('node:fs');`,
       `process.on('SIGTERM', () => {});`,
       `fs.appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n');`,
-      `process.stderr.write('ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
-      `setTimeout(() => {`,
+      `fs.writeSync(2, 'ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
+      `process.stdin.on('end', () => {`,
       `  fs.writeFileSync(${JSON.stringify(survivedFile)}, 'survived');`,
       `  process.exit(0);`,
-      `}, 2500);`,
+      `});`,
+      `process.stdin.resume();`,
+      `fs.writeFileSync(${JSON.stringify(ready)}, '');`,
     ].join('\n');
 
-    const settled = runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS }).then(
-      (value) => ({ status: 'fulfilled', value }),
-      (reason) => ({ status: 'rejected', reason }),
-    );
-    t.after(async () => {
-      killPidsFrom(pidFile);
-      await settled;
-    });
-
-    const result = await raceWatchdog(settled, WATCHDOG_MS, 'runCommand (ignores SIGTERM, delayed exit 0)');
+    const watched = watchChildren(t);
+    const result = await runToDeadline(watched, ready, () =>
+      asOutcome(runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS })),
+      (child) => child.stdin.destroy()); // a child still alive now would reach its own exit
     assert.equal(
       result.status,
       'rejected',
@@ -254,27 +329,22 @@ describe('runCommand: SIGTERM-trapping children are killed with SIGKILL', { skip
   test('child that traps SIGTERM and never exits on its own is killed with SIGKILL and rejects as signal', async (t) => {
     const s = scratch(t, 'gcloud-tokens-103-');
     const pidFile = path.join(s.dir, 'pid.log');
+    const ready = path.join(s.dir, 'ready');
     s.onCleanup(() => killPidsFrom(pidFile));
 
     const script = [
       `const fs = require('node:fs');`,
       `process.on('SIGTERM', () => {});`,
       `fs.appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n');`,
-      `process.stdout.write('ISSUE103-STDOUT-SECRET ya29.LEAKED-issue103-token\\n');`,
-      `process.stderr.write('ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
-      `setInterval(() => {}, 1000);`,
+      `fs.writeSync(1, 'ISSUE103-STDOUT-SECRET ya29.LEAKED-issue103-token\\n');`,
+      `fs.writeSync(2, 'ISSUE103-STDERR-SECRET ya29.LEAKED-issue103-token\\n');`,
+      `fs.writeFileSync(${JSON.stringify(ready)}, '');`,
+      `process.stdin.resume();`,
     ].join('\n');
 
-    const settled = runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS }).then(
-      (value) => ({ status: 'fulfilled', value }),
-      (reason) => ({ status: 'rejected', reason }),
-    );
-    t.after(async () => {
-      killPidsFrom(pidFile);
-      await settled;
-    });
-
-    const result = await raceWatchdog(settled, WATCHDOG_MS, 'runCommand (SIGTERM-trapping infinite child)');
+    const watched = watchChildren(t);
+    const result = await runToDeadline(watched, ready, () =>
+      asOutcome(runCommand(process.execPath, ['-e', script], { timeoutMs: TIMEOUT_MS })));
     assert.equal(result.status, 'rejected', 'expected rejection with TokenError(signal)');
     assertSignalTokenError(result.reason, /^stopped by \S+/);
 
@@ -290,16 +360,11 @@ describe('createTokenHelper: SIGTERM-trapping child does not wedge pending cache
     const h = f.helper({ timeoutMs: TIMEOUT_MS });
 
     // Two concurrent requests share the same in-flight pending entry.
-    const firstBoth = Promise.allSettled([
+    const watched = watchChildren(t);
+    const results = await runToDeadline(watched, f.ready, () => Promise.allSettled([
       h.accessToken({ account: OWNER, impersonate: ROBOT }),
       h.accessToken({ account: OWNER, impersonate: ROBOT }),
-    ]);
-    t.after(async () => {
-      killPidsFrom(f.pidFile);
-      await firstBoth;
-    });
-
-    const results = await raceWatchdog(firstBoth, WATCHDOG_MS, 'accessToken (hanging SIGTERM-trapping child)');
+    ]));
     assert.equal(f.runs().length, 1, 'concurrent callers shared one child');
     for (const r of results) {
       assert.equal(r.status, 'rejected', 'hanging accessToken must reject');
@@ -310,9 +375,15 @@ describe('createTokenHelper: SIGTERM-trapping child does not wedge pending cache
     assert.equal(firstPids.length, 1, 'first child recorded its PID');
     assert.equal(isAlive(firstPids[0]), false, 'first child must be dead after timeout');
 
-    // Now the next request must start a fresh child and succeed.
+    // Now the next request must start a fresh child and succeed. That child is
+    // spared, so the short deadline cannot decide how it ends.
     f.setControl({ mode: 'ok' });
-    const token = await h.accessToken({ account: OWNER, impersonate: ROBOT });
+    watched.spare = true;
+    const next = asOutcome(h.accessToken({ account: OWNER, impersonate: ROBOT }));
+    await promiseSteps();
+    assert.equal(watched.children.length, 2, 'next accessToken call started a new child');
+    const { value: token, reason } = await next;
+    assert.ifError(reason);
     assert.equal(token, 'ya29.FRESH-access-token-run-2');
     assert.equal(f.runs().length, 2, 'next accessToken call started a new child');
     assert.equal(f.pids().length, 2);
@@ -329,16 +400,8 @@ describe('createTokenHelper: SIGTERM-trapping child does not wedge pending cache
     const h = f.helper({ timeoutMs: TIMEOUT_MS });
     const opts = { account: OWNER, impersonate: ROBOT, audience: AUDIENCE };
 
-    const first = h.idToken(opts).then(
-      (value) => ({ status: 'fulfilled', value }),
-      (reason) => ({ status: 'rejected', reason }),
-    );
-    t.after(async () => {
-      killPidsFrom(f.pidFile);
-      await first;
-    });
-
-    const result = await raceWatchdog(first, WATCHDOG_MS, 'idToken (hanging SIGTERM-trapping child)');
+    const watched = watchChildren(t);
+    const result = await runToDeadline(watched, f.ready, () => asOutcome(h.idToken(opts)));
     assert.equal(result.status, 'rejected', 'hanging idToken must reject');
     assertSignalTokenError(result.reason, /^gcloud auth print-identity-token failed: stopped by \S+/);
 
@@ -347,7 +410,12 @@ describe('createTokenHelper: SIGTERM-trapping child does not wedge pending cache
     assert.equal(isAlive(firstPids[0]), false, 'first child must be dead after timeout');
 
     f.setControl({ mode: 'ok' });
-    const token = await h.idToken(opts);
+    watched.spare = true; // the short deadline cannot decide how this one ends
+    const next = asOutcome(h.idToken(opts));
+    await promiseSteps();
+    assert.equal(watched.children.length, 2, 'next idToken call started a new child');
+    const { value: token, reason } = await next;
+    assert.ifError(reason);
     assert.equal(token, 'eyJhbGciOiJSUzI1NiJ9.run-2.FRESH-id-sig');
     assert.equal(f.runs().length, 2, 'next idToken call started a new child');
   });
@@ -358,14 +426,14 @@ describe('contrast: normal fast child still resolves', () => {
     const out = await runCommand(
       process.execPath,
       ['-e', "process.stdout.write('normal-fast-output\\n')"],
-      { timeoutMs: 5000 },
+      { timeoutMs: NEVER_MS },
     );
     assert.equal(out, 'normal-fast-output\n');
   });
 
   test('createTokenHelper resolves accessToken and idToken from a normal fast child', { skip: SKIP_POSIX }, async (t) => {
     const f = setupFakeGcloud(t, { mode: 'ok' });
-    const h = f.helper({ timeoutMs: 5000 });
+    const h = f.helper({ timeoutMs: NEVER_MS });
     const access = await h.accessToken({ account: OWNER, impersonate: ROBOT });
     assert.equal(access, 'ya29.FRESH-access-token-run-1');
     const id = await h.idToken({ account: OWNER, impersonate: ROBOT, audience: AUDIENCE });
