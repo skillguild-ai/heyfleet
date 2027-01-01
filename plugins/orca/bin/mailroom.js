@@ -58,7 +58,7 @@ export async function startOrcaMailroom({
   const ready = readSetup(dir);
   if (!ready) {
     showStatus?.({ state: 'setup' });
-    throw new Error(`not set up: run heyfleet setup --harness ${HARNESS}`);
+    throw new Error('not set up for Orca yet');
   }
   // The first identity names the subscriptions (a rotation keeps the id);
   // core reads identity.json again when it changes, so new keys apply

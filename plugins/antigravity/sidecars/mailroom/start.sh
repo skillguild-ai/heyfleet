@@ -46,7 +46,7 @@ while :; do
     esac
   fi
   if [ "$logged" -eq 0 ]; then
-    echo "heyfleet antigravity sidecar: not set up yet; run heyfleet setup --harness antigravity" >&2
+    echo "heyfleet antigravity sidecar: not set up for Antigravity yet" >&2
     logged=1
   fi
   if [ -x /bin/sleep ]; then

@@ -151,7 +151,7 @@ export async function startAntigravityMailroom({
 
   const startedNow = await tryStart();
   if (!startedNow && !stopped) {
-    log(`heyfleet antigravity mailroom: not set up yet; run heyfleet setup --harness ${HARNESS}`);
+    log('heyfleet antigravity mailroom: not set up for Antigravity yet');
     setupTimer = setInterval(() => {
       tryStart().catch((error) => {
         try {

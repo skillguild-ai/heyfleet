@@ -313,7 +313,7 @@ function receiverAtIn(store, target, now) {
   if (matches.length > 1) {
     return {
       refused: notSent(
-        `more than one friend holds ${target.prefix}; give one of those machines another name (heyfleet setup --harness ${target.harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`,
+        `more than one friend holds ${target.prefix}; ask your agent on one of those computers to give it another name, then quit and reopen the app, remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`,
       ),
     };
   }
@@ -464,7 +464,7 @@ export function createTools({
       return null;
     } catch (error) {
       if (error?.code === CONFIG_CHANGED) return error.message;
-      return `config.json could not be read or is invalid; fix it or run setup, then ${restartAdvice(harness)} to restart it`;
+      return `config.json could not be read or is invalid; ask your agent to check Heyfleet's status, then ${restartAdvice(harness)} to restart it`;
     }
   }
 
