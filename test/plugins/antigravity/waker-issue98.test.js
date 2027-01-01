@@ -78,13 +78,20 @@ function holdLoopUntil(file, what) {
   throw new Error(`${what}: the child never wrote its ready file ${file}; this run has no result`);
 }
 
-// Child code (CommonJS, for node -e) that writes `file` whole: a temp file
-// renamed to it, so its existence means it is complete.
-const writeReady = (file) => [
+// Child code (CommonJS, for node -e) of the SIGTERM-trap children. It is static
+// text: the ready file's path comes in as the child's first argument, so no
+// data ever becomes part of the source. After setting its trap, a child stays
+// alive on its stdin pipe and writes the ready file whole: a temp file renamed
+// to it, so its existence means it is complete.
+const STAY_AND_WRITE_READY = [
+  'process.stdin.resume();',
   "const fs = process.getBuiltinModule('node:fs');",
-  `fs.writeFileSync(${JSON.stringify(file + '.tmp')}, '');`,
-  `fs.renameSync(${JSON.stringify(file + '.tmp')}, ${JSON.stringify(file)});`,
+  'const ready = process.argv[1];',
+  "fs.writeFileSync(ready + '.tmp', '');",
+  "fs.renameSync(ready + '.tmp', ready);",
 ].join(' ');
+const TRAP_EXIT_AT_ONCE = `process.on('SIGTERM', () => process.exit(0)); ${STAY_AND_WRITE_READY}`;
+const TRAP_EXIT_TURNS_LATER = `process.on('SIGTERM', () => setImmediate(() => setImmediate(() => process.exit(0)))); ${STAY_AND_WRITE_READY}`;
 
 // The record of the child that one run starts: its call, the child, an error
 // thrown inside the run (agentapiSender turns a throw into false, so the test
@@ -124,14 +131,17 @@ function startChild(rec, file, args, options, readyFile) {
   return pending;
 }
 
-// A run stand-in that runs `script` in a real Node child.
+// A run stand-in that runs `script` in a real Node child. A readyFile is also
+// the child's first argument, so the child writes the very file the loop is
+// held for.
 function surrogateRun({ script, timeoutMs, readyFile }) {
   const rec = childRecord();
+  const childArgs = readyFile ? ['-e', script, readyFile] : ['-e', script];
   rec.run = (file, args, options) => {
     rec.seen.push([file, args, options]);
     return keepError(rec, () => {
       assertRunOptions(options, timeoutMs);
-      return startChild(rec, process.execPath, ['-e', script], options, readyFile);
+      return startChild(rec, process.execPath, childArgs, options, readyFile);
     });
   };
   return rec;
@@ -360,18 +370,16 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
 
 test('agentapiSender resolves unknown when a real surrogate child traps SIGTERM and exits 0 after the timeout (never counts as delivered)', { timeout: 20_000 }, async (t) => {
   const { agentapiSender } = await loadWaker();
-  const trapped = (onTerm) => (ready) =>
-    `process.on('SIGTERM', ${onTerm}); process.stdin.resume(); ${writeReady(ready)}`;
   const cases = [
-    ['exits 0 at once on SIGTERM', trapped('() => process.exit(0)'), 1, 'unknown'],
-    ['exits 0 a few event-loop turns after SIGTERM', trapped('() => setImmediate(() => setImmediate(() => process.exit(0)))'), 1, 'unknown'],
+    ['exits 0 at once on SIGTERM', TRAP_EXIT_AT_ONCE, 1, 'unknown'],
+    ['exits 0 a few event-loop turns after SIGTERM', TRAP_EXIT_TURNS_LATER, 1, 'unknown'],
     ['contrast: exits 0 by itself, before a timeout no run reaches', null, NEVER_MS, true],
   ];
-  for (const [what, makeScript, timeoutMs, expected] of cases) {
+  for (const [what, trapScript, timeoutMs, expected] of cases) {
     await t.test(what, async (st) => {
       const s = scratch(st, 'issue98-surrogate-');
-      const readyFile = makeScript ? path.join(s.dir, 'child.ready') : null;
-      const script = makeScript ? makeScript(readyFile) : 'process.exit(0);';
+      const readyFile = trapScript ? path.join(s.dir, 'child.ready') : null;
+      const script = trapScript ?? 'process.exit(0);';
       const rec = surrogateRun({ script, timeoutMs, readyFile });
       st.after(() => killLeft(rec.children));
       holdTimers(st);
@@ -501,8 +509,7 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SECRET-SIGTERM-BODY' }]);
 
   const readyFile = path.join(w.s.dir, 'child.ready');
-  const script = `process.on('SIGTERM', () => process.exit(0)); process.stdin.resume(); ${writeReady(readyFile)}`;
-  const rec = surrogateRun({ script, timeoutMs: 1, readyFile });
+  const rec = surrogateRun({ script: TRAP_EXIT_AT_ONCE, timeoutMs: 1, readyFile });
   t.after(() => killLeft(rec.children));
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
