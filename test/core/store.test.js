@@ -37,11 +37,13 @@ function open(s, name = 'store.db', opts) {
   return store;
 }
 
+const messageInsert = (db) => db.prepare(
+  `INSERT INTO messages (message_id, kind, from_id, to_bot, body, created, expires, account, outcome, state)
+   VALUES (?, 'notice', 'from-x', 'bot-y', 'hello', 1, 2, 'acc', 'label only', ?)`,
+);
+
 function insertMessage(db, id, state = 'unread') {
-  db.prepare(
-    `INSERT INTO messages (message_id, kind, from_id, to_bot, body, created, expires, account, outcome, state)
-     VALUES (?, 'notice', 'from-x', 'bot-y', 'hello', 1, 2, 'acc', 'label only', ?)`,
-  ).run(id, state);
+  messageInsert(db).run(id, state);
 }
 
 const messageIds = (db) => db.prepare('SELECT message_id FROM messages ORDER BY message_id').all().map((r) => r.message_id);
@@ -233,21 +235,27 @@ test('a second writer waits for the first one to commit instead of failing', asy
   const locked = await writer.request('holdWrite', { id: 'm-first' }); // commits only when told to
   assert.equal(locked.ok, true, `writer failed: ${JSON.stringify(locked.error)}`);
 
-  // The store is set to wait. Then it is given a minute, only as a safety limit,
-  // so that no load on the machine can use the wait up.
-  const [configured] = Object.values(store.db.prepare('PRAGMA busy_timeout').get());
-  assert.ok(configured >= 5000, `the store waits for another writer (busy timeout ${configured} ms)`);
-  // The lock is held now: a write that does not wait fails.
-  store.db.exec('PRAGMA busy_timeout = 0');
-  assert.throws(() => insertMessage(store.db, 'm-second'), /database is locked/, 'the first writer holds the write lock');
-  store.db.exec('PRAGMA busy_timeout = 60000');
+  // Whether the write lock is held is asked on a connection of its own, which
+  // does not wait, so the store's connection stays as openStore set it.
+  const probe = new DatabaseSync(store.file, { timeout: 0 });
+  s.onCleanup(() => probe.close());
+  assert.throws(() => probe.exec('BEGIN IMMEDIATE'), /database is locked/, 'the first writer holds the write lock');
+
+  // The write is prepared while the lock is held, and the store's connection is
+  // then set to wait for it.
+  const insert = messageInsert(store.db);
+  const [waitMs] = Object.values(store.db.prepare('PRAGMA busy_timeout').get());
+  assert.ok(waitMs >= 5000, `the store waits for another writer (busy timeout ${waitMs} ms)`);
 
   // Nothing here can show that SQLite waited: the write starts the moment the
   // commit is asked for, so the writer normally still holds the lock, and this
   // process is blocked until it has committed.
   const committed = writer.request('commitWrite', {}, { timeoutMs: 120_000 });
-  assert.doesNotThrow(() => insertMessage(store.db, 'm-second'), 'the second write waits instead of failing');
-  assert.equal((await committed).ok, true);
+  try {
+    assert.doesNotThrow(() => insert.run('m-second', 'unread'), 'the second write waits instead of failing');
+  } finally {
+    assert.equal((await committed).ok, true);
+  }
   assert.deepEqual(messageIds(store.db), ['m-first', 'm-second']);
 });
 

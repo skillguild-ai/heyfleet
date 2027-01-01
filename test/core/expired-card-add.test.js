@@ -96,16 +96,21 @@ const noAnswer = (waited) => (requestId) => {
   return new Promise(() => {});
 };
 
-// Returns the answer of `call`, which must be there after promise steps alone:
-// no timer, no I/O and no other turn of the event loop can take part in them,
-// however loaded the machine is. A wait that blocks the thread would go through
-// Atomics.wait, so that must not be called.
+// Only promise steps run here: no timer, no I/O and no other turn of the event
+// loop can take part in them, however loaded the machine is.
+async function promiseSteps() {
+  for (let i = 0; i < 100; i += 1) await null;
+}
+
+// Returns the answer of `call`, which must be there after promise steps alone.
+// A wait that blocks the thread would go through Atomics.wait, so that must not
+// be called.
 async function answeredAtOnce(t, call, label) {
   const blocking = t.mock.method(Atomics, 'wait');
   let out = null;
   let failure = null;
   call().then((value) => { out = value; }, (error) => { failure = error; });
-  for (let i = 0; i < 100; i += 1) await null;
+  await promiseSteps();
   assert.ifError(failure);
   assert.ok(out, `${label}: must return immediately, without waiting`);
   assert.equal(blocking.mock.callCount(), 0, `${label}: must not block the thread`);
@@ -245,23 +250,36 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const ctx = setupCtx(t);
     putCard(ctx.store, C, { now: T0 - HOUR, lifetimeMs: HOUR }); // expires === T0
     const waited = [];
+    let endWait;
+    const waitEnd = new Promise((resolve) => { endWait = resolve; });
     const tools = createTools({
       store: ctx.store,
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      // The wait for a mailroom that does not run ends with its timeout.
-      wait: async (requestId) => {
+      // The wait for the mailroom stays open until the case ends it.
+      wait: (requestId) => {
         waited.push(requestId);
-        return { status: 'timeout' };
+        return waitEnd;
       },
       kick: () => {},
       clock: () => T0 - 1,
     });
-    const out = await tools.friends({ action: 'add', code: codeOf(C) });
-    assert.equal(out.status, 'queued', 'current card 1 ms before expiry must not return waiting-for-card');
-    assert.deepEqual(waited, rowsOfKind(ctx.store, 'add').map((row) => row.request_id), 'waits for the mailroom on the queued add');
-    assert.equal(waited.length, 1);
+    let out = null;
+    let failure = null;
+    tools.friends({ action: 'add', code: codeOf(C) }).then((value) => { out = value; }, (error) => { failure = error; });
+    try {
+      await promiseSteps();
+      assert.ifError(failure);
+      assert.deepEqual(waited, rowsOfKind(ctx.store, 'add').map((row) => row.request_id), 'waits for the mailroom on the queued add');
+      assert.equal(waited.length, 1);
+      assert.equal(out, null, 'add is not answered while the wait for the mailroom is open');
+    } finally {
+      endWait({ status: 'timeout' }); // as for a mailroom that does not run
+    }
+    await promiseSteps();
+    assert.ifError(failure);
+    assert.equal(out?.status, 'queued', 'current card 1 ms before expiry must not return waiting-for-card');
   }
 
   // Contrast: already-friend peer still returns already-friends even when its stored card is expired.
