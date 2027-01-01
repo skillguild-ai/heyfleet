@@ -19,7 +19,14 @@ import {
 import { setup, doctor } from '../../core/setup.js';
 import { rotate } from '../../core/rotate.js';
 import { main as cliMain } from '../../core/cli.js';
-import { assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  assertWaitingMailWarning,
+} from './helpers/cli-diagnostics.js';
 import {
   readCard,
   getCard,
@@ -266,22 +273,26 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     });
     assert.equal(refused.ok, false);
     assert.deepEqual(refused.changes, []);
-    const refusedText = refused.problems.join('\n');
     assertNoCliOrders(refused.problems, 'topics switch refusal');
-    assert.ok(refusedText.includes(`inbox-${me.id}`), refusedText);
-    assert.ok(refusedText.includes(`dir-${me.id}`), refusedText);
-    assert.ok(refusedText.includes(PROJECT), refusedText);
-    assert.match(
-      refusedText,
-      /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
-      refusedText,
-    );
-    assert.match(refusedText, /\b(?:user|you|yourself|Google Cloud Console)\b/i, refusedText);
-    assert.match(refusedText, PLAIN_SETUP_RETRY, refusedText);
-    assert.ok(
-      refused.problems.some((p) => p.includes(CUSTOM_MSG) && p.includes(CUSTOM_DIR)),
-      JSON.stringify(refused.problems),
-    );
+    for (const subName of [`inbox-${me.id}`, `dir-${me.id}`]) {
+      const forSub = refused.problems.filter((p) => p.includes(subName));
+      assert.equal(forSub.length, 1, `expected one problem for ${subName}, got: ${JSON.stringify(refused.problems)}`);
+      const [p] = forSub;
+      const label = `topics switch refusal (${subName})`;
+      assertNoCliOrder(p, label);
+      assertProjectToken(p, PROJECT, label);
+      assertUserOnlyDeletion(p, label);
+      assertWaitingMailWarning(p, label);
+      assertSetupRetryAction(
+        p,
+        {
+          harness: 'codex',
+          expectProject: false,
+          topicFlags: [['--messages-topic', CUSTOM_MSG], ['--directory-topic', CUSTOM_DIR]],
+        },
+        label,
+      );
+    }
     assert.deepEqual(w.google.since(markRefuse).filter((c) => WRITES.includes(c.op)), []);
     assert.deepEqual(snapshot(w.home), beforeRefuse);
 
@@ -312,24 +323,26 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
       directoryTopic: DIRECTORY_TOPIC,
     });
     assert.equal(refusedReset.ok, false);
-    const refusedResetText = refusedReset.problems.join('\n');
     assertNoCliOrders(refusedReset.problems, 'topics reset refusal');
-    assert.ok(refusedResetText.includes(`inbox-${me.id}`), refusedResetText);
-    assert.ok(refusedResetText.includes(`dir-${me.id}`), refusedResetText);
-    assert.ok(refusedResetText.includes(PROJECT), refusedResetText);
-    assert.match(
-      refusedResetText,
-      /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
-      refusedResetText,
-    );
-    assert.match(refusedResetText, /\b(?:user|you|yourself|Google Cloud Console)\b/i, refusedResetText);
-    assert.match(refusedResetText, PLAIN_SETUP_RETRY, refusedResetText);
-    assert.ok(
-      refusedReset.problems.some(
-        (p) => p.includes(MESSAGES_TOPIC) && p.includes(DIRECTORY_TOPIC),
-      ),
-      JSON.stringify(refusedReset.problems),
-    );
+    for (const subName of [`inbox-${me.id}`, `dir-${me.id}`]) {
+      const forSub = refusedReset.problems.filter((p) => p.includes(subName));
+      assert.equal(forSub.length, 1, `expected one problem for ${subName}, got: ${JSON.stringify(refusedReset.problems)}`);
+      const [p] = forSub;
+      const label = `topics reset refusal (${subName})`;
+      assertNoCliOrder(p, label);
+      assertProjectToken(p, PROJECT, label);
+      assertUserOnlyDeletion(p, label);
+      assertWaitingMailWarning(p, label);
+      assertSetupRetryAction(
+        p,
+        {
+          harness: 'codex',
+          expectProject: false,
+          topicFlags: [['--messages-topic', MESSAGES_TOPIC], ['--directory-topic', DIRECTORY_TOPIC]],
+        },
+        label,
+      );
+    }
 
     // Switching back to defaults omits topic keys from config.json and card-published
     w.google.remove(`inbox-${me.id}`);

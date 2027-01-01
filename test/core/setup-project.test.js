@@ -32,7 +32,14 @@ import {
   isGetProject,
   sink,
 } from './helpers/setup-fakes.js';
-import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  assertWaitingMailWarning,
+} from './helpers/cli-diagnostics.js';
 
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -59,32 +66,30 @@ function cloneSubToProject(w, fromProject, toProject, subName, overrides = {}) {
   w.google.subs.set(copy.name, copy);
 }
 
-function assertRetryAdvice(problems, { subName, targetProject, forbiddenProjects = [], expectProjectFlag = true, topicFlags = [] }) {
+function assertRetryAdvice(
+  problems,
+  { harness = 'codex', subName, targetProject, forbiddenProjects = [], expectProjectFlag = true, topicFlags = [] },
+) {
   const forSub = problems.filter((p) => p.includes(subName));
   assert.ok(forSub.length > 0, `expected retry advice mentioning ${subName}, got: ${JSON.stringify(problems)}`);
   for (const p of forSub) {
-    assertNoCliOrder(p, `retry advice for ${subName}`);
+    const label = `retry advice for ${subName}`;
+    assertNoCliOrder(p, label);
     assert.ok(p.includes(subName), `advice must name ${subName}: ${p}`);
-    assert.ok(p.includes(targetProject), `advice must name project ${targetProject}: ${p}`);
-    assert.match(p, /\bdelet(?:e|ing)\b/i, `advice must mention deleting the subscription: ${p}`);
-    assert.match(p, /\b(?:user|you|yourself|Google Cloud Console)\b/i, `deletion must be left to the user (e.g. Google Cloud Console): ${p}`);
-    assert.match(p, PLAIN_SETUP_RETRY, `advice must tell how to retry setup in plain words: ${p}`);
-    if (subName.startsWith('inbox-')) {
-      assert.match(
-        p,
-        /\blos(?:e|es|ing)\b[^.\n]*\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b|\bwaiting\b[^.\n]*\b(?:mail|messages?|notices?)\b[^.\n]*\blos(?:e|es|t)\b/i,
-        `inbox deletion advice must warn that deleting loses waiting inbox messages/mail: ${p}`,
-      );
-    }
-    for (const badProj of forbiddenProjects) {
-      assert.ok(!p.includes(badProj), `advice must not leak ${badProj}: ${p}`);
-    }
-    if (expectProjectFlag) {
-      assert.ok(p.includes(targetProject), `retry advice must preserve selected project ${targetProject}: ${p}`);
-    }
-    for (const [, value] of topicFlags) {
-      assert.ok(p.includes(value), `retry advice must preserve selected topic ${value}: ${p}`);
-    }
+    assertProjectToken(p, targetProject, label);
+    assertUserOnlyDeletion(p, label);
+    assertWaitingMailWarning(p, label);
+    assertSetupRetryAction(
+      p,
+      {
+        harness,
+        project: targetProject,
+        expectProject: expectProjectFlag,
+        topicFlags,
+        forbiddenProjects,
+      },
+      label,
+    );
   }
 }
 

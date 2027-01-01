@@ -25,7 +25,15 @@ import {
   identityFromFile,
   sink,
 } from './helpers/setup-fakes.js';
-import { assertNoCliOrder, assertNoCliOrders, hasServiceToken, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  assertWaitingMailWarning,
+  hasServiceToken,
+} from './helpers/cli-diagnostics.js';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -41,11 +49,23 @@ async function cli(w, argv, extra = {}) {
 
 // Verify plain-word retry advice in stderr text or a `problems` array:
 // names no CLI command (`heyfleet setup`, `gcloud ...`, `run setup`),
-// gives plain retry guidance, preserves the selected project and topic names
-// when explicitly given, and never leaks forbidden/old/gcloud projects.
+// verifies app name, exact whole-token project ID (when expected), and exact
+// whole-token topic names inside the isolated retry action clause itself,
+// requires user-only deletion plus waiting-mail warning when deletion is
+// advised, and never leaks forbidden/old/gcloud projects.
 function assertPlainRetryAdvice(
   source,
-  { project, topicFlags = [], forbiddenProjects = [], subName, requireDelete = false, requirePermission = false },
+  {
+    harness = 'codex',
+    project,
+    expectProject = project !== undefined,
+    permissionProject = project,
+    topicFlags = [],
+    forbiddenProjects = [],
+    subName,
+    requireDelete = false,
+    requirePermission = false,
+  },
 ) {
   const lines = Array.isArray(source)
     ? source
@@ -54,29 +74,37 @@ function assertPlainRetryAdvice(
     lines.length > 0,
     `expected at least one problem line, got:\n${Array.isArray(source) ? JSON.stringify(source) : source}`,
   );
-  const joined = lines.join('\n');
   assertNoCliOrders(lines, 'setup retry advice');
-  assert.match(joined, PLAIN_SETUP_RETRY, `expected plain setup retry guidance:\n${joined}`);
-  if (project !== undefined) {
-    assert.ok(joined.includes(project), `retry advice must preserve selected project ${project}:\n${joined}`);
-  }
-  for (const [, value] of topicFlags) {
-    assert.ok(joined.includes(value), `retry advice must preserve selected topic ${value}:\n${joined}`);
-  }
-  for (const badProj of forbiddenProjects) {
-    assert.ok(!joined.includes(badProj), `retry advice must not leak ${badProj}:\n${joined}`);
-  }
-  if (subName !== undefined) {
-    assert.ok(joined.includes(subName), `retry advice must name subscription ${subName}:\n${joined}`);
-  }
-  if (requireDelete) {
-    assert.match(joined, /\bdelet(?:e|ing)\b/i, `retry advice must mention deleting the subscription:\n${joined}`);
-    assert.match(joined, /\b(?:user|you|yourself|Google Cloud Console)\b/i, `deletion must stay with the user:\n${joined}`);
-  }
-  if (requirePermission) {
-    assert.ok(hasServiceToken(joined, 'pubsub.googleapis.com'), `403 advice must name pubsub.googleapis.com:\n${joined}`);
-    assert.ok(joined.includes('Pub/Sub Editor'), `403 advice must name Pub/Sub Editor:\n${joined}`);
-    assert.ok(joined.includes('roles/pubsub.editor'), `403 advice must name roles/pubsub.editor:\n${joined}`);
+  const targets = subName !== undefined ? lines.filter((l) => l.includes(subName)) : lines;
+  assert.ok(
+    targets.length > 0,
+    `expected problem line mentioning ${subName}, got:\n${lines.join('\n')}`,
+  );
+  for (const line of targets) {
+    const label = subName !== undefined ? `setup retry advice (${subName})` : 'setup retry advice';
+    assertSetupRetryAction(
+      line,
+      {
+        harness,
+        project,
+        expectProject,
+        topicFlags,
+        forbiddenProjects,
+      },
+      label,
+    );
+    if (requireDelete) {
+      assertUserOnlyDeletion(line, label);
+      assertWaitingMailWarning(line, label);
+    }
+    if (requirePermission) {
+      assert.ok(hasServiceToken(line, 'pubsub.googleapis.com'), `403 advice must name pubsub.googleapis.com:\n${line}`);
+      assert.ok(line.includes('Pub/Sub Editor'), `403 advice must name Pub/Sub Editor:\n${line}`);
+      assert.ok(line.includes('roles/pubsub.editor'), `403 advice must name roles/pubsub.editor:\n${line}`);
+      if (permissionProject !== undefined) {
+        assertProjectToken(line, permissionProject, `${label} permission step`);
+      }
+    }
   }
 }
 
@@ -461,7 +489,8 @@ describe('every setup retry advice keeps --project (and topic flags) and execute
       assert.equal(failed.code, 1, failed.out + failed.err);
 
       assertPlainRetryAdvice(failed.err, {
-        project: 'proj-a',
+        expectProject: false,
+        permissionProject: 'proj-a',
         topicFlags: [['--messages-topic', 'msg-custom']],
         forbiddenProjects: ['gcloud-unrelated-proj'],
         requirePermission: true,

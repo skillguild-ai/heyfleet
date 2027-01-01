@@ -17,7 +17,9 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { main as cliMain } from '../../core/cli.js';
+import { TokenError } from '../../core/gcloud-tokens.js';
 import { setup as runSetup, doctor as runDoctor } from '../../core/setup.js';
 import { loadOrCreateIdentity, readIdentity } from '../../core/identity.js';
 import * as identityMod from '../../core/identity.js';
@@ -50,12 +52,38 @@ import {
   captureOutput,
   sink,
 } from './helpers/setup-fakes.js';
-import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  hasServiceToken,
+  PLAIN_SETUP_RETRY,
+} from './helpers/cli-diagnostics.js';
 
 const rotateMod = () => import('../../core/rotate.js');
 const D = peer(0x41, 'owner/mac-d/codex');
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const isWindows = process.platform === 'win32';
+const NO_ROOT = process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a user whom file modes bind' : false;
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const named = (name) => new RegExp(`(?<![\\w.-])${escapeRe(name)}(?![\\w-])`);
+const folderOf = (dir) => new RegExp(`(${escapeRe(dir)}|~/\\.heyfleet/codex)(?!/?[\\w.-]*\\w)`);
+
+function assertInOrder(text, words) {
+  let from = 0;
+  for (const word of words) {
+    const found = text.slice(from).search(word);
+    assert.ok(found >= 0, `expected ${word} after "${text.slice(0, from)}": ${text}`);
+    from += found + 1;
+  }
+}
+
+function assertDeletesNothing(text) {
+  assert.doesNotMatch(text, /delet|remov|\brm\b|erase/i, `must tell nobody to delete anything: ${text}`);
+}
 
 function within(promise, ms, what) {
   let timer;
@@ -383,6 +411,359 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
     assert.ok(res.problems.some((p) => /do not run.*rotate.*again|don't run.*rotate/i.test(p)), JSON.stringify(res.problems));
     assertNoCliOrders(res.problems, 'rotate lease timeout');
     assert.equal(store.db.prepare('SELECT generation FROM lease WHERE one = 1').get().generation, genBefore, 'lease never stolen');
+  });
+});
+
+// ============================================================ 1b. rotate store.db recovery before key switch
+
+describe('core/rotate.js: bad, unreadable, and locked store.db before key switch', { skip: SKIP }, () => {
+  function assertCorruptedStoreAdvice(text, label) {
+    assert.ok(text.includes('store.db'), `${label}: must name store.db: ${text}`);
+    assertInOrder(text, [/\bquit\b/i, /\b(?:try\s+again|again|retry|finish\s+rotat)/i, /\bdelet/i, PLAIN_SETUP_RETRY]);
+    assert.match(
+      text,
+      /\bonly if\b[^.;\n]*(?:stays?|persists?|remains?|still)|\bif (?:the problem|it) (?:stays?|persists?|remains?)/i,
+      `${label}: deletion must be strictly conditional on the problem staying: ${text}`,
+    );
+    assertUserOnlyDeletion(text, label);
+    for (const lost of [/\bfriends\b/i, /\bchat names\b/i, /\bunread notices\b/i, /\blost\b|\blose\b/i]) {
+      assert.match(text, lost, `${label}: must warn of what is lost: ${text}`);
+    }
+    assert.doesNotMatch(text, /new friend code/i, `${label}: friend code stays the same: ${text}`);
+    assertSetupRetryAction(text, { harness: 'codex' }, label);
+  }
+
+  test('corrupted store.db before key switch leaves identity unchanged, publishes nothing, and gives conditional user-only store recovery advice (API and CLI)', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+    const beforeIdentityBytes = fs.readFileSync(path.join(dir, 'identity.json'));
+    const storeFile = path.join(dir, 'store.db');
+    fs.writeFileSync(storeFile, 'this is no database, and it is longer than the header of one: '.repeat(40));
+    const pubMark = w.google.published.length;
+
+    const res = await rotate({ harness: 'codex', ...w.deps() });
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, false);
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'identity.json')), beforeIdentityBytes, 'identity.json must stay unchanged');
+    assert.equal(w.google.published.length, pubMark, 'nothing published');
+    assertCorruptedStoreAdvice(res.problems[0], 'rotate corrupted store.db');
+    assertNoSecrets(deepText(res), 'rotate corrupted store.db', before.seedForms);
+
+    const cli = await runCli(w, ['rotate', '--harness', 'codex']);
+    assert.equal(cli.code, 1, cli.out + cli.err);
+    const problemLines = cli.errLines.filter((l) => l.startsWith('problem: '));
+    assert.equal(problemLines.length, 1, cli.err);
+    assertCorruptedStoreAdvice(problemLines[0], 'cli rotate corrupted store.db');
+    assert.ok(!(cli.out + cli.err).includes('new friend code:'), 'must not print new friend code when not rotated');
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'identity.json')), beforeIdentityBytes);
+    assert.equal(w.google.published.length, pubMark);
+    assertNoSecrets(cli.out + '\n' + cli.err, 'cli rotate corrupted store.db', before.seedForms);
+  });
+
+  test('unreadable or read-only store.db, side file, or app folder before key switch names the path and owner-only mode without deletion, and restoring permissions lets rotate succeed', { skip: NO_ROOT }, async (t) => {
+    const { rotate } = await rotateMod();
+    const FAMILY = ['identity.json', 'store.db', 'store.db-wal', 'store.db-shm'];
+
+    const cases = [
+      {
+        label: 'store.db unreadable (0o000)',
+        prepare: (dir) => path.join(dir, 'store.db'),
+        badMode: 0o000,
+        expectedMode: '600',
+        restoreMode: 0o600,
+        checkCli: true,
+      },
+      {
+        label: 'store.db read-only (0o400)',
+        prepare: (dir) => path.join(dir, 'store.db'),
+        badMode: 0o400,
+        expectedMode: '600',
+        restoreMode: 0o600,
+        checkCli: false,
+      },
+      {
+        label: 'store.db-wal unreadable (0o000)',
+        prepare: (dir) => {
+          const wal = path.join(dir, 'store.db-wal');
+          fs.writeFileSync(wal, '', { mode: 0o600 });
+          return wal;
+        },
+        badMode: 0o000,
+        expectedMode: '600',
+        restoreMode: 0o600,
+        checkCli: false,
+      },
+      {
+        label: 'app folder read-only (0o500)',
+        prepare: (dir) => dir,
+        badMode: 0o500,
+        expectedMode: '700',
+        restoreMode: 0o700,
+        checkCli: false,
+      },
+    ];
+
+    function assertRightsAdvice(text, target, dir, expectedMode, label) {
+      assertNoCliOrder(text, label);
+      assertDeletesNothing(text);
+      assert.doesNotMatch(text, /damaged|not a database|corrupt/i, `${label}: file is whole: ${text}`);
+      assert.doesNotMatch(text, /friends|\blost\b|backup/i, `${label}: nothing is lost: ${text}`);
+      const about = text.split(/; |\. |: /).filter((part) => /\brights?\b|\bpermissions?\b|not allowed/i.test(part));
+      assert.ok(about.length > 0, `${label}: must state read/write rights or permissions are missing: ${text}`);
+      if (target === dir) {
+        assert.match(text, folderOf(dir), `${label}: must name the app folder: ${text}`);
+      } else {
+        const base = path.basename(target);
+        assert.ok(about.some((part) => named(base).test(part)), `${label}: must name ${base}: ${text}`);
+        for (const other of FAMILY) {
+          if (other !== base) assert.ok(!about.some((part) => named(other).test(part)), `${label}: must not name ${other}: ${text}`);
+        }
+      }
+      assert.match(text, /\bowner[-\s]*only\b|\bonly\s+(?:the\s+)?(?:owner|you)\b/i, `${label}: must name owner-only permissions: ${text}`);
+      assert.match(text, new RegExp(`\\b0?${expectedMode}\\b`), `${label}: must name mode ${expectedMode} without chmod: ${text}`);
+    }
+
+    for (const c of cases) {
+      await t.test(c.label, async (st) => {
+        const { w, dir } = await setUpCodex(st);
+        const before = identityFromFile(dir);
+        const beforeIdentityBytes = fs.readFileSync(path.join(dir, 'identity.json'));
+        const target = c.prepare(dir);
+        w.s.onCleanup(() => {
+          try { fs.chmodSync(dir, 0o700); } catch {}
+          try { fs.chmodSync(target, c.restoreMode); } catch {}
+        });
+        fs.chmodSync(target, c.badMode);
+        const pubMark = w.google.published.length;
+
+        const res = await rotate({ harness: 'codex', ...w.deps() });
+        assert.equal(res.ok, false);
+        assert.equal(res.rotated, false);
+        assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+        assert.deepEqual(fs.readFileSync(path.join(dir, 'identity.json')), beforeIdentityBytes, 'identity.json must stay unchanged');
+        assert.equal(w.google.published.length, pubMark, 'nothing published');
+        assertRightsAdvice(res.problems[0], target, dir, c.expectedMode, `rotate ${c.label}`);
+        assertNoSecrets(deepText(res), `rotate ${c.label}`, before.seedForms);
+
+        if (c.checkCli) {
+          const cli = await runCli(w, ['rotate', '--harness', 'codex']);
+          assert.equal(cli.code, 1, cli.out + cli.err);
+          const problemLines = cli.errLines.filter((l) => l.startsWith('problem: '));
+          assert.equal(problemLines.length, 1, cli.err);
+          assertRightsAdvice(problemLines[0], target, dir, c.expectedMode, `cli rotate ${c.label}`);
+          assert.ok(!(cli.out + cli.err).includes('new friend code:'), 'must not print new friend code when not rotated');
+        }
+
+        // Restoring owner-only mode lets rotation succeed.
+        fs.chmodSync(target, c.restoreMode);
+        const ok = await rotate({ harness: 'codex', ...w.deps() });
+        assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+        assert.equal(ok.rotated, true);
+        assert.equal(ok.card, 'published');
+        assert.notEqual(ok.code, before.code);
+      });
+    }
+  });
+
+  test('locked / busy store.db before key switch gives quit-apps, retry, and disk advice without deletion, and succeeds once unlocked', { timeout: 30_000 }, async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+    const beforeIdentityBytes = fs.readFileSync(path.join(dir, 'identity.json'));
+    const storeFile = path.join(dir, 'store.db');
+    const other = new DatabaseSync(storeFile);
+    w.s.onCleanup(() => { if (other.isOpen) other.close(); });
+    other.exec('BEGIN IMMEDIATE');
+    const pubMark = w.google.published.length;
+
+    const res = await rotate({ harness: 'codex', ...w.deps() });
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, false);
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+    const [text] = res.problems;
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'identity.json')), beforeIdentityBytes, 'identity.json must stay unchanged');
+    assert.equal(w.google.published.length, pubMark, 'nothing published');
+    assert.equal(fs.existsSync(path.join(dir, 'identity.next.json')), false, 'staged identity.next.json cleaned up');
+    assertInOrder(text, [/\bquit\b/i, /\b(?:try\s+again|again|retry|finish\s+rotat)/i]);
+    assert.match(text, /\bdisk\b/i, `must mention checking free disk space: ${text}`);
+    assertDeletesNothing(text);
+    assertNoCliOrder(text, 'rotate busy store.db');
+    assert.doesNotMatch(text, /damaged|chat names|\blost\b/i, `store is whole: ${text}`);
+    assertNoSecrets(deepText(res), 'rotate busy store.db', before.seedForms);
+
+    other.exec('ROLLBACK');
+    other.close();
+    const ok = await rotate({ harness: 'codex', ...w.deps() });
+    assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+    assert.equal(ok.rotated, true);
+    assert.equal(ok.card, 'published');
+    assert.notEqual(ok.code, before.code);
+  });
+});
+
+// ============================================================ 1c. rotate Phase 3 card publication failures
+
+describe('core/rotate.js: post-key-switch card publication failures (Phase 3)', { skip: SKIP }, () => {
+  const ROT_PROJECT = 'proj-rot';
+
+  function assertPostRotatePendingBase(text, label) {
+    assert.match(text, /\bnot confirmed\b|\bnot published\b/i, `${label}: must state card publication is not confirmed: ${text}`);
+    assert.match(text, /\bdo not run rotate again\b|\bdon't run rotate again\b/i, `${label}: must warn not to run rotate again: ${text}`);
+    assert.match(text, /\bmailroom\b/i, `${label}: must name the mailroom: ${text}`);
+    assertSetupRetryAction(text, { harness: 'codex' }, label);
+  }
+
+  test('post-rotate UNAUTHENTICATED on publishCard returns rotated: true, card: pending, and includes run: gcloud auth login (API and CLI)', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t, { project: ROT_PROJECT });
+    const before = identityFromFile(dir);
+    w.google.fail('publish', { code: 'UNAUTHENTICATED' });
+
+    const res = await rotate({ harness: 'codex', ...w.deps() });
+    const after = identityFromFile(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'pending');
+    assert.equal(res.previousCode, before.code);
+    assert.equal(res.code, after.code);
+    assert.notEqual(res.code, before.code, 'keys switched before publishCard failed');
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+
+    const [text] = res.problems;
+    assertPostRotatePendingBase(text, 'post-rotate UNAUTHENTICATED');
+    assert.ok(text.includes('run: gcloud auth login'), `must include exact login command: ${text}`);
+    assert.ok(!hasServiceToken(text, 'pubsub.googleapis.com'), `must not give 403 API advice on 401: ${text}`);
+    assert.doesNotMatch(text, /Pub\/Sub Editor|roles\/pubsub\.editor|\brobot\b/i, text);
+    assertNoSecrets(deepText(res), 'post-rotate UNAUTHENTICATED', [...before.seedForms, ...after.seedForms]);
+
+    // CLI check on a fresh setup so Phase 1 login passes and Phase 3 fails with UNAUTHENTICATED.
+    const { w: wCli, dir: dirCli } = await setUpCodex(t, { project: ROT_PROJECT });
+    const beforeCli = identityFromFile(dirCli);
+    wCli.google.fail('publish', { code: 'UNAUTHENTICATED' });
+    const cli = await runCli(wCli, ['rotate', '--harness', 'codex']);
+    const afterCli = identityFromFile(dirCli);
+    assert.equal(cli.code, 1, cli.out + cli.err);
+    const problemLines = cli.errLines.filter((l) => l.startsWith('problem: '));
+    assert.equal(problemLines.length, 1, cli.err);
+    assertPostRotatePendingBase(problemLines[0], 'cli post-rotate UNAUTHENTICATED');
+    assert.ok(problemLines[0].includes('run: gcloud auth login'), problemLines[0]);
+    assert.ok((cli.out + cli.err).includes(`new friend code: ${afterCli.code}`), cli.out + cli.err);
+    assertNoSecrets(cli.out + '\n' + cli.err, 'cli post-rotate UNAUTHENTICATED', [...beforeCli.seedForms, ...afterCli.seedForms]);
+  });
+
+  test('post-rotate TokenError on publishCard returns rotated: true, card: pending, and includes run: gcloud auth login', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t, { project: ROT_PROJECT });
+    const before = identityFromFile(dir);
+    const baseMakePubSub = w.google.makePubSub;
+
+    const res = await rotate({
+      harness: 'codex',
+      ...w.deps({
+        makePubSub: (args) => {
+          const client = baseMakePubSub(args);
+          return {
+            ...client,
+            async publish() {
+              throw new TokenError('gcloud exited with code 1', 'exit');
+            },
+          };
+        },
+      }),
+    });
+    const after = identityFromFile(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'pending');
+    assert.equal(res.previousCode, before.code);
+    assert.equal(res.code, after.code);
+    assert.notEqual(res.code, before.code);
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+
+    const [text] = res.problems;
+    assertPostRotatePendingBase(text, 'post-rotate TokenError');
+    assert.ok(text.includes('run: gcloud auth login'), `must include exact login command: ${text}`);
+    assertNoSecrets(deepText(res), 'post-rotate TokenError', [...before.seedForms, ...after.seedForms]);
+  });
+
+  test('post-rotate PERMISSION_DENIED on publishCard without robot gives Pub/Sub API and Pub/Sub Editor advice for your account (not robot)', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t, { project: ROT_PROJECT });
+    const before = identityFromFile(dir);
+    w.google.fail('publish', { code: 'PERMISSION_DENIED' });
+
+    const res = await rotate({ harness: 'codex', ...w.deps() });
+    const after = identityFromFile(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'pending');
+    assert.equal(res.robot, null);
+    assert.equal(res.previousCode, before.code);
+    assert.equal(res.code, after.code);
+    assert.notEqual(res.code, before.code);
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+
+    const [text] = res.problems;
+    assertPostRotatePendingBase(text, 'post-rotate PERMISSION_DENIED (owner)');
+    assert.match(text, /\benable\b/i, text);
+    assert.ok(hasServiceToken(text, 'pubsub.googleapis.com'), `must name whole-token pubsub.googleapis.com: ${text}`);
+    assertProjectToken(text, ROT_PROJECT, 'post-rotate PERMISSION_DENIED (owner)');
+    assert.ok(text.includes('Pub/Sub Editor'), `must name Pub/Sub Editor: ${text}`);
+    assert.ok(text.includes('roles/pubsub.editor'), `must name roles/pubsub.editor: ${text}`);
+    assert.match(text, /\byour account\b/i, `must name your account: ${text}`);
+    assert.doesNotMatch(text, /\brobot\b/i, `must not blame robot when none is configured: ${text}`);
+    assert.ok(!text.includes('gcloud auth login'), `must not ask to log in on 403: ${text}`);
+    assertNoSecrets(deepText(res), 'post-rotate PERMISSION_DENIED (owner)', [...before.seedForms, ...after.seedForms]);
+  });
+
+  test('post-rotate PERMISSION_DENIED on publishCard with robot gives Pub/Sub API and Pub/Sub Editor advice for robot account (API and CLI)', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t, { project: ROT_PROJECT, robot: ROBOT });
+    const before = identityFromFile(dir);
+    w.google.fail('publish', { code: 'PERMISSION_DENIED' });
+
+    const res = await rotate({ harness: 'codex', ...w.deps() });
+    const after = identityFromFile(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'pending');
+    assert.equal(res.robot, ROBOT);
+    assert.equal(res.previousCode, before.code);
+    assert.equal(res.code, after.code);
+    assert.notEqual(res.code, before.code);
+    assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
+
+    const [text] = res.problems;
+    assertPostRotatePendingBase(text, 'post-rotate PERMISSION_DENIED (robot)');
+    assert.match(text, /\benable\b/i, text);
+    assert.ok(hasServiceToken(text, 'pubsub.googleapis.com'), `must name whole-token pubsub.googleapis.com: ${text}`);
+    assertProjectToken(text, ROT_PROJECT, 'post-rotate PERMISSION_DENIED (robot)');
+    assert.ok(text.includes('Pub/Sub Editor'), `must name Pub/Sub Editor: ${text}`);
+    assert.ok(text.includes('roles/pubsub.editor'), `must name roles/pubsub.editor: ${text}`);
+    assert.match(text, /\brobot account\b/i, `must name robot account: ${text}`);
+    assert.doesNotMatch(text, /\byour account\b/i, `must blame robot account, not your account: ${text}`);
+    assert.ok(!text.includes('gcloud auth login'), `must not ask to log in on 403: ${text}`);
+    assertNoSecrets(deepText(res), 'post-rotate PERMISSION_DENIED (robot)', [...before.seedForms, ...after.seedForms]);
+
+    // CLI check with robot configured
+    const { w: wCli, dir: dirCli } = await setUpCodex(t, { project: ROT_PROJECT, robot: ROBOT });
+    const beforeCli = identityFromFile(dirCli);
+    wCli.google.fail('publish', { code: 'PERMISSION_DENIED' });
+    const cli = await runCli(wCli, ['rotate', '--harness', 'codex']);
+    const afterCli = identityFromFile(dirCli);
+    assert.equal(cli.code, 1, cli.out + cli.err);
+    const problemLines = cli.errLines.filter((l) => l.startsWith('problem: '));
+    assert.equal(problemLines.length, 1, cli.err);
+    assertPostRotatePendingBase(problemLines[0], 'cli post-rotate PERMISSION_DENIED (robot)');
+    assert.ok(hasServiceToken(problemLines[0], 'pubsub.googleapis.com'), problemLines[0]);
+    assertProjectToken(problemLines[0], ROT_PROJECT, 'cli post-rotate PERMISSION_DENIED (robot)');
+    assert.ok(problemLines[0].includes('Pub/Sub Editor'), problemLines[0]);
+    assert.ok(problemLines[0].includes('roles/pubsub.editor'), problemLines[0]);
+    assert.match(problemLines[0], /\brobot account\b/i, problemLines[0]);
+    assert.ok((cli.out + cli.err).includes(`new friend code: ${afterCli.code}`), cli.out + cli.err);
+    assertNoSecrets(cli.out + '\n' + cli.err, 'cli post-rotate PERMISSION_DENIED (robot)', [...beforeCli.seedForms, ...afterCli.seedForms]);
   });
 });
 
