@@ -54,10 +54,10 @@ import {
 } from './helpers/setup-fakes.js';
 import { A, B, C, NOW, DAY, HEX32, ACCOUNT_A, setup as setupStore } from './helpers/messages.js';
 import { peer, befriendOn, addOn, fakeHolder } from './helpers/peers.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
-const ADVICE = 'heyfleet setup --harness copilot';
 const PROMPT_FALLBACK = 'Which name receives notices that match no one? [main] ';
 
 const COPILOT_TOLD =
@@ -422,7 +422,8 @@ describe('doctor({ harness: "copilot" }) and unfiltered doctor()', { skip: SKIP 
     const c = check(h, name);
     assert.ok(c, `expected ${name} check in ${JSON.stringify(h.checks.map((x) => x.name))}`);
     assert.equal(c.ok, false, `${name} should fail: ${c.text}`);
-    assert.ok(String(c.text).includes(ADVICE), `${name} should give setup advice (${ADVICE}): ${c.text}`);
+    assert.match(String(c.text), PLAIN_SETUP_RETRY, `${name} should give plain setup advice: ${c.text}`);
+    assertNoCliOrder(String(c.text), `copilot doctor ${name}`);
   }
 
   test('healthy copilot setup passes doctor({ harness: "copilot" }) and unfiltered doctor() with node-path and gcloud-dir checks', async (t) => {
@@ -495,11 +496,15 @@ describe('doctor({ harness: "copilot" }) and unfiltered doctor()', { skip: SKIP 
     });
   });
 
-  test('doctor({ harness: "copilot" }) when copilot is not set up reports setup advice and creates nothing', async (t) => {
+  test('doctor({ harness: "copilot" }) when copilot is not set up reports plain setup advice without CLI order and creates nothing', async (t) => {
     const { w, deps } = copilotWorld(t);
     const d = await doctor({ harness: 'copilot', ...deps() });
     assert.equal(d.ok, false);
-    assert.ok(d.problems.some((p) => p.includes(`run ${ADVICE}`)), JSON.stringify(d.problems));
+    assert.ok(
+      d.problems.some((p) => /not set up/i.test(p) && /copilot/i.test(p) && PLAIN_SETUP_RETRY.test(p)),
+      JSON.stringify(d.problems),
+    );
+    assertNoCliOrders(d.problems, 'copilot doctor not set up');
     assert.deepEqual(fs.readdirSync(w.home), []);
   });
 });
@@ -603,6 +608,7 @@ describe('core/cli.js for copilot', { skip: SKIP }, () => {
     assert.ok(res.outLines.includes('fallback: main'), res.out);
     assert.ok(res.outLines.includes(`friend code: ${me.code}`), res.out);
     assert.ok(res.out.includes('--fallback'), `non-TTY default note names --fallback:\n${res.out}`);
+    assertNoCliOrder(res.out + res.err, 'cli copilot setup non-TTY');
 
     // Copilot permissionRequest note: exactly one line, compared whole.
     assert.deepEqual(
@@ -678,7 +684,8 @@ describe('core/cli.js for copilot', { skip: SKIP }, () => {
     fs.rmSync(path.join(dir, 'node-path'));
     const badNode = await runCli(deps, ['doctor', '--harness', 'copilot']);
     assert.equal(badNode.code, 1, badNode.out);
-    assert.ok(badNode.out.includes(ADVICE), badNode.out);
+    assert.match(badNode.out, PLAIN_SETUP_RETRY, badNode.out);
+    assertNoCliOrder(badNode.out + badNode.err, 'cli copilot doctor bad node-path');
     assert.match(lastLine(badNode.out) ?? '', /^\d+ problem/, badNode.out);
 
     // Restore node-path, break gcloud-dir -> exit 1
@@ -686,7 +693,8 @@ describe('core/cli.js for copilot', { skip: SKIP }, () => {
     fs.writeFileSync(path.join(dir, 'gcloud-dir'), `${w.empty}\n`);
     const badGcloud = await runCli(deps, ['doctor', '--harness', 'copilot']);
     assert.equal(badGcloud.code, 1, badGcloud.out);
-    assert.ok(badGcloud.out.includes(ADVICE), badGcloud.out);
+    assert.match(badGcloud.out, PLAIN_SETUP_RETRY, badGcloud.out);
+    assertNoCliOrder(badGcloud.out + badGcloud.err, 'cli copilot doctor bad gcloud-dir');
     assert.match(lastLine(badGcloud.out) ?? '', /^\d+ problem/, badGcloud.out);
   });
 

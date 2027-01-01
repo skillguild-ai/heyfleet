@@ -47,6 +47,7 @@ import { setup as runSetup, CONFIG_FILE } from '../../core/setup.js';
 import { rotate } from '../../core/rotate.js';
 import { connect, pairsToConnect } from '../../core/connect.js';
 import { main as cliMain } from '../../core/cli.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 import { createPubSub, PubSubError } from '../../core/pubsub.js';
 import { createTools } from '../../core/tools.js';
 import { createPublisher } from '../../core/publisher.js';
@@ -520,7 +521,8 @@ describe('rotate re-reads topics dynamically via topicsReader', { skip: SKIP }, 
     assert.doesNotMatch(problem, /was not published/i, problem);
     assert.match(problem, /directory topic changed/i, problem);
     assert.match(problem, /do not run rotate again/i, problem);
-    assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
+    assert.match(problem, /mailroom|finish setup|set up/i, problem);
+    assertNoCliOrder(problem, '1d unconfirmed card problem');
   });
 
   // Requirement: item 1 — directoryTopic changes while rotate waits for a running mailroom:
@@ -660,7 +662,8 @@ describe('rotate re-reads topics dynamically via topicsReader', { skip: SKIP }, 
       assert.match(msg, /do not run rotate again/i, msg);
       assert.match(msg, /rotated|new keys/i, msg);
       assert.match(msg, /queued/i, msg);
-      assert.match(msg, /mailroom|heyfleet setup --harness codex/i, msg);
+      assert.match(msg, /mailroom|finish setup|set up/i, msg);
+      assertNoCliOrder(msg, `1f ${field} unconfirmed card problem`);
     });
 
     test(`1g. config.json changes ${field} after publishCard during outbox drain: nothing published to old messages topic, card stays published, truthful note with restart prerequisite, never says to rotate again`, T, async (t) => {
@@ -1238,7 +1241,8 @@ describe('rotate reports all three post-rotation outcomes truthfully', { skip: S
       assert.doesNotMatch(res.problems[0], /was not published/i, res.problems[0]);
       assert.match(res.problems[0], /PERMISSION_DENIED/i, res.problems[0]);
       assert.match(res.problems[0], /do not run rotate again/i, res.problems[0]);
-      assert.match(res.problems[0], /mailroom|heyfleet setup --harness codex/i, res.problems[0]);
+      assert.match(res.problems[0], /mailroom|finish setup|set up/i, res.problems[0]);
+      assertNoCliOrder(res.problems[0], '7a unconfirmed card problem');
     }
 
     // CLI check
@@ -1782,7 +1786,8 @@ describe('rotate reports all three post-rotation outcomes truthfully', { skip: S
       assert.doesNotMatch(problem, /was not published/i, problem);
       assert.match(problem, /no longer holds the mailroom lease/i, problem);
       assert.match(problem, /do not run rotate again/i, problem);
-      assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
+      assert.match(problem, /mailroom|finish setup|set up/i, problem);
+      assertNoCliOrder(problem, '7h lease-lost unconfirmed card problem');
     });
 
     // Subtest B: publishCard timing out (TIMEOUT) — API + CLI
@@ -1810,7 +1815,8 @@ describe('rotate reports all three post-rotation outcomes truthfully', { skip: S
         assert.doesNotMatch(problem, /was not published/i, problem);
         assert.match(problem, /timed out/i, problem);
         assert.match(problem, /do not run rotate again/i, problem);
-        assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
+        assert.match(problem, /mailroom|finish setup|set up/i, problem);
+        assertNoCliOrder(problem, '7h timeout unconfirmed card problem');
       }
 
       // CLI
@@ -1878,7 +1884,8 @@ describe('rotate reports all three post-rotation outcomes truthfully', { skip: S
       assert.match(note, /config\.json could not be read or is not valid JSON/i, note);
       assert.match(note, /do not run rotate again/i, note);
       assert.match(note, /repair config\.json/i, note);
-      assert.match(note, /heyfleet setup --harness codex/i, note);
+      assert.match(note, PLAIN_SETUP_RETRY, note);
+      assertNoCliOrder(note, '7i damaged config pending rotate note (API)');
       assert.doesNotMatch(note, /mailroom will send them later/i, note);
     }
 
@@ -1905,8 +1912,9 @@ describe('rotate reports all three post-rotation outcomes truthfully', { skip: S
       assert.ok(noteLine, `expected note: line:\n${cli.out}`);
       assert.match(noteLine, /config\.json could not be read or is not valid JSON/i, noteLine);
       assert.match(noteLine, /repair config\.json/i, noteLine);
-      assert.match(noteLine, /heyfleet setup --harness codex/i, noteLine);
+      assert.match(noteLine, PLAIN_SETUP_RETRY, noteLine);
       assert.match(noteLine, /do not run rotate again/i, noteLine);
+      assertNoCliOrder(noteLine, '7i damaged config pending rotate note (CLI)');
       assert.doesNotMatch(noteLine, /mailroom will send them later/i, noteLine);
       assert.ok(!cli.errLines.some((l) => l.startsWith('problem: ')), cli.err);
     }
@@ -1979,6 +1987,7 @@ describe('validProject exported and enforced in rotate and connect', { skip: SKI
           res.problems.some((p) => p.includes('--project')),
           `problem must name --project: ${JSON.stringify(res.problems)}`,
         );
+        assertNoCliOrders(res.problems, `8b rotate invalid project ${JSON.stringify(bad)}`);
         assert.ok(fs.readFileSync(path.join(dir, 'identity.json')).equals(idBytesBefore), 'identity.json must be byte-for-byte unchanged');
         assert.equal(fs.existsSync(path.join(dir, 'identity.next.json')), false, 'no identity.next.json created');
         withDirStore(dir, (store) => {
@@ -2006,6 +2015,7 @@ describe('validProject exported and enforced in rotate and connect', { skip: SKI
         cli.errLines.some((l) => l.startsWith('problem: ') && l.includes('--project')),
         `expected problem naming --project on stderr:\n${cli.err}`,
       );
+      assertNoCliOrder(cli.err, '8b CLI rotate invalid project');
       assert.ok(!(cli.out + cli.err).includes('new friend code:'), `must not print new friend code:\n${cli.out}\n${cli.err}`);
       assert.ok(fs.readFileSync(path.join(dir, 'identity.json')).equals(idBytesBefore));
       assert.equal(fs.existsSync(path.join(dir, 'identity.next.json')), false);

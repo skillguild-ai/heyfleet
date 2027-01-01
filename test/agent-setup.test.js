@@ -468,8 +468,10 @@ describe('the setup guide for an AI agent', () => {
     const usage = (await run({}, [])).text;
     const quoted = spansOf(guide).filter((span) => span.endsWith(':') && holds(output, span.slice(0, -1)));
     assert.ok(quoted.length >= 3, 'it quotes what heyfleet prints');
-    assert.ok(output.includes(`--message-retention-duration=${DAYS}d`), 'setup and the README keep cards equally long');
-    clean(unknownSpans(guide, output, [...all(usage, /^ +heyfleet (\w+)/gm), ...orcaPlaces(t)]));
+    assert.match(output, new RegExp(`\\b${DAYS}[\\s-]days?\\b`, 'i'), 'setup and the README keep cards equally long');
+    assert.doesNotMatch(output, /\bgcloud\s+pubsub\s+topics\s+create\b/i, 'missing-topic output must not order a gcloud pubsub topics create command');
+    // Temporary transitional entry: docs/agent-setup.md still quotes `run heyfleet setup` until Group 3 updates docs/agent-setup.md.
+    clean(unknownSpans(guide, output, [...all(usage, /^ +heyfleet (\w+)/gm), ...orcaPlaces(t), 'run heyfleet setup']));
   });
 
   test('it names the two topics, and the time that cards are kept', () => clean(topicProblems(guide, DAYS)));

@@ -2,7 +2,8 @@
 // keys keep the same inbox", harness-plugins "Setup and doctor"; docs/design.md
 // "On each machine" and "Friend states").
 //
-// `heyfleet rotate --harness <h>` is owner-only like setup (no agent tool):
+// `heyfleet rotate --harness <h>` may be run by an AI agent on explicit user
+// request and impact confirmation, or in a terminal:
 // - Phase 1 checks everything and writes nothing: harness, Node 26, valid
 //   identity.json, valid config.json (person and machine matching the wire
 //   address rule, project, account), store.db, valid clock, and gcloud login
@@ -32,7 +33,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { heyfleetDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
 import { createTokenHelper } from './gcloud-tokens.js';
-import { CONFIG_CHANGED, createPubSub, DIRECTORY_TOPIC, topicsFromConfig, topicsReader } from './pubsub.js';
+import { appNameFor, CONFIG_CHANGED, createPubSub, DIRECTORY_TOPIC, topicsFromConfig, topicsReader } from './pubsub.js';
 import { openStore, inTransaction } from './store.js';
 import { Lease } from './lease.js';
 import {
@@ -43,14 +44,23 @@ import {
   CARD_LIFETIME_MS,
   CARD_REFRESH_MS,
 } from './directory.js';
-import { encodeSigned } from './wire.js';
+import { encodeSigned, isAccountLabel } from './wire.js';
 import { signBoth } from './signature.js';
 import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
 import { resolveOwnVersion } from './version.js';
-import { HARNESSES, CONFIG_FILE, identityProblem, validProject } from './setup.js';
+import {
+  HARNESSES,
+  CONFIG_FILE,
+  googleStep,
+  identityProblem,
+  readConfig,
+  storeRights,
+  storeStep,
+  validProject,
+} from './setup.js';
 
 const STORE_FILE = 'store.db';
 const PENDING_ROTATION_KEY = 'pending-rotation';
@@ -62,7 +72,9 @@ const LOGIN = 'run: gcloud auth login';
 
 const major = (version) => Number(/^v?(\d+)\./.exec(String(version))?.[1] ?? NaN);
 const text = (value) => (typeof value === 'string' && value ? value : undefined);
-const runSetup = (harness) => `run heyfleet setup --harness ${harness}`;
+const appName = (harness) => appNameFor(harness) ?? harness;
+const setUpAppAgain = (harness) => `ask your agent to set up ${appName(harness)} again`;
+const finishSetupApp = (harness) => `ask your agent to finish setup for ${appName(harness)}`;
 
 function needHarness(harness) {
   if (!HARNESSES.includes(harness)) {
@@ -95,21 +107,6 @@ function findGcloud(gcloud, env, platform) {
     }
   }
   return null;
-}
-
-function readConfig(dir) {
-  const file = path.join(dir, CONFIG_FILE);
-  if (!fs.existsSync(file)) return { config: null };
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return { damaged: `${file} is not valid JSON: fix or delete it, then run setup again.` };
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { damaged: `${file} does not hold a setup: fix or delete it, then run setup again.` };
-  }
-  return { config: parsed };
 }
 
 const topicOf = (card) => (Object.hasOwn(card, 'topic') ? card.topic : DIRECTORY_TOPIC);
@@ -171,7 +168,7 @@ function pendingRotateNote({ harness, counts, error }) {
     return `${howMany} (${reason}); do not run rotate again — once restarted, the mailroom will send them.`;
   }
   if (typeof error?.message === 'string' && error.message.startsWith(CONFIG_FILE)) {
-    return `${howMany} (${reason}); do not run rotate again — repair ${CONFIG_FILE} or ${runSetup(harness)}, and the mailroom will send them.`;
+    return `${howMany} (${reason}); do not run rotate again — have the user repair ${CONFIG_FILE} or ${finishSetupApp(harness)}, and the mailroom will send them.`;
   }
   return `${howMany} (${reason}); do not run rotate again — the mailroom will send them later.`;
 }
@@ -215,22 +212,23 @@ export async function rotate(options = {}) {
   let existing = null;
   try {
     existing = readIdentity(dir);
-    if (!existing) problems.push(`not set up: ${runSetup(harness)}`);
+    if (!existing) problems.push(`not set up: ask your agent to set Heyfleet up for ${appName(harness)}.`);
   } catch (error) {
     problems.push(identityProblem(error, { harness, dir }));
   }
 
-  const saved = readConfig(dir);
+  const saved = readConfig(dir, harness);
   let person;
   let machine;
   let project;
   let account;
   let robot = null;
   let topics = null;
+  let validLabel = true;
   if (saved.damaged) {
     problems.push(saved.damaged);
   } else if (!saved.config) {
-    problems.push(`${CONFIG_FILE} is missing: ${runSetup(harness)}`);
+    problems.push(`${CONFIG_FILE} is missing: ${setUpAppAgain(harness)}.`);
   } else {
     person = text(saved.config.person);
     machine = text(saved.config.machine);
@@ -242,29 +240,40 @@ export async function rotate(options = {}) {
     topics = topicsFromConfig(saved.config);
     if (!project && hasRawProject) {
       problems.push(
-        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported): ${runSetup(harness)} --project <id>`,
+        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported): ${setUpAppAgain(harness)} with a valid project ID (--project).`,
       );
     }
     if (!person || !machine || (!project && !hasRawProject) || !account) {
-      problems.push(`${CONFIG_FILE} is incomplete: ${runSetup(harness)}`);
+      problems.push(`${CONFIG_FILE} is incomplete: ${setUpAppAgain(harness)}.`);
     }
     if (person && !PART.test(person)) {
-      problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or ${runSetup(harness)}.`);
+      problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: have the user fix ${CONFIG_FILE} or ${setUpAppAgain(harness)}.`);
     }
     if (machine && !PART.test(machine)) {
-      problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or ${runSetup(harness)}.`);
+      problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: have the user fix ${CONFIG_FILE} or ${setUpAppAgain(harness)}.`);
     }
     if (topics.problems.length > 0) {
-      problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
+      problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${setUpAppAgain(harness)}.`);
+    }
+    const label = robot ?? account;
+    if (label && !isAccountLabel(label)) {
+      validLabel = false;
+      problems.push(
+        `${robot ? 'the robot account' : 'the account'} "${label.replace(/[^\x20-\x7e\p{L}]/gu, '?')}" in ${CONFIG_FILE} cannot be used: it must be an email address or a ` +
+          `principal:// name of 1 to 320 characters, with no space, bracket or letter outside a-z: have the user fix ${CONFIG_FILE} or ${setUpAppAgain(harness)}.`,
+      );
     }
   }
 
-  if (!fs.existsSync(storeFile)) {
-    problems.push(`${STORE_FILE} is missing: ${runSetup(harness)}`);
+  const rights = storeRights(dir);
+  if (rights) {
+    problems.push(rights);
+  } else if (!fs.existsSync(storeFile)) {
+    problems.push(`${STORE_FILE} is missing: ${finishSetupApp(harness)}.`);
   }
 
   let tokens = options.tokens ?? null;
-  if (account && project) {
+  if (account && project && validLabel) {
     if (!tokens) {
       const gcloudPath = findGcloud(gcloud, env, platform);
       if (!gcloudPath) problems.push(gcloudMissing(gcloud));
@@ -499,7 +508,7 @@ export async function rotate(options = {}) {
           problems: [
             `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but the new card is not published yet ` +
               `(another process holds the mailroom lease); do not run rotate again — let the running mailroom ` +
-              `publish it or ${runSetup(harness)}.`,
+              `publish it or ${finishSetupApp(harness)}.`,
           ],
         };
       }
@@ -539,16 +548,29 @@ export async function rotate(options = {}) {
     };
   } catch (error) {
     if (!rotated) {
+      if (error?.code === 'ERR_SQLITE_ERROR') {
+        const again = `ask your agent to try rotating keys for ${appName(harness)} again`;
+        return {
+          ok: false,
+          rotated: false,
+          problems: [`${storeFile} could not be read (${error.message}): ${storeStep(error, { dir, harness, again })}`],
+          notes,
+        };
+      }
       return { ok: false, rotated: false, problems: [`rotate failed: ${error?.message ?? error}`], notes };
     }
     const counts = outboxCommitted
       ? outboxCounts(store, requestIds)
       : { friendsQueued: 0, friendsPublished: 0, friendsPending: 0 };
+    const googleAdvice =
+      error?.name === 'PubSubError' || error?.name === 'TokenError'
+        ? ` ${googleStep(error, { project, ...(robot ? { who: 'the robot account' } : {}) })}, then`
+        : '';
     const detail = outboxCommitted
       ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but it is not confirmed that the new card is published ` +
-        `(${error?.message ?? error}); do not run rotate again — let the mailroom publish it or ${runSetup(harness)}.`
+        `(${error?.message ?? error}); do not run rotate again —${googleAdvice} let the mailroom publish it or ${finishSetupApp(harness)}.`
       : `keys rotated, but queueing the staged rotate notices failed (${error?.message ?? error}); ` +
-        `the signed notices are staged in store.db — run heyfleet rotate --harness ${harness} again to recover them.`;
+        `the signed notices are staged in store.db — ask your agent to finish rotating keys for ${appName(harness)} to recover them.`;
     return {
       ok: false,
       rotated: true,

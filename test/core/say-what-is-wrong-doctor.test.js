@@ -24,9 +24,9 @@ import { SKIP, DAY, OWNER, PROJECT, ROBOT, world, identityFromFile, assertNoSecr
 import { B, ACCOUNT_B, REPLY_TO, befriend, storeCardOf, hex, mid } from './helpers/messages.js';
 import { idText } from './helpers/peers.js';
 import { MISSING } from './helpers/damaged-config.js';
+import { assertNoCliOrder, hasServiceToken, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const T = { timeout: 60_000 };
-const SETUP = 'heyfleet setup --harness codex';
 const NO_ROOT = process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a user whom file modes bind' : false;
 
 const run = (w, opts = {}) => setup({ harness: 'codex', ...w.deps(), ...opts });
@@ -55,6 +55,11 @@ function assertInOrder(text, words) {
 
 function assertDeletesNothing(text) {
   assert.doesNotMatch(text, /delet|remov|\brm\b|erase/i, `tells nobody to delete anything: ${text}`);
+}
+
+function assertSetUpAgain(text, label = 'setup-again advice') {
+  assert.match(text, PLAIN_SETUP_RETRY, `${label}: says to set up again in plain words: ${text}`);
+  assertNoCliOrder(text, label);
 }
 
 // The folder of this app, not only a file in it.
@@ -88,9 +93,12 @@ async function assertHealthy(w, what) {
 describe('a damaged identity.json', { skip: SKIP }, () => {
   function assertIdentityAdvice(text, h) {
     assert.ok(text.includes('identity.json'), text);
-    // A backup first; deleting is what is left without one.
-    assertInOrder(text, [/backup/i, /delet/i, new RegExp(escapeRe(SETUP))]);
+    // A backup first; else quit agent apps, have the user delete the folder, and set up again (no CLI command).
+    assertInOrder(text, [/backup/i, /\bquit\b/i, /\bdelet/i, PLAIN_SETUP_RETRY]);
+    assertNoCliOrder(text, 'damaged identity.json');
     assert.match(text, folderOf(h), `names the folder to delete: ${text}`);
+    assert.match(text, /\b(?:user|you|yourself|Finder|Trash)\b/i, `leaves deletion to the user: ${text}`);
+    assert.doesNotMatch(text, /\b(?:ask|have|let)\s+(?:your|the|an?)\s+agent\s+(?:to\s+)?delete\b/i, `never has an agent delete the folder: ${text}`);
     // The folder holds the store too.
     for (const lost of [/\bfriends\b/i, /\bchat names\b/i, /\bunread notices\b/i, /\blost\b|\blose\b/i, /\bnew friend code\b/i]) {
       assert.match(text, lost, `warns of what is lost: ${text}`);
@@ -209,8 +217,18 @@ const DAMAGED_STORE = [
 describe('a store.db that is damaged', { skip: SKIP }, () => {
   function assertStoreAdvice(text) {
     assert.ok(text.includes('store.db'), `names the store: ${text}`);
-    // The harmless step first, and the deletion only if it did not help.
-    assertInOrder(text, [/\bquit\b/i, /\bagain\b/i, /\bdelet/i, new RegExp(escapeRe(SETUP))]);
+    // The harmless step first, and user deletion only if the problem stays.
+    assertInOrder(text, [/\bquit\b/i, /\bagain\b/i, /\bdelet/i, PLAIN_SETUP_RETRY]);
+    assert.match(
+      text,
+      /\bonly if\b[^.;\n]*(?:stays?|persists?|remains?|still)|\bif (?:the problem|it) (?:stays?|persists?|remains?)/i,
+      `deletion must be conditional on the problem staying: ${text}`,
+    );
+    assert.match(text, /\bstore\.db-wal\b/, `names store.db-wal: ${text}`);
+    assert.match(text, /\bstore\.db-shm\b/, `names store.db-shm: ${text}`);
+    assert.match(text, /\b(?:user|you|yourself|Finder|Trash)\b/i, `leaves deletion to the user: ${text}`);
+    assert.doesNotMatch(text, /\b(?:ask|have|let)\s+(?:your|the|an?)\s+agent\s+(?:to\s+)?delete\b/i, `never has an agent delete the store: ${text}`);
+    assertNoCliOrder(text, 'damaged store.db');
     for (const lost of [/\bfriends\b/i, /\bchat names\b/i, /\bunread notices\b/i, /\blost\b|\blose\b/i]) {
       assert.match(text, lost, `warns of what is lost: ${text}`);
     }
@@ -264,13 +282,13 @@ describe('an own card in store.db that is no longer in the form of a card', { sk
     ['not a card at all', () => Buffer.from('not a card')],
     ['a row that was cut', (data) => data.subarray(0, data.length - 100)],
   ]) {
-    test(`doctor, ${what}: no card is published, run setup, and nothing to delete or lost`, T, async (t) => {
+    test(`doctor, ${what}: no card is published, set up again in plain words, and nothing to delete or lost`, T, async (t) => {
       const h = await setUp(t);
       damageCard(h, 'HEYFLEET_FORMAT', change);
       const [, problemOf] = BOTH[0];
       const text = await problemOf(h.w, 'card');
       assert.match(text, /\bno card\b[^.;]*\bpublished\b|\bcard\b[^.;]*\bnot published\b/i, `says that no card is published: ${text}`);
-      assert.ok(text.includes(SETUP), `names setup: ${text}`);
+      assertSetUpAgain(text, 'doctor malformed own card');
       assertDeletesNothing(text);
       assert.doesNotMatch(text, /\blost\b|\blose\b|damaged/i, `nothing is lost: ${text}`);
     });
@@ -318,6 +336,7 @@ describe('rotate and an identity.json that it cannot use', { skip: SKIP }, () =>
       const r = await rotate({ harness: 'codex', ...h.w.deps() });
       assert.deepEqual([r.ok, r.rotated], [false, false]);
       assert.deepEqual(r.problems, [check(await look(h.w), 'identity').text]);
+      assertNoCliOrder(r.problems[0], `rotate identity ${what}`);
       assert.deepEqual(fs.readdirSync(h.dir).sort(), before);
     });
   }
@@ -325,7 +344,7 @@ describe('rotate and an identity.json that it cannot use', { skip: SKIP }, () =>
 
 // ------------------------------------------------------------ config.json without a value
 
-test('doctor: a config.json that lacks the project, the account, the person or the machine is a problem that names it and setup', { ...T, skip: SKIP }, async (t) => {
+test('doctor: a config.json that lacks the project, the account, the person or the machine is a problem that names it and plain setup-again advice', { ...T, skip: SKIP }, async (t) => {
   const h = await setUp(t);
   const file = path.join(h.dir, 'config.json');
   const config = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -335,7 +354,8 @@ test('doctor: a config.json that lacks the project, the account, the person or t
       const d = await look(h.w);
       const found = check(d, 'config');
       assert.equal(found?.ok, false, `${name}: ${JSON.stringify(found)}`);
-      for (const word of ['config.json', name, SETUP]) assert.ok(found.text.includes(word), `${name}, ${word}: ${found.text}`);
+      for (const word of ['config.json', name]) assert.ok(found.text.includes(word), `${name}, ${word}: ${found.text}`);
+      assertSetUpAgain(found.text, `doctor config missing ${name}`);
       assertDeletesNothing(found.text);
       assert.equal(d.ok, false);
     }
@@ -393,15 +413,36 @@ describe('a file that is whole, but that the user has no right to use', { skip: 
           }
         }
 
-        const command = /\bchmod ([0-7]{3,4})\b/.exec(text);
-        assert.ok(command, `gives the command that repairs it: ${text}`);
-        fs.chmodSync(file, parseInt(command[1], 8));
+        assertNoCliOrder(text, `${who} ${what}`);
+        assert.match(text, /\bowner[-\s]*only\b|\bonly\s+(?:the\s+)?(?:owner|you)\b/i, `names owner-only permissions: ${text}`);
+        const expectedMode = file === h.dir ? '700' : '600';
+        const modeMatch = new RegExp(`\\b0?(${expectedMode})\\b`).exec(text);
+        assert.ok(modeMatch, `gives mode ${expectedMode} without ordering chmod: ${text}`);
+        fs.chmodSync(file, parseInt(modeMatch[1], 8));
         assert.equal(fs.statSync(file).mode & 0o077, 0, `the repair opens it to nobody else: ${text}`);
         await assertHealthy(h.w, 'after the step');
         assert.equal(identityFromFile(h.dir).code, h.code);
       });
     }
   }
+
+  test('doctor, identity.json readable by others (0644): names identity.json, owner-only 600 without chmod, nothing to delete, and applying 600 makes doctor healthy', T, async (t) => {
+    const h = await setUp(t);
+    fs.chmodSync(h.identity, 0o644);
+    const text = await byDoctor[1](h.w, 'identity');
+    assertDeletesNothing(text);
+    assert.doesNotMatch(text, /damaged|not valid JSON/i, `the file is whole: ${text}`);
+    assert.ok(named('identity.json').test(text), `names identity.json: ${text}`);
+    assert.match(text, /read(?:able)? by others/i, `says readable by others: ${text}`);
+    assert.match(text, /\bowner[-\s]*only\b|\bonly\s+(?:the\s+)?(?:owner|you)\b/i, `names owner-only permissions: ${text}`);
+    assertNoCliOrder(text, 'doctor 0644 identity.json');
+    const modeMatch = /\b0?(600)\b/.exec(text);
+    assert.ok(modeMatch, `gives mode 600 without ordering chmod: ${text}`);
+    fs.chmodSync(h.identity, parseInt(modeMatch[1], 8));
+    assert.equal(fs.statSync(h.identity).mode & 0o077, 0);
+    await assertHealthy(h.w, 'after applying mode 600');
+    assert.equal(identityFromFile(h.dir).code, h.code);
+  });
 
   test('a set-up whose rights are as setup made them, side files included, is healthy', T, async (t) => {
     const h = await setUp(t);
@@ -427,6 +468,7 @@ describe('a store.db that another program keeps locked', { skip: SKIP }, () => {
     const [text] = r.problems;
     assertInOrder(text, [/\bquit\b/i, /\bagain\b/i]);
     assertDeletesNothing(text);
+    assertNoCliOrder(text, 'busy store');
     assert.doesNotMatch(text, /damaged|chat names|\blost\b/i, `the store is whole: ${text}`);
     assert.match(text, /\bdisk\b/i, `names the other cause, a full disk: ${text}`);
 
@@ -440,17 +482,26 @@ describe('a store.db that another program keeps locked', { skip: SKIP }, () => {
 
 // ------------------------------------------------------------ the subscriptions
 
-const ENABLE = (project) => `gcloud services enable pubsub.googleapis.com --project ${project}`;
-const LOGIN = 'gcloud auth login';
+const LOGIN = 'run: gcloud auth login';
 
 // What the step must be for each answer of Google, and what it must not be.
 function assertGoogleAdvice(text, kind, project = PROJECT) {
-  const holds = { refused: text.includes(ENABLE(project)) && text.includes('Pub/Sub Editor'), login: text.includes(LOGIN), rest: /internet connection/i.test(text) };
-  assert.ok(holds[kind], `the step for "${kind}": ${text}`);
-  if (kind !== 'refused') assert.doesNotMatch(text, /services enable|Pub\/Sub Editor/, `no role is missing: ${text}`);
-  if (kind !== 'login') assert.ok(!text.includes(LOGIN), `the login works: ${text}`);
+  const holds = {
+    refused:
+      /\benable\b/i.test(text) &&
+      hasServiceToken(text, 'pubsub.googleapis.com') &&
+      text.includes(project) &&
+      text.includes('Pub/Sub Editor') &&
+      text.includes('roles/pubsub.editor'),
+    login: text.includes(LOGIN),
+    rest: /internet connection/i.test(text),
+  };
+  assert.ok(holds[kind], `the step for "${kind}" in project ${project}: ${text}`);
+  if (kind !== 'refused') assert.doesNotMatch(text, /pubsub\.googleapis\.com|services enable|Pub\/Sub Editor|roles\/pubsub\.editor/, `no role is missing: ${text}`);
+  if (kind !== 'login') assert.ok(!text.includes('gcloud auth login'), `the login works: ${text}`);
   if (kind !== 'rest') assert.doesNotMatch(text, /internet connection/i, `Google did answer: ${text}`);
   assertDeletesNothing(text);
+  assertNoCliOrder(text, `google advice (${kind})`);
 }
 
 const ANSWERS = [
@@ -529,8 +580,9 @@ describe('something that Google does not find', { skip: SKIP }, () => {
   function assertNotFoundAdvice(text) {
     assert.match(text, new RegExp(`\\bproject ${PROJECT}\\b[^\\n]*\\btopics\\b|\\btopics\\b[^\\n]*\\bproject ${PROJECT}\\b`), `names the project and its topics: ${text}`);
     assert.doesNotMatch(text, /internet connection/i, `Google did answer: ${text}`);
-    assert.doesNotMatch(text, /services enable|Pub\/Sub Editor|gcloud auth login/, `neither a role nor the login is missing: ${text}`);
+    assert.doesNotMatch(text, /pubsub\.googleapis\.com|services enable|Pub\/Sub Editor|roles\/pubsub\.editor|gcloud auth login/, `neither a role nor the login is missing: ${text}`);
     assertDeletesNothing(text);
+    assertNoCliOrder(text, 'NOT_FOUND advice');
   }
 
   for (const [what, op, prefix] of [

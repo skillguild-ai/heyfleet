@@ -56,6 +56,7 @@ import {
   deepText,
   sink,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 
 const PUBSUB_PROJECT = 'my-gcp-project';
 const PUBSUB_BASE = `https://pubsub.googleapis.com/v1/projects/${PUBSUB_PROJECT}`;
@@ -194,19 +195,29 @@ function assertSinglePermissionNote(notes, { include = [], exclude = [] }) {
   assertNoSecrets(note, '403 note');
 }
 
-function assertCreateCommand(problems, { topic, project, isDirectory }) {
+function assertMissingTopicAdvice(problems, { topic, project, isDirectory }) {
   const joined = problems.join('\n');
   assert.ok(joined.includes(topic), `problems should name missing topic "${topic}": ${joined}`);
-  const expected = isDirectory
-    ? `gcloud pubsub topics create ${topic} --message-retention-duration=31d --project ${project}`
-    : `gcloud pubsub topics create ${topic} --project ${project}`;
-  assert.ok(joined.includes(expected), `problems should include "${expected}", got:\n${joined}`);
-  if (!isDirectory) {
-    assert.doesNotMatch(
-      joined,
-      new RegExp(`gcloud pubsub topics create ${escapeRe(topic)}\\b[^\\n]*--message-retention-duration`),
-      `messages topic create command must not include --message-retention-duration:\n${joined}`,
+  assert.ok(joined.includes(project), `problems should name project "${project}": ${joined}`);
+  assert.match(joined, /\bcreat(?:e|ing)\b/i, `problems should state plain action to create the topic:\n${joined}`);
+  assert.match(joined, PLAIN_SETUP_RETRY, `problems should state plain action to retry setup:\n${joined}`);
+  assertNoCliOrder(joined, `missing topic ${topic}`);
+  assert.doesNotMatch(joined, /--message-retention-duration/i, `missing topic must not print gcloud retention flag:\n${joined}`);
+
+  const topicLines = problems.filter((p) => p.includes(topic));
+  assert.ok(topicLines.length > 0, `expected a problem naming "${topic}":\n${joined}`);
+  if (isDirectory) {
+    assert.ok(
+      topicLines.some((line) => /\b31[\s-]days?\b/i.test(line) && /\bretention|keep/i.test(line)) ||
+        (/\b31[\s-]days?\b/i.test(joined) && /\bretention|keep/i.test(joined)),
+      `missing directory topic must note 31-day retention in plain words:\n${joined}`,
     );
+  } else {
+    for (const line of topicLines) {
+      if (!line.includes('directory')) {
+        assert.doesNotMatch(line, /\b31[\s-]days?\b|\b31d\b|retention/i, `messages topic line must not mention 31-day retention:\n${line}`);
+      }
+    }
   }
 }
 
@@ -434,7 +445,7 @@ describe('core/pubsub.js client.getTopic(topic)', () => {
 // ============================================================ 2. core/setup.js Phase 1 topic checks
 
 describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
-  test('fresh run with only messages missing (404) stops in Phase 1 with nothing written and create command without 31d', async (t) => {
+  test('fresh run with only messages missing (404) stops in Phase 1 with nothing written and plain advice without 31-day retention or CLI commands', async (t) => {
     const w = world(t);
     w.google.missingTopic('messages');
     let asked = 0;
@@ -457,15 +468,15 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
     assert.ok(topicGets.includes('messages'), 'checks messages topic');
     assert.ok(topicGets.includes('directory'), 'checks directory topic too');
 
-    assertCreateCommand(r.problems, { topic: 'messages', project: PROJECT, isDirectory: false });
+    assertMissingTopicAdvice(r.problems, { topic: 'messages', project: PROJECT, isDirectory: false });
     const joined = r.problems.join('\n');
-    assert.ok(!joined.includes('--message-retention-duration=31d'), `messages-only failure must not print 31d retention:\n${joined}`);
-    assert.ok(!joined.includes('topics create directory'), `must not report existing directory topic as missing:\n${joined}`);
+    assert.doesNotMatch(joined, /\b31[\s-]days?\b|\b31d\b|retention/i, `messages-only failure must not mention 31-day retention:\n${joined}`);
+    assert.ok(!joined.includes('directory'), `must not report existing directory topic as missing:\n${joined}`);
     assertNoOwnerIn(joined, 'missing-messages problems');
     assertNoSecrets(deepText(r), 'missing-messages result');
   });
 
-  test('fresh run with only directory missing (404) stops in Phase 1 with nothing written and 31d create command', async (t) => {
+  test('fresh run with only directory missing (404) stops in Phase 1 with nothing written and plain 31-day retention advice without CLI commands', async (t) => {
     const w = world(t);
     w.google.missingTopic('directory');
     let asked = 0;
@@ -488,14 +499,14 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
     assert.ok(topicGets.includes('messages'));
     assert.ok(topicGets.includes('directory'));
 
-    assertCreateCommand(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
+    assertMissingTopicAdvice(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
     const joined = r.problems.join('\n');
-    assert.ok(!joined.includes('topics create messages'), `must not report existing messages topic as missing:\n${joined}`);
+    assert.ok(!joined.includes('messages'), `must not report existing messages topic as missing:\n${joined}`);
     assertNoOwnerIn(joined, 'missing-directory problems');
     assertNoSecrets(deepText(r), 'missing-directory result');
   });
 
-  test('fresh run with BOTH topics missing (404) checks both, writes nothing, and prints both exact create commands', async (t) => {
+  test('fresh run with BOTH topics missing (404) checks both, writes nothing, and names both topics with 31-day retention for directory only and no CLI commands', async (t) => {
     const w = world(t);
     w.google.missingTopic('messages');
     w.google.missingTopic('directory');
@@ -519,8 +530,8 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
     assert.ok(topicGets.includes('messages'), 'must check messages');
     assert.ok(topicGets.includes('directory'), 'must check directory');
 
-    assertCreateCommand(r.problems, { topic: 'messages', project: PROJECT, isDirectory: false });
-    assertCreateCommand(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
+    assertMissingTopicAdvice(r.problems, { topic: 'messages', project: PROJECT, isDirectory: false });
+    assertMissingTopicAdvice(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
     assertNoOwnerIn(r.problems.join('\n'), 'both-missing problems');
     assertNoSecrets(deepText(r), 'both-missing result');
   });
@@ -529,7 +540,7 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
     const customMsg = 'team%41-msg';
     const customDir = 'team+dir';
 
-    await t.test('fresh run checks custom topics, stops with nothing written, and keeps flags in retry advice', async (st) => {
+    await t.test('fresh run checks custom topics, stops with nothing written, and preserves custom topics and project in plain retry advice without CLI commands', async (st) => {
       const w = world(st);
       const customProject = 'custom-proj-9';
       w.google.missingTopic(customMsg, customProject);
@@ -550,13 +561,13 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
       const topicGets = w.google.ops(w.google.calls, 'getTopic').map((c) => c.name);
       assert.deepEqual(topicGets.slice().sort(), [customMsg, customDir].sort(), 'must check only custom topic names');
 
-      assertCreateCommand(r.problems, { topic: customMsg, project: customProject, isDirectory: false });
-      assertCreateCommand(r.problems, { topic: customDir, project: customProject, isDirectory: true });
+      assertMissingTopicAdvice(r.problems, { topic: customMsg, project: customProject, isDirectory: false });
+      assertMissingTopicAdvice(r.problems, { topic: customDir, project: customProject, isDirectory: true });
 
       const joined = r.problems.join('\n');
-      assert.match(joined, new RegExp(`--messages-topic[= ]${escapeRe(customMsg)}(?:\\s|$)`), `retry advice must preserve --messages-topic:\n${joined}`);
-      assert.match(joined, new RegExp(`--directory-topic[= ]${escapeRe(customDir)}(?:\\s|$)`), `retry advice must preserve --directory-topic:\n${joined}`);
-      assert.match(joined, new RegExp(`--project[= ]${escapeRe(customProject)}(?:\\s|$)`), `retry advice must preserve --project:\n${joined}`);
+      assert.ok(joined.includes(customMsg), `retry advice must preserve custom messages topic:\n${joined}`);
+      assert.ok(joined.includes(customDir), `retry advice must preserve custom directory topic:\n${joined}`);
+      assert.ok(joined.includes(customProject), `retry advice must preserve selected project:\n${joined}`);
       assertNoOwnerIn(joined, 'custom-topic problems');
       assertNoSecrets(deepText(r), 'custom-topic result');
     });
@@ -582,12 +593,12 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
       assert.deepEqual(topicGets.slice().sort(), [customMsg, customDir].sort(), 'must check saved custom topics, not defaults');
       assertNoWrites(w, mark);
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before, 'existing files must remain untouched');
-      assertCreateCommand(r2.problems, { topic: customDir, project: PROJECT, isDirectory: true });
+      assertMissingTopicAdvice(r2.problems, { topic: customDir, project: PROJECT, isDirectory: true });
       assertNoOwnerIn(r2.problems.join('\n'), 'repeat saved-custom problems');
     });
   });
 
-  test('uses project resolved from gcloud config get-value project in create commands', async (t) => {
+  test('uses project resolved from gcloud config get-value project in plain missing-topic advice', async (t) => {
     const w = world(t);
     const resolvedProject = 'resolved-proj-42';
     w.setGcloud({ project: resolvedProject });
@@ -602,8 +613,8 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
     assert.deepEqual(r.notes, []);
     assertNothingWritten(w);
 
-    assertCreateCommand(r.problems, { topic: 'messages', project: resolvedProject, isDirectory: false });
-    assertCreateCommand(r.problems, { topic: 'directory', project: resolvedProject, isDirectory: true });
+    assertMissingTopicAdvice(r.problems, { topic: 'messages', project: resolvedProject, isDirectory: false });
+    assertMissingTopicAdvice(r.problems, { topic: 'directory', project: resolvedProject, isDirectory: true });
     const joined = r.problems.join('\n');
     assert.ok(!joined.includes(PROJECT), `must use resolved project, not default ${PROJECT}:\n${joined}`);
     assertNoOwnerIn(joined, 'resolved-project problems');
@@ -681,14 +692,15 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
         assert.ok(topicGets.includes('messages'), 'checked messages');
         assert.ok(topicGets.includes('directory'), 'checked directory');
 
-        assertCreateCommand(r.problems, { topic: missingTopic, project: PROJECT, isDirectory: missingIsDir });
+        assertMissingTopicAdvice(r.problems, { topic: missingTopic, project: PROJECT, isDirectory: missingIsDir });
         assert.ok(
-          !r.problems.join('\n').includes(`topics create ${deniedTopic}`),
-          `403 topic "${deniedTopic}" must not be reported as missing`,
+          !r.problems.join('\n').includes(deniedTopic),
+          `403 topic "${deniedTopic}" must not be reported as missing in problems:\n${r.problems.join('\n')}`,
         );
         assertNoOwnerIn(r.problems.join('\n'), 'mixed 403+404 problems');
 
         assertSinglePermissionNote(r.notes, { include: [deniedTopic], exclude: [missingTopic] });
+        assertNoCliOrders(r.notes, 'mixed 403+404 notes');
         assertNoSecrets(deepText(r), 'mixed 403+404 result');
       });
     }
@@ -720,6 +732,13 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
           joined.includes(`Pub/Sub in project ${PROJECT} did not answer as it should (`),
           `expected Pub/Sub failure wording, got:\n${joined}`,
         );
+        if (code === 'UNAUTHENTICATED') {
+          assert.ok(joined.includes('run: gcloud auth login'), `UNAUTHENTICATED must keep run: gcloud auth login:\n${joined}`);
+        } else {
+          assert.match(joined, /internet connection/i, `${code} should check internet connection:\n${joined}`);
+          assert.ok(!joined.includes('gcloud auth login'), `${code} must not claim login problem:\n${joined}`);
+          assertNoCliOrder(joined, `${code} problems`);
+        }
         assertNoOwnerIn(joined, `${code} problems`);
         assertNoSecrets(deepText(r), `${code} result`);
       });
@@ -789,7 +808,7 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
       assert.deepEqual(r2.notes, []);
       assertNoWrites(w, mark);
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
-      assertCreateCommand(r2.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
+      assertMissingTopicAdvice(r2.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
       assertNoOwnerIn(r2.problems.join('\n'), 'repeat deleted-topic problems');
     });
 
@@ -809,8 +828,7 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
       assert.deepEqual(r2.notes, []);
       assertNoWrites(w, mark);
       assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
-      assertCreateCommand(r2.problems, { topic: 'new-missing-msg', project: PROJECT, isDirectory: false });
-      assert.match(r2.problems.join('\n'), /--messages-topic[= ]new-missing-msg(?:\s|$)/);
+      assertMissingTopicAdvice(r2.problems, { topic: 'new-missing-msg', project: PROJECT, isDirectory: false });
       assertNoOwnerIn(r2.problems.join('\n'), 'repeat switch-topic problems');
     });
   });
@@ -845,7 +863,7 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
         joined.includes(`Pub/Sub in project ${PROJECT} did not answer as it should (`),
         `expected Pub/Sub failure problem, got:\n${joined}`,
       );
-      assertCreateCommand(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
+      assertMissingTopicAdvice(r.problems, { topic: 'directory', project: PROJECT, isDirectory: true });
       assertNoOwnerIn(joined, 'UNAVAILABLE+404 problems');
       assertNoSecrets(deepText(r), 'UNAVAILABLE+404 result');
     });
@@ -920,7 +938,7 @@ describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
 // ============================================================ 3. core/cli.js main() for setup
 
 describe('core/cli.js main() output and exit codes for topic checks', { skip: SKIP }, () => {
-  test('missing topic(s) exit 1, write nothing, print problem: lines on stderr with create commands, no owner account', async (t) => {
+  test('missing topic(s) exit 1, write nothing, print plain problem: lines on stderr without CLI commands and no owner account', async (t) => {
     for (const [label, missing, argv, checks] of [
       [
         'messages missing',
@@ -956,7 +974,7 @@ describe('core/cli.js main() output and exit codes for topic checks', { skip: SK
         const problemLines = res.errLines.filter((l) => l.startsWith('problem: '));
         assert.ok(problemLines.length > 0, `expected problem: lines on stderr, got:\n${res.err}`);
         for (const c of checks) {
-          assertCreateCommand(problemLines, c);
+          assertMissingTopicAdvice(problemLines, c);
         }
         assertNoOwnerIn(res.out, 'CLI stdout');
         assertNoOwnerIn(res.err, 'CLI stderr');
@@ -1034,7 +1052,7 @@ describe('core/cli.js main() output and exit codes for topic checks', { skip: SK
         const problemLines = res.errLines.filter((l) => l.startsWith('problem: '));
         const noteLines = res.errLines.filter((l) => l.startsWith('note: '));
         assert.ok(problemLines.length > 0, `expected problem: line on stderr, got:\n${res.err}`);
-        assertCreateCommand(problemLines, { topic: missingTopic, project: PROJECT, isDirectory: missingIsDir });
+        assertMissingTopicAdvice(problemLines, { topic: missingTopic, project: PROJECT, isDirectory: missingIsDir });
         assert.equal(noteLines.length, 1, `expected one note: line on stderr, got:\n${res.err}`);
         assertSinglePermissionNote([noteLines[0].slice('note: '.length)], { include: [deniedTopic], exclude: [missingTopic] });
 

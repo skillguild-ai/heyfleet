@@ -27,6 +27,7 @@ import {
   sink,
   setLeaseRow,
 } from './helpers/setup-fakes.js';
+import { assertNoCliOrder, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
 import { scratch, repoRoot } from './helpers/procs.js';
 
 const CLI = path.join(repoRoot, 'core', 'cli.js');
@@ -147,12 +148,22 @@ describe('heyfleet setup (harness-plugins "prints the friend code"; identity-and
     assert.equal(fs.existsSync(w.dir('codex')), false);
   });
 
-  test('a failure in phase 2 (publish refused): exit 1 with a problem: line', async (t) => {
+  test('a failure in phase 2 (publish refused): exit 1 with a problem: line and no CLI order', async (t) => {
     const w = world(t);
     w.google.fail('publish', { code: 'PERMISSION_DENIED' });
     const res = await cli(w, ['setup', '--harness', 'codex']);
     assert.equal(res.code, 1);
     assert.ok(res.errLines.some((l) => l.startsWith('problem: ')), res.err);
+    assertNoCliOrder(res.out + res.err, 'cli setup phase-2 publish refused');
+  });
+
+  test('non-TTY setup default-fallback note names main and --fallback without ordering a heyfleet setup command', async (t) => {
+    const w = world(t);
+    const res = await cli(w, ['setup', '--harness', 'codex'], { stdin: { isTTY: false } });
+    assert.equal(res.code, 0, res.err);
+    assert.ok(res.outLines.includes('fallback: main'), res.out);
+    assert.ok(res.out.includes('--fallback'), res.out);
+    assertNoCliOrder(res.out + res.err, 'cli setup default-fallback note');
   });
 });
 
@@ -189,6 +200,7 @@ describe('heyfleet doctor (harness-plugins scenario "Doctor on a healthy machine
     const m = /^(\d+) problem/.exec(lastLine(res.out) ?? '');
     assert.ok(m, `ends with the count of problems: ${lastLine(res.out)}`);
     assert.ok(Number(m[1]) >= 1);
+    assertNoCliOrder(res.out + res.err, 'cli doctor missing inbox');
   });
 
   test('gcloud signed out: exit 1, run: gcloud auth login printed', async (t) => {
@@ -200,11 +212,14 @@ describe('heyfleet doctor (harness-plugins scenario "Doctor on a healthy machine
     assert.ok((res.out + res.err).includes('run: gcloud auth login'));
   });
 
-  test('nothing set up: exit 1, says run heyfleet setup --harness, nothing made', async (t) => {
+  test('nothing set up: exit 1, says not set up in plain words without ordering heyfleet setup, nothing made', async (t) => {
     const w = world(t);
     const res = await cli(w, ['doctor']);
     assert.equal(res.code, 1);
-    assert.ok((res.out + res.err).includes('run heyfleet setup --harness'));
+    const combined = res.out + res.err;
+    assert.match(combined, /not set up/i, combined);
+    assert.match(combined, PLAIN_SETUP_RETRY, combined);
+    assertNoCliOrder(combined, 'cli doctor nothing set up');
     assert.deepEqual(fs.readdirSync(w.home), []);
   });
 });
@@ -255,7 +270,10 @@ describe('node core/cli.js runs as a program', { skip: SKIP }, () => {
       env: { HOME: home, PATH: empty },
     });
     assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.ok((res.stdout + res.stderr).includes('run heyfleet setup --harness'));
+    const combined = res.stdout + res.stderr;
+    assert.match(combined, /not set up/i, combined);
+    assert.match(combined, PLAIN_SETUP_RETRY, combined);
+    assertNoCliOrder(combined, 'spawned cli doctor nothing set up');
     assert.deepEqual(fs.readdirSync(home), []);
   });
 });
@@ -282,7 +300,7 @@ describe('an option given twice is a usage error', { skip: SKIP }, () => {
 });
 
 describe('the CLI never says already set up when no card was published', { skip: SKIP }, () => {
-  test('a crashed holder and an empty card table: exit 1, a problem: line saying run setup again, no already set up', async (t) => {
+  test('a crashed holder and an empty card table: exit 1, a problem: line with plain setup-retry advice and no CLI order, no already set up', async (t) => {
     const w = world(t);
     w.google.fail('publish');
     assert.equal((await cli(w, ['setup', '--harness', 'codex'])).code, 1);
@@ -291,7 +309,8 @@ describe('the CLI never says already set up when no card was published', { skip:
     const res = await cli(w, ['setup', '--harness', 'codex'], { leaseWaitMs: 50, leasePollMs: 10 });
     assert.equal(res.code, 1, res.out + res.err);
     assert.ok(!res.outLines.includes('already set up'), res.out);
-    assert.ok(res.errLines.some((l) => l.startsWith('problem: ') && l.includes('run setup again')), res.err);
+    assert.ok(res.errLines.some((l) => l.startsWith('problem: ') && PLAIN_SETUP_RETRY.test(l)), res.err);
+    assertNoCliOrder(res.out + res.err, 'cli setup lease timeout');
     assert.deepEqual(w.google.published, []);
   });
 });

@@ -32,6 +32,14 @@ import {
   isGetProject,
   sink,
 } from './helpers/setup-fakes.js';
+import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  assertWaitingMailWarning,
+} from './helpers/cli-diagnostics.js';
 
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -58,27 +66,30 @@ function cloneSubToProject(w, fromProject, toProject, subName, overrides = {}) {
   w.google.subs.set(copy.name, copy);
 }
 
-function assertRetryAdvice(problems, { subName, targetProject, forbiddenProjects = [], expectProjectFlag = true, topicFlags = [] }) {
-  const matches = problems.filter((p) => p.includes('heyfleet setup'));
-  assert.ok(matches.length > 0, `expected retry advice containing "heyfleet setup", got: ${JSON.stringify(problems)}`);
-  const forSub = matches.filter((p) => p.includes(subName));
+function assertRetryAdvice(
+  problems,
+  { harness = 'codex', subName, targetProject, forbiddenProjects = [], expectProjectFlag = true, topicFlags = [] },
+) {
+  const forSub = problems.filter((p) => p.includes(subName));
   assert.ok(forSub.length > 0, `expected retry advice mentioning ${subName}, got: ${JSON.stringify(problems)}`);
   for (const p of forSub) {
-    const idx = p.indexOf('heyfleet setup');
-    const before = p.slice(0, idx);
-    const rerun = p.slice(idx);
-    assert.ok(before.includes(subName), `delete advice should name ${subName}: ${p}`);
-    assert.ok(before.includes(targetProject), `delete advice should name project ${targetProject}: ${p}`);
-    for (const badProj of forbiddenProjects) {
-      assert.ok(!before.includes(badProj), `delete advice must not mention ${badProj}: ${p}`);
-      assert.ok(!rerun.includes(badProj), `rerun command must not mention ${badProj}: ${p}`);
-    }
-    if (expectProjectFlag) {
-      assert.match(rerun, new RegExp(`--project[= ]${targetProject}(?:\\s|$)`), `rerun command must keep --project ${targetProject}: ${p}`);
-    }
-    for (const [flag, value] of topicFlags) {
-      assert.match(rerun, new RegExp(`${flag}[= ]${value}(?:\\s|$)`), `rerun command must keep ${flag} ${value}: ${p}`);
-    }
+    const label = `retry advice for ${subName}`;
+    assertNoCliOrder(p, label);
+    assert.ok(p.includes(subName), `advice must name ${subName}: ${p}`);
+    assertProjectToken(p, targetProject, label);
+    assertUserOnlyDeletion(p, label);
+    assertWaitingMailWarning(p, label);
+    assertSetupRetryAction(
+      p,
+      {
+        harness,
+        project: targetProject,
+        expectProject: expectProjectFlag,
+        topicFlags,
+        forbiddenProjects,
+      },
+      label,
+    );
   }
 }
 
@@ -124,6 +135,7 @@ describe('strict GCP project ID validation before gcloud, Pub/Sub, or writes', {
           r.problems.some((p) => p.includes('--project')),
           `expected a plain problem naming --project, got: ${JSON.stringify(r.problems)}`,
         );
+        assertNoCliOrders(r.problems, `invalid --project ${label}`);
         assert.deepEqual(w.gcloudRuns(), [], `gcloud must not run for invalid --project ${JSON.stringify(bad)}`);
         assert.deepEqual(w.google.made, [], 'no Pub/Sub client may be created');
         assert.deepEqual(w.google.calls, [], 'no Pub/Sub call may be made');
@@ -184,6 +196,7 @@ describe('strict GCP project ID validation before gcloud, Pub/Sub, or writes', {
         assert.ok(!r.incomplete, `must be Phase 1 refusal: ${JSON.stringify(r)}`);
         assert.deepEqual(r.changes, []);
         assert.ok(r.problems.some((p) => p.includes('--project')), JSON.stringify(r.problems));
+        assertNoCliOrders(r.problems, `repeat invalid --project ${label}`);
         assert.equal(w.gcloudRuns().length, gcloudBefore, 'gcloud must not run on invalid repeat --project');
         assert.equal(w.google.made.length, madeBefore, 'no new Pub/Sub client may be created');
         assert.equal(w.google.calls.length, callsBefore, 'no new Pub/Sub call may be made');
@@ -212,6 +225,7 @@ describe('strict GCP project ID validation before gcloud, Pub/Sub, or writes', {
         assert.ok(!r.incomplete, `must be Phase 1 refusal: ${JSON.stringify(r)}`);
         assert.deepEqual(r.changes, []);
         assert.ok(r.problems.some((p) => p.includes('--project')), JSON.stringify(r.problems));
+        assertNoCliOrders(r.problems, `malformed gcloud project ${label}`);
         assert.ok(w.gcloudRuns().some(isGetProject), 'should have queried gcloud config get-value project');
         assert.deepEqual(w.google.made, [], 'no Pub/Sub client may be created');
         assert.deepEqual(w.google.calls, [], 'no Pub/Sub call may be made');
@@ -248,6 +262,8 @@ describe('strict GCP project ID validation before gcloud, Pub/Sub, or writes', {
         assert.ok(d.problems.length > 0, 'doctor should report at least one problem');
         const configCheck = d.harnesses[0]?.checks.find((c) => c.name === 'config');
         assert.ok(configCheck && configCheck.ok === false, `expected failing config check: ${JSON.stringify(d.harnesses[0]?.checks)}`);
+        assertNoCliOrder(configCheck.text, `doctor malformed project ${label}`);
+        assertNoCliOrders(d.problems, `doctor malformed project problems ${label}`);
         assert.equal(w.google.made.length, madeBefore, 'doctor must not create a Pub/Sub client for malformed project');
         assert.equal(w.google.calls.length, callsBefore, 'doctor must not call Pub/Sub for malformed project');
 
@@ -326,6 +342,7 @@ describe('malformed saved project in config.json stops repeat setup without fall
           r.problems.some((p) => p.includes('--project')),
           `expected plain message naming --project, got: ${JSON.stringify(r.problems)}`,
         );
+        assertNoCliOrders(r.problems, `malformed saved project ${label}`);
         assert.deepEqual(
           w.gcloudRuns().slice(gcloudBefore).filter(isGetProject),
           [],
@@ -555,14 +572,7 @@ describe('retry advice after failed topic/subscription change keeps --project', 
       expectProjectFlag: false,
       topicFlags: [['--messages-topic', 'alt-messages']],
     });
-    // Also verify it does not spuriously emit --project <other> in the rerun command.
-    const rerunNoProj = withoutProject.problems
-      .filter((p) => p.includes('heyfleet setup'))
-      .map((p) => p.slice(p.indexOf('heyfleet setup')));
-    assert.ok(rerunNoProj.length > 0);
-    for (const cmd of rerunNoProj) {
-      assert.ok(!/--project[= ](?!proj-a\b)/.test(cmd), `unexpected other project in rerun: ${cmd}`);
-    }
+    assertNoCliOrders(withoutProject.problems, 'repeat setup without --project');
 
     // With --project proj-b: mismatched inbox-<id> in proj-b keeps --project proj-b and --messages-topic alt-messages.
     cloneSubToProject(w, 'proj-a', 'proj-b', `inbox-${id}`, { topic: `projects/proj-b/topics/${MESSAGES_TOPIC}` });

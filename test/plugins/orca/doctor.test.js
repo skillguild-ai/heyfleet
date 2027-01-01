@@ -11,8 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setup, doctor } from '../../../core/setup.js';
 import { SKIP, world } from '../../core/helpers/setup-fakes.js';
+import { assertNoCliOrder, PLAIN_SETUP_RETRY } from '../../core/helpers/cli-diagnostics.js';
 
-const ADVICE = 'heyfleet setup --harness orca';
 const check = (h, name) => h.checks.find((c) => c.name === name);
 
 // A healthy orca setup; `change` then alters it before doctor runs.
@@ -31,7 +31,8 @@ function assertFails(h, name) {
   const c = check(h, name);
   assert.ok(c, `a ${name} check: ${JSON.stringify(h.checks.map((x) => x.name))}`);
   assert.equal(c.ok, false, `${name} fails: ${c.text}`);
-  assert.ok(String(c.text).includes(ADVICE), `${name} gives the setup advice: ${c.text}`);
+  assert.match(String(c.text), PLAIN_SETUP_RETRY, `${name} gives plain setup advice: ${c.text}`);
+  assertNoCliOrder(String(c.text), `orca doctor ${name}`);
 }
 
 describe('doctor: orca checks node-path and gcloud-dir', { skip: SKIP }, () => {

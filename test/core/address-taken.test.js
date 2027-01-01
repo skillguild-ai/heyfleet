@@ -29,6 +29,7 @@ import { openStore } from '../../core/store.js';
 import { loadOrCreateIdentity } from '../../core/identity.js';
 import { idText } from '../../core/friends.js';
 import { SKIP, OTHER, ROBOT, DAY, HARNESS_NAMES, world, identityFromFile, snapshot, sink } from './helpers/setup-fakes.js';
+import { assertNoCliOrder } from './helpers/cli-diagnostics.js';
 
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
@@ -101,12 +102,32 @@ function assertNoClash(d, what, harness = 'codex') {
   assert.deepEqual(sameAddress(d, harness), [], `${what}: doctor says nothing about the address`);
 }
 
-function assertPieces(text, { address = STUDIO, day, command = `heyfleet setup --harness ${address.split('/')[2]} --machine <new-name>` }) {
+function assertPieces(text, { address = STUDIO, day }) {
   assert.equal(typeof text, 'string');
-  for (const piece of [address, day, 'can reach the other']) assert.ok(text.includes(piece), `the text holds "${piece}": ${text}`);
-  if (command instanceof RegExp) assert.match(text, command);
-  else assert.ok(text.includes(command), `the text holds "${command}": ${text}`);
+  for (const piece of [address, day, 'can reach the other', '--machine']) {
+    assert.ok(text.includes(piece), `the text holds "${piece}": ${text}`);
+  }
+  assert.match(text, /\bask\s+(?:your|their|an?)\s+agent\b/i, `tells the user to ask their agent: ${text}`);
+  assert.match(text, /\b(?:another name|different name|new name|rename)\b/i, `says to give this computer another name: ${text}`);
+  assertNoCliOrder(text, 'same-address clash');
   assertPrivate(text);
+}
+
+function assertRefusedOptionsAdvice(text, givenValues = []) {
+  assert.match(
+    text,
+    /\b(?:none of|no)\b[^.\n]*\b(?:options?|settings?)\b[^.\n]*\bsaved\b|\bnothing\b[^.\n]*\bsaved\b|\bnot saved\b/i,
+    `refusal must state that none of the refused run's options were saved: ${text}`,
+  );
+  assert.match(
+    text,
+    /\b(?:repeat|keep|include|pass)\b[^.\n]*\b(?:options?|flags?|settings?)\b|\bchanging only\b[^.\n]*--machine|\bsame options\b/i,
+    `refusal must state that retrying with another --machine repeats the refused run's original options: ${text}`,
+  );
+  for (const value of givenValues) {
+    assert.ok(text.includes(value), `refusal must preserve explicit option value "${value}": ${text}`);
+  }
+  assertNoCliOrder(text, 'same-address refusal');
 }
 
 // The text names no account and no identity of the other side.
@@ -189,6 +210,7 @@ async function assertRefuses(w, time, { free = RECENT_FREE, opts = {}, ...expect
   assert.equal(r.problems.length, 1, JSON.stringify(r.problems));
   assertInUse(r.problems[0], expected);
   assert.ok(r.problems[0].includes(free), `the text says from when the name is free (${free}): ${r.problems[0]}`);
+  assertRefusedOptionsAdvice(r.problems[0]);
   assert.deepEqual(r.changes, []);
   assert.deepEqual(told, [], 'a refusal is a problem and not a note');
   assert.deepEqual(homeState(w), before, 'no file is written');
@@ -554,13 +576,13 @@ describe('setup takes an address that another identity has', { skip: SKIP }, () 
     assert.deepEqual(aboutClash(r.notes ?? []), [], 'the text is told once, as the problem');
   });
 
-  test('in use, with --project: the command may name the project', async (t) => {
+  test('in use, with --project: names the selected project and states refused options were not saved, without ordering heyfleet setup', async (t) => {
     const w = await setUp(t, { machine: 'macbook' });
     putCard(w);
-    await assertRefuses(w, LOOK, {
+    const r = await assertRefuses(w, LOOK, {
       opts: { project: 'example-project' },
-      command: /heyfleet setup --harness codex (--project example-project )?--machine <new-name>/,
     });
+    assertRefusedOptionsAdvice(r.problems[0], ['example-project']);
   });
 
   test('the refusal ends 2 days after the other card was made', async (t) => {
@@ -851,41 +873,53 @@ describe('main setup', { skip: SKIP }, () => {
     assert.deepEqual(writesSince(w, mark), []);
   });
 
-  // A refused run saved none of its options, so the command has to repeat them.
-  test('in use: the printed command works as it stands, with every option of the refused run and no other', async (t) => {
+  // A refused run saved none of its options, so the refusal says so plainly
+  // and preserves every explicitly given option without ordering heyfleet setup.
+  test('in use: states none of the refused run options were saved, names every explicitly given option without ordering heyfleet setup, and retrying with another --machine works', async (t) => {
     const all = {
       person: 'owner',
       account: 'second@example.com',
       robot: ROBOT,
       fallback: 'ops',
       project: 'example-project-2',
+      'messages-topic': 'custom-msg',
+      'directory-topic': 'custom-dir',
     };
     const cases = [['all of them', all], ...Object.entries(all).map(([name, value]) => [`--${name} alone`, { [name]: value }])];
+    const configKey = (name) =>
+      name === 'messages-topic' ? 'messagesTopic' : name === 'directory-topic' ? 'directoryTopic' : name;
     for (const [label, given] of cases) {
       await t.test(label, async (st) => {
-        const w = await setUp(st, { machine: 'macbook' });
+        const initTopics = {
+          ...(given['messages-topic'] ? { messagesTopic: given['messages-topic'] } : {}),
+          ...(given['directory-topic'] ? { directoryTopic: given['directory-topic'] } : {}),
+        };
+        const w = await setUp(st, { machine: 'macbook', ...initTopics });
         putCard(w, { address: `${given.person ?? 'sam'}/studio/codex` });
         const flags = Object.entries(given).flatMap(([name, value]) => [`--${name}`, value]);
         const refused = await cli(w, LOOK, ['setup', '--harness', 'codex', '--machine', 'studio', ...flags]);
         assert.equal(refused.code, 1, refused.out);
+        assert.equal(refused.out, '');
 
-        const commands = refused.err.match(/heyfleet setup .*?--machine <new-name>/g) ?? [];
-        assert.equal(commands.length, 1, refused.err);
-        const argv = commands[0].replace('<new-name>', 'studio-2').split(' ').slice(1);
-        assert.equal(argv[0], 'setup');
-        const pairs = [];
-        for (let i = 1; i < argv.length; i += 2) pairs.push([argv[i], argv[i + 1]]);
-        assert.deepEqual(pairs.at(-1), ['--machine', 'studio-2'], commands[0]);
-        assert.deepEqual(
-          Object.fromEntries(pairs),
-          { '--harness': 'codex', '--machine': 'studio-2', ...Object.fromEntries(Object.entries(given).map(([name, value]) => [`--${name}`, value])) },
-          commands[0],
-        );
+        const problemLines = refused.errLines.filter((l) => l.startsWith('problem: '));
+        assert.equal(problemLines.length, 1, refused.err);
+        assertInUse(problemLines[0], { address: `${given.person ?? 'sam'}/studio/codex` });
+        assertRefusedOptionsAdvice(problemLines[0], Object.values(given));
 
+        // Ensure ungiven option values are not falsely named in the refusal.
+        for (const [name, value] of Object.entries(all)) {
+          if (!(name in given)) {
+            assert.ok(!problemLines[0].includes(value), `refusal must not mention ungiven --${name} value ${value}: ${problemLines[0]}`);
+          }
+        }
+
+        // Retrying with the original options and changing only --machine succeeds and saves them all.
         const before = configOf(w);
-        const r = await cli(w, LOOK + MINUTE, argv);
+        const r = await cli(w, LOOK + MINUTE, ['setup', '--harness', 'codex', '--machine', 'studio-2', ...flags]);
         assert.equal(r.code, 0, r.err);
-        assert.deepEqual(configOf(w), { ...before, ...given, machine: 'studio-2' });
+        const expectedConfig = { ...before, machine: 'studio-2' };
+        for (const [name, value] of Object.entries(given)) expectedConfig[configKey(name)] = value;
+        assert.deepEqual(configOf(w), expectedConfig);
       });
     }
   });

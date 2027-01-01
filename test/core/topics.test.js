@@ -20,6 +20,14 @@ import { setup, doctor } from '../../core/setup.js';
 import { rotate } from '../../core/rotate.js';
 import { main as cliMain } from '../../core/cli.js';
 import {
+  assertNoCliOrder,
+  assertNoCliOrders,
+  assertProjectToken,
+  assertSetupRetryAction,
+  assertUserOnlyDeletion,
+  assertWaitingMailWarning,
+} from './helpers/cli-diagnostics.js';
+import {
   readCard,
   getCard,
   storeCard,
@@ -252,8 +260,9 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     const dir = w.dir('codex');
     const me = identityFromFile(dir);
 
-    // Without deleting old subscriptions, Phase 1 refuses before touching config.json
-    // and retry advice repeats the custom topic flags.
+    // Without deleting old subscriptions, Phase 1 refuses before touching config.json,
+    // names both subscriptions and the project, warns deleting inbox loses waiting mail,
+    // preserves both custom topic names in plain retry advice, and orders no CLI command.
     const beforeRefuse = snapshot(w.home);
     const markRefuse = w.google.mark();
     const refused = await setup({
@@ -264,10 +273,26 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     });
     assert.equal(refused.ok, false);
     assert.deepEqual(refused.changes, []);
-    assert.ok(
-      refused.problems.some((p) => p.includes(`--messages-topic ${CUSTOM_MSG}`) && p.includes(`--directory-topic ${CUSTOM_DIR}`)),
-      JSON.stringify(refused.problems),
-    );
+    assertNoCliOrders(refused.problems, 'topics switch refusal');
+    for (const subName of [`inbox-${me.id}`, `dir-${me.id}`]) {
+      const forSub = refused.problems.filter((p) => p.includes(subName));
+      assert.equal(forSub.length, 1, `expected one problem for ${subName}, got: ${JSON.stringify(refused.problems)}`);
+      const [p] = forSub;
+      const label = `topics switch refusal (${subName})`;
+      assertNoCliOrder(p, label);
+      assertProjectToken(p, PROJECT, label);
+      assertUserOnlyDeletion(p, label);
+      assertWaitingMailWarning(p, label);
+      assertSetupRetryAction(
+        p,
+        {
+          harness: 'codex',
+          expectProject: false,
+          topicFlags: [['--messages-topic', CUSTOM_MSG], ['--directory-topic', CUSTOM_DIR]],
+        },
+        label,
+      );
+    }
     assert.deepEqual(w.google.since(markRefuse).filter((c) => WRITES.includes(c.op)), []);
     assert.deepEqual(snapshot(w.home), beforeRefuse);
 
@@ -289,8 +314,8 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
     assert.equal(readJson(path.join(dir, 'config.json')).directoryTopic, CUSTOM_DIR);
 
     // Trying to switch back to defaults WITHOUT deleting custom subscriptions
-    // must repeat explicit --messages-topic messages / --directory-topic directory
-    // in the retry advice so the user does not accidentally keep custom topics.
+    // must preserve messages and directory topic names in plain retry advice,
+    // warn deleting inbox loses waiting mail, and order no CLI command.
     const refusedReset = await setup({
       harness: 'codex',
       ...w.deps(),
@@ -298,12 +323,26 @@ describe('setup and doctor with custom topics', { skip: SKIP }, () => {
       directoryTopic: DIRECTORY_TOPIC,
     });
     assert.equal(refusedReset.ok, false);
-    assert.ok(
-      refusedReset.problems.some(
-        (p) => p.includes(`--messages-topic ${MESSAGES_TOPIC}`) && p.includes(`--directory-topic ${DIRECTORY_TOPIC}`),
-      ),
-      JSON.stringify(refusedReset.problems),
-    );
+    assertNoCliOrders(refusedReset.problems, 'topics reset refusal');
+    for (const subName of [`inbox-${me.id}`, `dir-${me.id}`]) {
+      const forSub = refusedReset.problems.filter((p) => p.includes(subName));
+      assert.equal(forSub.length, 1, `expected one problem for ${subName}, got: ${JSON.stringify(refusedReset.problems)}`);
+      const [p] = forSub;
+      const label = `topics reset refusal (${subName})`;
+      assertNoCliOrder(p, label);
+      assertProjectToken(p, PROJECT, label);
+      assertUserOnlyDeletion(p, label);
+      assertWaitingMailWarning(p, label);
+      assertSetupRetryAction(
+        p,
+        {
+          harness: 'codex',
+          expectProject: false,
+          topicFlags: [['--messages-topic', MESSAGES_TOPIC], ['--directory-topic', DIRECTORY_TOPIC]],
+        },
+        label,
+      );
+    }
 
     // Switching back to defaults omits topic keys from config.json and card-published
     w.google.remove(`inbox-${me.id}`);

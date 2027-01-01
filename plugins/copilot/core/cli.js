@@ -153,7 +153,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
     if (r.changes.length > 0) stderr.write(`done so far: ${r.changes.join(', ')}\n`);
     for (const note of r.notes ?? []) stderr.write(`note: ${note}\n`);
     if (r.fallbackDefaulted) {
-      stderr.write(`note: fallback defaulted to ${r.fallback} (no terminal); use --fallback <name> to change it\n`);
+      stderr.write(`note: fallback defaulted to ${r.fallback} (no terminal); ask your agent to change it with setup's --fallback option\n`);
     }
     return 1;
   }
@@ -167,7 +167,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   }
   for (const note of r.notes ?? []) say(`note: ${note}`);
   say(`fallback: ${r.fallback}`);
-  if (r.fallbackDefaulted) say('note: fallback defaulted to main (no terminal); use --fallback <name> to change it');
+  if (r.fallbackDefaulted) say(`note: fallback defaulted to ${r.fallback} (no terminal); ask your agent to change it with setup's --fallback option`);
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom published it' : r.card}`);
   say(r.alreadySetUp ? 'already set up' : `done: ${r.changes.join(', ')}`);
   say(`friend code: ${r.code}`);
