@@ -826,6 +826,10 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         pulls: pullsBeforePatch,
         reports: () => logged.filter((l) => /config\.json|restart|quit/i.test(l)),
       });
+      // Go past the due moment: a pull or a publish that comes late counts too.
+      const callsAtDue = pubsub.calls.length;
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -1137,6 +1141,10 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         pulls: pullsBeforePatch,
         reports: () => logged.filter((l) => /config\.json|restart|quit/i.test(l)),
       });
+      // Go past the due moment: a pull or a publish that comes late counts too.
+      const callsAtDue = pubsub.calls.length;
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
