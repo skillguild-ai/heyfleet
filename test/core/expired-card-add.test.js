@@ -17,7 +17,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
 import { DEFER, enqueue, runOutbox } from '../../core/outbox.js';
@@ -90,6 +89,34 @@ const addRow = (code, now = T0) => ({
 
 const friendState = (store, peerId) =>
   store.db.prepare('SELECT state FROM friends WHERE id = ?').get(idText(peerId))?.state ?? null;
+
+// A wait for the mailroom that notes its call and never ends.
+const noAnswer = (waited) => (requestId) => {
+  waited.push(requestId);
+  return new Promise(() => {});
+};
+
+// Only promise steps run here: no timer, no I/O and no other turn of the event
+// loop can take part in them, however loaded the machine is.
+async function promiseSteps() {
+  for (let i = 0; i < 100; i += 1) await null;
+}
+
+// Returns the answer of `call`, which must be there after promise steps alone.
+// A wait that blocks the thread would go through Atomics.wait, so that must not
+// be called.
+async function answeredAtOnce(t, call, label) {
+  const blocking = t.mock.method(Atomics, 'wait');
+  let out = null;
+  let failure = null;
+  call().then((value) => { out = value; }, (error) => { failure = error; });
+  await promiseSteps();
+  assert.ifError(failure);
+  assert.ok(out, `${label}: must return immediately, without waiting`);
+  assert.equal(blocking.mock.callCount(), 0, `${label}: must not block the thread`);
+  blocking.mock.restore();
+  return out;
+}
 
 test('createPublisher add records added and queues hello even when stored card is expired (hello stays deferred until a fresh card arrives); contrast with no card returning DEFER', async (t) => {
   const cardCreated = T0 - HOUR;
@@ -172,6 +199,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const ctx = setupCtx(t);
     putCard(ctx.store, C, { now: T0 - HOUR, lifetimeMs: HOUR }); // expires === T0
 
+    const waited = [];
     const tools = createTools({
       store: ctx.store,
       identity: A,
@@ -179,17 +207,16 @@ test('friends add with an expired card returns waiting-for-card immediately with
       account: ACCOUNT_A,
       submitTimeoutMs: 20_000,
       pollMs: 20,
+      wait: noAnswer(waited),
       kick: () => {},
       clock: () => now,
     });
 
-    const start = performance.now();
-    const out = await tools.friends({ action: 'add', code: codeOf(C) });
-    const elapsed = performance.now() - start;
+    const out = await answeredAtOnce(t, () => tools.friends({ action: 'add', code: codeOf(C) }), label);
 
     assert.equal(out.status, 'waiting-for-card', `${label}: status must be waiting-for-card`);
     assert.equal(out.text, EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
-    assert.ok(elapsed < 5000, `${label}: must return immediately without waiting submitTimeoutMs (elapsed ${Math.round(elapsed)} ms)`);
+    assert.deepEqual(waited, [], `${label}: does not wait for the mailroom`);
     const [row] = rowsOfKind(ctx.store, 'add');
     assert.equal(row.status, 'pending');
     assert.deepEqual(row.payload, { code: codeOf(C) });
@@ -198,6 +225,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
   // Contrast: no card stored at all keeps the "no card ... has arrived yet" wording.
   {
     const ctx = setupCtx(t);
+    const waited = [];
     const tools = createTools({
       store: ctx.store,
       identity: A,
@@ -205,35 +233,53 @@ test('friends add with an expired card returns waiting-for-card immediately with
       account: ACCOUNT_A,
       submitTimeoutMs: 20_000,
       pollMs: 20,
+      wait: noAnswer(waited),
       kick: () => {},
       clock: () => T0,
     });
 
-    const start = performance.now();
-    const out = await tools.friends({ action: 'add', code: codeOf(C) });
-    const elapsed = performance.now() - start;
+    const out = await answeredAtOnce(t, () => tools.friends({ action: 'add', code: codeOf(C) }), 'no card');
 
     assert.equal(out.status, 'waiting-for-card');
     assert.equal(out.text, NO_CARD_TEXT, 'no card keeps original wording');
-    assert.ok(elapsed < 5000, `no card returns immediately (elapsed ${Math.round(elapsed)} ms)`);
+    assert.deepEqual(waited, [], 'no card: does not wait for the mailroom');
   }
 
   // Boundary: 1 ms before expiry (now === expires - 1) is a current card, so it waits for mailroom (returns queued here).
   {
     const ctx = setupCtx(t);
     putCard(ctx.store, C, { now: T0 - HOUR, lifetimeMs: HOUR }); // expires === T0
+    const waited = [];
+    let endWait;
+    const waitEnd = new Promise((resolve) => { endWait = resolve; });
     const tools = createTools({
       store: ctx.store,
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 120,
-      pollMs: 20,
+      // The wait for the mailroom stays open until the case ends it.
+      wait: (requestId) => {
+        waited.push(requestId);
+        return waitEnd;
+      },
       kick: () => {},
       clock: () => T0 - 1,
     });
-    const out = await tools.friends({ action: 'add', code: codeOf(C) });
-    assert.equal(out.status, 'queued', 'current card 1 ms before expiry must not return waiting-for-card');
+    let out = null;
+    let failure = null;
+    tools.friends({ action: 'add', code: codeOf(C) }).then((value) => { out = value; }, (error) => { failure = error; });
+    try {
+      await promiseSteps();
+      assert.ifError(failure);
+      assert.deepEqual(waited, rowsOfKind(ctx.store, 'add').map((row) => row.request_id), 'waits for the mailroom on the queued add');
+      assert.equal(waited.length, 1);
+      assert.equal(out, null, 'add is not answered while the wait for the mailroom is open');
+    } finally {
+      endWait({ status: 'timeout' }); // as for a mailroom that does not run
+    }
+    await promiseSteps();
+    assert.ifError(failure);
+    assert.equal(out?.status, 'queued', 'current card 1 ms before expiry must not return waiting-for-card');
   }
 
   // Contrast: already-friend peer still returns already-friends even when its stored card is expired.

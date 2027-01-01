@@ -1,8 +1,11 @@
 // Offline tests of core/gcloud-tokens.js, against a fake gcloud.
 // Written from the public interface, not from the code.
-import { test, describe, before, after } from 'node:test';
+import { test, describe, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
 import { createTokenHelper, TokenError } from '../../core/gcloud-tokens.js';
@@ -19,6 +22,8 @@ const OWNER = 'owner@example.com';
 const OTHER = 'other@example.com';
 const AUDIENCE = 'msg:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 const EXIT_CODE = 42;
+// The helper's own timeoutMs, when the caller gives none.
+const DEFAULT_TIMEOUT_MS = 30_000;
 const LOG_HTTP = 'CLOUDSDK_CORE_LOG_HTTP';
 const FILE_LOGGING = 'CLOUDSDK_CORE_DISABLE_FILE_LOGGING';
 
@@ -50,6 +55,40 @@ function assertNoSecrets(text, what) {
     assert.ok(!String(text).includes(secret), `${what} contains a token, stdout or stderr`);
   }
 }
+
+const signalName = (signal = 'SIGTERM') =>
+  typeof signal === 'number'
+    ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal)
+    : signal;
+
+// execFile's deadline is a real timer that mock timers do not reach. It is
+// switched off for every case here, so that no clock decides a result: what
+// execFile was asked for is kept, and a case about the deadline delivers it
+// itself. A value Node refuses still goes to Node.
+const started = []; // one entry for each program execFile was asked to start
+const { execFile } = childProcess;
+mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+  const { timeout, killSignal } = options;
+  const run = { timeout, killSignal, signals: [] };
+  started.push(run);
+  const noDeadline = Number.isInteger(timeout) && timeout >= 0 ? 0 : timeout;
+  const child = execFile(file, args, { ...options, timeout: noDeadline }, callback);
+  const { kill } = child;
+  child.kill = (signal) => {
+    run.signals.push(signalName(signal));
+    return kill.call(child, signal);
+  };
+  run.child = child;
+  run.closed = new Promise((resolve) => child.once('close', resolve));
+  return child;
+});
+syncBuiltinESMExports(); // the import by name in the code under test follows
+after(() => {
+  mock.restoreAll();
+  syncBuiltinESMExports();
+});
+
+const deadlineOf = ({ timeout, killSignal }) => ({ timeout, killSignal });
 
 // The fake gcloud. Extensionless, so it uses process.getBuiltinModule and no
 // import or require. Each run appends one JSON line to $FAKE_GCLOUD_LOG with
@@ -103,16 +142,17 @@ function finish() {
     case 'blank':
       process.stdout.write('\\n   \\n');
       process.exitCode = 0; return;
-    case 'sleep':
-      process.stderr.write('FAKE-STDERR-MARKER sleeping ya29.LEAKED-in-stderr-0123456789\\n');
-      setTimeout(() => {}, 5000);
+    case 'hang':
+      // Lives on its open stdin, with no timer.
+      process.stdin.resume();
+      fs.writeSync(2, 'FAKE-STDERR-MARKER hanging ya29.LEAKED-in-stderr-0123456789\\n');
       return;
     default:
       process.stderr.write('fake gcloud: unknown mode\\n');
       process.exitCode = 99; return;
   }
 }
-setTimeout(finish, control.delayMs || 0);
+finish();
 `;
 
 let root; // temp folder for this file, under <repo>/.tmp
@@ -146,7 +186,7 @@ function fake(control = {}) {
   const setControl = (c) =>
     fs.writeFileSync(
       controlFile,
-      JSON.stringify({ mode: 'ok', expiry: EXPIRY_ISO, delayMs: 0, exitCode: EXIT_CODE, ...c }),
+      JSON.stringify({ mode: 'ok', expiry: EXPIRY_ISO, exitCode: EXIT_CODE, ...c }),
     );
   setControl(control);
   const env = {
@@ -172,6 +212,55 @@ function fake(control = {}) {
   };
   const helper = (opts = {}) => createTokenHelper({ env, now: clock.now, ...opts });
   return { env, runs, envs, setControl, clock, helper };
+}
+
+// ---------- a gcloud that hangs ----------
+
+// Any value: the deadline is delivered by hand, so no result depends on it.
+const TIMEOUT_MS = 20;
+
+// What the child wrote on stderr, as soon as `mark` is in it or it has ended.
+const stderrUpTo = (child, mark) =>
+  new Promise((resolve) => {
+    let text = '';
+    child.stderr.on('data', (chunk) => {
+      text += chunk;
+      if (text.includes(mark)) resolve(text);
+    });
+    child.once('close', () => resolve(text));
+  });
+
+// Runs `call`, whose gcloud hangs. Checks the deadline execFile was given and,
+// once the fake has written its stderr, delivers it as execFile does: both pipes
+// are closed, then the kill signal is sent. A gcloud left over is killed when
+// the test ends.
+async function runToDeadline(t, call) {
+  const first = started.length;
+  t.after(async () => {
+    const left = started.slice(first);
+    for (const run of left) run.child?.kill('SIGKILL');
+    await Promise.all(left.map((run) => run.closed));
+  });
+  let settled = false;
+  const answer = call().then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  ).finally(() => { settled = true; });
+  for (let i = 0; i < 100; i += 1) await null;
+  assert.equal(started.length, first + 1, 'gcloud was started once');
+  const run = started[first];
+  assert.deepEqual(deadlineOf(run), { timeout: TIMEOUT_MS, killSignal: 'SIGKILL' });
+  const stderr = await stderrUpTo(run.child, 'FAKE-STDERR-MARKER');
+  assert.match(stderr, /FAKE-STDERR-MARKER/, 'set-up: the stderr of the hanging gcloud reached the helper');
+  assert.deepEqual(run.signals, [], 'gcloud gets no signal before its deadline');
+  run.child.stdout.destroy();
+  run.child.stderr.destroy();
+  run.child.kill(run.killSignal);
+  await run.closed;
+  await new Promise(setImmediate);
+  assert.equal(settled, true, 'the call is answered once gcloud has closed');
+  assert.deepEqual(run.signals, ['SIGKILL'], 'gcloud gets SIGKILL and nothing else');
+  return answer;
 }
 
 // Runs fn, expects a TokenError, and checks that nothing secret is in it.
@@ -240,7 +329,14 @@ const ID_OPTS = { account: OWNER, impersonate: ROBOT, audience: AUDIENCE };
 describe('accessToken: command line', { skip: SKIP }, () => {
   test('account only: the fixed args, then --account', async () => {
     const f = fake();
-    await f.helper().accessToken({ account: OWNER });
+    const first = started.length;
+    const outcome = await f.helper().accessToken({ account: OWNER }).then(
+      () => 'answered',
+      (err) => err.message,
+    );
+    // No timeoutMs is given here: the helper's default reaches execFile.
+    assert.deepEqual(started.slice(first).map(deadlineOf), [{ timeout: DEFAULT_TIMEOUT_MS, killSignal: 'SIGKILL' }]);
+    assert.equal(outcome, 'answered');
     assert.deepEqual(f.runs(), [[...CONFIG_HELPER, `--account=${OWNER}`]]);
   });
 
@@ -446,8 +542,10 @@ describe('accessToken: cache', { skip: SKIP }, () => {
   });
 
   test('concurrent calls for one pair share one run', async () => {
-    const f = fake({ delayMs: 300 });
+    const f = fake();
     const h = f.helper();
+    // All three calls are made before any step of the event loop, so none of
+    // them can come after the first run has ended.
     const tokens = await Promise.all([
       h.accessToken({ account: OWNER, impersonate: ROBOT }),
       h.accessToken({ account: OWNER, impersonate: ROBOT }),
@@ -622,21 +720,19 @@ describe('errors', { skip: SKIP }, () => {
     await expectTokenError(() => f.helper().idToken(ID_OPTS));
   });
 
-  test('accessToken: timeout → TokenError "stopped by <signal>", no stderr', async () => {
-    const f = fake({ mode: 'sleep' });
-    const started = Date.now();
-    const err = await expectTokenError(() =>
-      f.helper({ timeoutMs: 300 }).accessToken({ account: OWNER }),
-    );
-    assert.ok(Date.now() - started < 4000, 'gave up near timeoutMs, not when gcloud ended');
+  test('accessToken: timeout → TokenError "stopped by <signal>", no stderr', async (t) => {
+    const f = fake({ mode: 'hang' });
+    const result = await runToDeadline(t, () => f.helper({ timeoutMs: TIMEOUT_MS }).accessToken({ account: OWNER }));
+    assert.equal(result.status, 'rejected');
+    const err = await expectTokenError(() => Promise.reject(result.reason));
     assert.match(err.message, /^gcloud config config-helper failed: stopped by \S+/);
   });
 
-  test('idToken: timeout → TokenError', async () => {
-    const f = fake({ mode: 'sleep' });
-    const started = Date.now();
-    await expectTokenError(() => f.helper({ timeoutMs: 300 }).idToken(ID_OPTS));
-    assert.ok(Date.now() - started < 4000, 'gave up near timeoutMs, not when gcloud ended');
+  test('idToken: timeout → TokenError', async (t) => {
+    const f = fake({ mode: 'hang' });
+    const result = await runToDeadline(t, () => f.helper({ timeoutMs: TIMEOUT_MS }).idToken(ID_OPTS));
+    assert.equal(result.status, 'rejected');
+    await expectTokenError(() => Promise.reject(result.reason));
   });
 
   test('gcloud not on PATH → TokenError "could not start (ENOENT)"', async () => {

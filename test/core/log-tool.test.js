@@ -30,7 +30,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, constants } from 'node:sqlite';
 import { openStore } from '../../core/store.js';
 import { createTools } from '../../core/tools.js';
 import { reportUnread } from '../../core/sent.js';
@@ -610,7 +610,7 @@ test('a sent message and a sent notice for information: their status parts', T, 
 // A notice for information that `send` wrote and no mailroom took yet.
 function queueFyi(w, when) {
   w.time.now = when;
-  const tools = w.toolsWith({ submitTimeoutMs: 1, kick: () => {} });
+  const tools = w.toolsWith({ submitTimeoutMs: 0, kick: () => {} }); // no mailroom: answer queued, no wait
   return tools.send({ to: `${BA}/kq-b`, body: 'waits in the outbox', fyi: true }, { chat: KQ_HOME }).then((r) => r.messageId);
 }
 
@@ -828,13 +828,46 @@ test('log takes no write lock: while another connection holds BEGIN IMMEDIATE on
   });
   other.exec('BEGIN IMMEDIATE');
   other.prepare(`INSERT INTO state (key, value) VALUES ('log-test-lock', 'held')`).run();
+  // "At once" is checked without a clock: after the call only promise steps run,
+  // so an answer that needs a timer, I/O or another turn of the event loop is not
+  // there yet; a wait that blocks the thread goes through Atomics.wait. A write
+  // fails while the lock is held, so the reader is set not to wait for it, and
+  // SQLite is asked to report each operation that is not a read: a write that is
+  // tried and given up, its error caught, is seen as well. A report does not
+  // tell what kind a transaction is, so that is read in the statements.
+  w.store.db.exec('PRAGMA busy_timeout = 0');
+  const statements = [];
+  for (const name of ['exec', 'prepare']) {
+    const run = w.store.db[name].bind(w.store.db);
+    t.mock.method(w.store.db, name, (sql) => {
+      statements.push(sql);
+      return run(sql);
+    });
+  }
+  const readOnly = new Set(['SELECT', 'READ', 'FUNCTION', 'RECURSIVE', 'TRANSACTION', 'SAVEPOINT']
+    .map((name) => constants[`SQLITE_${name}`]));
+  const operations = [];
+  w.store.db.setAuthorizer((action, on) => {
+    operations.push({ action, on });
+    return constants.SQLITE_OK;
+  });
+  const blocking = t.mock.method(Atomics, 'wait');
   for (const args of [{}, { id }]) {
-    const started = Date.now();
-    const out = await okLog(w.tools, args);
-    const took = Date.now() - started;
-    assert.ok(took < 1000, `log ${JSON.stringify(args)} answers at once while another connection writes (took ${took} ms)`);
+    let out = null;
+    let failure = null;
+    okLog(w.tools, args).then((value) => { out = value; }, (error) => { failure = error; });
+    for (let i = 0; i < 100; i += 1) await null;
+    assert.ifError(failure);
+    assert.ok(out, `log ${JSON.stringify(args)} answers at once while another connection writes`);
     assert.ok(out.text.includes('while the store is locked'), out.text);
   }
+  w.store.db.setAuthorizer(null);
+  assert.equal(blocking.mock.callCount(), 0, 'log does not block the thread to wait');
+  assert.ok(statements.length > 0, 'set-up: the statements of log are seen');
+  const writes = /\bBEGIN\s+(IMMEDIATE|EXCLUSIVE)\b|^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i;
+  assert.deepEqual(statements.filter((sql) => writes.test(sql)), [], 'log asks for no write lock');
+  assert.ok(operations.some(({ action }) => action === constants.SQLITE_READ), 'set-up: the operations of log are reported');
+  assert.deepEqual(operations.filter(({ action }) => !readOnly.has(action)), [], 'log tries no write');
   other.exec('COMMIT');
   assert.equal(w.store.db.prepare(`SELECT value FROM state WHERE key = 'log-test-lock'`).get()?.value, 'held', 'the other connection committed');
 });
