@@ -8,7 +8,9 @@
 // held row as a link that the app opens itself, behind its switch). The mod
 // uses `$.clock.every(PANE_REREAD_MS, fn)`, asks `$.ui.panes()` at each tick,
 // and hears `ui.close`; the stand-in engine (mod-engine.js) fires the timers
-// only when a test says so (`s.tick()`).
+// only when a test says so (`s.tick()`). Time for `Date.now()` and
+// `$.clock.after` is driven manually per test, and held calls use explicit
+// deferred promises so no real-time wait decides a verdict.
 
 process.env.TZ = 'UTC';
 
@@ -22,7 +24,7 @@ import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs, HOUR } from '../core/helpers/messages.js';
 import { within } from '../plugins/choice-home.js';
 import {
-  loadMod, engine, isPassed, elementsOf, linesOf, linksOf, buttonsOf, result, errorResult, press, fire, pause,
+  loadMod, engine, keyOf, isPassed, elementsOf, linesOf, linksOf, buttonsOf, result, errorResult, fire,
 } from './mod-engine.js';
 
 const PANE = 'heyfleet-panel';
@@ -34,12 +36,203 @@ const CB = '5f0c2a1e-0000-4000-8000-0000000000cb';
 const LINKS = { [CA]: 'claude://code/continue?session=local_aa11-a', [CB]: 'claude://code/continue?session=local_bb22-b' };
 const CODE_ME = 'A'.repeat(52);
 const CODE_F = 'B'.repeat(52);
-const SINCE = Date.UTC(2026, 11, 25, 9, 0);
+const BASE_TIME = Date.UTC(2026, 11, 25, 10, 0, 0);
+const SINCE = BASE_TIME - HOUR;
 const FRESH_MS = 2000; // as the mod exports it (checked in mod-review.test.js)
-const STALE = FRESH_MS + 300; // a wait after which no read of the pane is fresh
+const LOOK_WAIT_MS = 1500;
 const BAND = { hasSurvey: false, isWorking: false };
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const clone = (v) => JSON.parse(JSON.stringify(v));
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+// Anchors Date.now() without mocking setTimeout/setInterval so IPC and mailroom
+// timers in the real-server test continue to work normally.
+function useClock(t, now = BASE_TIME) {
+  let current = now;
+  t.mock.timers.enable({ apis: ['Date'], now: current });
+  const hooks = new Set();
+  const clock = {
+    now: () => current,
+    advance(ms) {
+      assert.ok(ms >= 0, `clock.advance expects >= 0, got ${ms}`);
+      current += ms;
+      t.mock.timers.setTime(current);
+      for (const fn of hooks) fn();
+    },
+    onAdvance(fn) {
+      hooks.add(fn);
+      return () => hooks.delete(fn);
+    },
+  };
+  t.after(() => hooks.clear());
+  return clock;
+}
+
+// Replaces $.clock.after on a session with a manual queue tied to `clock`, so a
+// busy machine cannot fire a lookup wait while a test holds a deferred call.
+function installFakeAfter(s, clock) {
+  const entries = [];
+  s.afterTimers = entries;
+  s.$.clock.after = (ms, fn) => {
+    const entry = { at: clock.now() + ms, ms, fn, cancelled: false, fired: false };
+    entries.push(entry);
+    return {
+      cancel: () => {
+        entry.cancelled = true;
+      },
+    };
+  };
+  s.fireDueAfter = () => {
+    const now = clock.now();
+    const due = entries.filter((e) => !e.cancelled && !e.fired && e.at <= now);
+    for (const entry of due) {
+      entry.fired = true;
+      try {
+        const out = entry.fn();
+        if (out && typeof out.then === 'function') out.catch(() => {});
+      } catch {
+        // observed through its effect on the mod
+      }
+    }
+  };
+  s.cancelAllAfter = () => {
+    for (const entry of entries) entry.cancelled = true;
+  };
+  clock.onAdvance(() => s.fireDueAfter());
+  return s;
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function drainTurns(n = 10) {
+  for (let i = 0; i < n; i += 1) await turn();
+}
+
+// Tracks whether a promise has settled without blocking forever if it does not.
+function trackPromise(promise) {
+  const state = { settled: false, value: undefined, error: undefined };
+  promise.then(
+    (v) => {
+      state.settled = true;
+      state.value = v;
+    },
+    (e) => {
+      state.settled = true;
+      state.error = e;
+    },
+  );
+  return state;
+}
+
+async function waitForSettled(state, what, maxTurns = 100) {
+  for (let i = 0; i < maxTurns; i += 1) {
+    if (state.settled) {
+      if (state.error !== undefined) throw state.error;
+      return state.value;
+    }
+    await turn();
+  }
+  assert.fail(`${what} did not settle within ${maxTurns} turns`);
+}
+
+// Starts a render and waits up to `maxTurns` turns so a held lookup cannot stall
+// the test process if a regression triggers an unexpected read.
+async function renderWithinTurns(en, s, srv, component, props = {}, options = {}, maxTurns = 100) {
+  const state = trackPromise(en.render(s, component, props, options));
+  const heldTools = () => (srv ? srv.held.map((h) => h.tool).join(', ') : '');
+  for (let i = 0; i < maxTurns; i += 1) {
+    if (state.settled) {
+      if (state.error !== undefined) throw state.error;
+      return state.value;
+    }
+    await turn();
+  }
+  const tools = heldTools();
+  assert.fail(
+    `render(${component}) did not settle within ${maxTurns} turns (pending=${s.pending}, held=${srv ? srv.held.length : 0}${tools ? `: ${tools}` : ''})`,
+  );
+}
+
+// Runs setImmediate turns until no non-held call is in flight and pending stays
+// stable across consecutive turns.
+async function drainUnheld(s, srv = null, maxTurns = 500) {
+  let stable = 0;
+  for (let i = 0; i < maxTurns; i += 1) {
+    await turn();
+    const held = srv ? srv.held.length : 0;
+    if (s.pending <= held) {
+      stable += 1;
+      if (stable >= 5) return;
+    } else {
+      stable = 0;
+    }
+  }
+  throw new Error(`drainUnheld did not settle within ${maxTurns} turns (pending=${s.pending}, held=${srv ? srv.held.length : 0})`);
+}
+
+async function drainSettled(en, s, component, props = {}, options = {}, srv = null, maxRounds = 50) {
+  let last = await en.render(s, component, props, options);
+  let lastKey = keyOf(last);
+  let same = 0;
+  for (let round = 0; round < maxRounds; round += 1) {
+    await drainUnheld(s, srv);
+    const next = await en.render(s, component, props, options);
+    const key = keyOf(next);
+    const held = srv ? srv.held.length : 0;
+    if (key === lastKey && s.pending <= held) {
+      same += 1;
+      if (same >= 2) return next;
+    } else {
+      same = 0;
+    }
+    last = next;
+    lastKey = key;
+  }
+  throw new Error(`drainSettled(${component}) did not stabilize within ${maxRounds} rounds`);
+}
+
+async function pressBtn(s, button, srv = null) {
+  assert.ok(button, 'no such button');
+  await button.onPress({ surface: 'desktop' });
+  await drainUnheld(s, srv);
+}
+
+// Waits on real IPC/SQLite call promises tracked by the real-server wrapper.
+async function drainRealCalls(s, inFlight, maxRounds = 50) {
+  for (let round = 0; round < maxRounds; round += 1) {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+    await drainTurns(10);
+    if (inFlight.size === 0 && s.pending === 0) return;
+  }
+  throw new Error(`drainRealCalls did not settle (pending=${s.pending}, inFlight=${inFlight.size})`);
+}
+
+async function drainRealSettled(en, s, inFlight, component, props = {}, options = {}, maxRounds = 50) {
+  let last = await en.render(s, component, props, options);
+  let lastKey = keyOf(last);
+  let same = 0;
+  for (let round = 0; round < maxRounds; round += 1) {
+    await drainRealCalls(s, inFlight);
+    const next = await en.render(s, component, props, options);
+    const key = keyOf(next);
+    if (key === lastKey && s.pending === 0 && inFlight.size === 0) {
+      same += 1;
+      if (same >= 2) return next;
+    } else {
+      same = 0;
+    }
+    last = next;
+    lastKey = key;
+  }
+  throw new Error(`drainRealSettled(${component}) did not stabilize within ${maxRounds} rounds`);
+}
 
 // What panel_state answers: kq/home held by `holder`, its row with the press
 // and the holder's link; one friend; the fallback with no holder.
@@ -69,14 +262,33 @@ const moveTo = (srv, holder) => {
 
 // A stand-in tool server, as in mod-review.test.js: mode 'ok' or 'reject' or
 // 'unknown'; hold[tool] holds back that many of the next calls of the tool,
-// each with the answer of the time it was asked.
+// each with the answer of the time it was asked. Exposes explicit waiters so
+// tests never poll on wall-clock time.
 function stub(panel = stateOf()) {
+  const callCounts = new Map();
   const srv = {
     panel,
     mode: 'ok',
     hold: {},
     held: [],
+    callCount: (tool) => callCounts.get(tool) ?? 0,
+    async waitForCall(tool, count = 1, maxTurns = 100) {
+      for (let i = 0; i < maxTurns; i += 1) {
+        if (srv.callCount(tool) >= count) return;
+        await turn();
+      }
+      assert.fail(`expected at least ${count} ${tool} call(s) within ${maxTurns} turns, saw ${srv.callCount(tool)}`);
+    },
+    async waitForHeld(tool, count = 1, maxTurns = 100) {
+      const heldNow = () => srv.held.filter((h) => h.tool === tool).length;
+      for (let i = 0; i < maxTurns; i += 1) {
+        if (heldNow() >= count) return;
+        await turn();
+      }
+      assert.fail(`expected at least ${count} held ${tool} call(s) within ${maxTurns} turns, saw ${heldNow()}`);
+    },
     async answer(tool, args = {}) {
+      callCounts.set(tool, (callCounts.get(tool) ?? 0) + 1);
       if (srv.mode === 'reject') throw new Error('no such server');
       if (srv.mode === 'unknown') return errorResult('unknown tool');
       let out;
@@ -95,7 +307,9 @@ function stub(panel = stateOf()) {
       }
       if ((srv.hold[tool] ?? 0) > 0) {
         srv.hold[tool] -= 1;
-        return new Promise((resolve) => srv.held.push({ tool, release: () => resolve(out) }));
+        const gate = deferred();
+        srv.held.push({ tool, release: () => gate.resolve(out) });
+        return gate.promise;
       }
       return out;
     },
@@ -112,26 +326,31 @@ function stub(panel = stateOf()) {
 }
 
 const reads = (s) => s.callsOf('panel_state').length;
-const above = (en, s) => en.settled(s, 'AbovePrompt', BAND);
+const above = (en, s, srv = null) => drainSettled(en, s, 'AbovePrompt', BAND, {}, srv);
 const drawPane = (en, s) => en.render(s, 'Pane', {}, { requestId: PANE });
-const settledPane = (en, s) => en.settled(s, 'Pane', {}, { requestId: PANE });
+const settledPane = (en, s, srv = null) => drainSettled(en, s, 'Pane', {}, { requestId: PANE }, srv);
 
 // The pane, opened from the button above the prompt, as the user opens it.
-async function openPane(en, s) {
-  const band = await above(en, s);
+async function openPane(en, s, srv = null) {
+  const band = await above(en, s, srv);
   assert.ok(buttonsOf(band).heyfleet, `set-up: the button above the prompt: ${JSON.stringify(band).slice(0, 200)}`);
-  await press(en, s, buttonsOf(band).heyfleet);
+  await pressBtn(s, buttonsOf(band).heyfleet, srv);
   assert.ok(s.panes.some((p) => p.id === PANE && p.isShown), `set-up: the pane ${PANE} is open: ${JSON.stringify(s.opened)}`);
-  return settledPane(en, s);
+  return settledPane(en, s, srv);
 }
 
-// A mod that is on, in chat CA, with its pane open.
-async function opened(srv = stub()) {
+// A mod that is on, in chat CA, with its pane open, manual clock, and fake $.clock.after.
+async function opened(t, srv = stub()) {
+  const clock = useClock(t);
   const mod = await loadMod();
   const en = await engine({ mod, answer: srv.answer });
-  const s = en.session({ id: CA });
-  const drawn = await openPane(en, s);
-  return { mod, en, s, srv, drawn };
+  const s = installFakeAfter(en.session({ id: CA }), clock);
+  t.after(() => {
+    srv.releaseAll();
+    s.cancelAllAfter();
+  });
+  const drawn = await openPane(en, s, srv);
+  return { mod, en, s, srv, clock, drawn };
 }
 
 // The whole text of an element: its strings, the labels of its Links and the
@@ -185,13 +404,17 @@ function shows(tree, holder, what) {
   assert.deepEqual(linksOf(tree).map((l) => l.href), [LINKS[holder]], `${what}: the row links to ${holder}`);
 }
 
-// Draws the pane `n` times, `gap` ms apart, checking one read in each drawing.
-async function drawingsOfOneRead(en, s, what, n = 5, gap = 20) {
+// Draws the pane `n` times, draining turns (and optionally advancing fake time)
+// between drawings, checking one read in each.
+async function drawingsOfOneRead(en, s, what, n = 5, { srv = null, clock = null, stepMs = 0 } = {}) {
   let last;
   for (let i = 0; i < n; i += 1) {
-    last = await drawPane(en, s);
+    last = srv
+      ? await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE })
+      : await drawPane(en, s);
     oneRead(last, `${what}, drawing ${i}`);
-    await pause(gap);
+    if (clock && stepMs > 0) clock.advance(stepMs);
+    await drainTurns(2);
   }
   return last;
 }
@@ -205,74 +428,90 @@ test('1. mod.js exports PANE_REREAD_MS 5000', async () => {
 
 // ============================================================ 2. one read
 
-test('2. one read: after a Refresh, a tick, a drawing after FRESH_MS, a panel_change with state, and a late superseded reply, the row\'s text and its link name the same chat', async () => {
-  const { en, s, srv, drawn } = await opened();
+test('2. one read: after a Refresh, a tick, a drawing after FRESH_MS, a panel_change with state, and a late superseded reply, the row\'s text and its link name the same chat', async (t) => {
+  const { en, s, srv, clock, drawn } = await opened(t);
   shows(drawn, CA, 'set-up: the first read');
 
   // A Refresh.
   moveTo(srv, CB);
-  await press(en, s, buttonsOf(drawn).refresh);
-  shows(await drawingsOfOneRead(en, s, 'after Refresh'), CB, 'after Refresh');
+  await pressBtn(s, buttonsOf(drawn).refresh, srv);
+  shows(await drawingsOfOneRead(en, s, 'after Refresh', 5, { srv, clock, stepMs: 20 }), CB, 'after Refresh');
 
   // A tick of the timer while the pane is open and shown.
   moveTo(srv, CA);
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   const beforeTick = reads(s);
-  en.tick(s);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  await drainUnheld(s, srv);
+  const tickReadAt = clock.now();
   assert.equal(reads(s), beforeTick + 1, 'set-up: the tick read the panel');
-  shows(await drawingsOfOneRead(en, s, 'after a tick'), CA, 'after a tick');
+  shows(await drawingsOfOneRead(en, s, 'after a tick', 5, { srv, clock, stepMs: 20 }), CA, 'after a tick');
 
-  // A drawing after FRESH_MS: each drawing until the new read shows is of one read.
+  // Exact FRESH_MS boundary: no re-read at FRESH_MS - 1, re-read at FRESH_MS.
   moveTo(srv, CB);
-  await sleep(STALE);
-  let last;
-  const until = Date.now() + 1000;
-  while (Date.now() < until) {
-    last = await drawPane(en, s);
-    oneRead(last, 'drawings after FRESH_MS');
-    await pause(10);
-  }
-  shows(last, CB, 'after a drawing after FRESH_MS');
+  const beforeBoundary = reads(s);
+  clock.advance(FRESH_MS - 1 - (clock.now() - tickReadAt));
+  let last = await drawingsOfOneRead(en, s, 'before FRESH_MS', 5, { srv });
+  assert.equal(reads(s), beforeBoundary, 'no re-read at FRESH_MS - 1');
+  shows(last, CA, 'still CA at FRESH_MS - 1');
+
+  clock.advance(1);
+  last = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
+  oneRead(last, 'first drawing at FRESH_MS');
+  await drainUnheld(s, srv);
+  assert.equal(reads(s), beforeBoundary + 1, 're-read at FRESH_MS');
+  shows(last, CB, 'at exact FRESH_MS');
+  last = await drawingsOfOneRead(en, s, 'after FRESH_MS', 5, { srv, clock, stepMs: 20 });
+  shows(last, CB, 'after a drawing at FRESH_MS');
+
+  // Separate stale read strictly past FRESH_MS with no draw at the exact deadline.
+  moveTo(srv, CA);
+  const beforePast = reads(s);
+  clock.advance(FRESH_MS + 300);
+  last = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
+  oneRead(last, 'first drawing past FRESH_MS');
+  await drainUnheld(s, srv);
+  last = await drawingsOfOneRead(en, s, 'after FRESH_MS + 300', 5, { srv, clock, stepMs: 20 });
+  assert.equal(reads(s), beforePast + 1, 're-read past FRESH_MS');
+  shows(last, CA, 'after a drawing past FRESH_MS');
 
   // The state of a panel_change answer, with every panel_state held back, so
   // that only the change's answer can show the move.
-  moveTo(srv, CA);
+  moveTo(srv, CB);
   srv.hold.panel_state = Infinity;
+  const changesBeforeFirst = s.callsOf('panel_change').length;
   fire(buttonsOf(last)[`at-once:${CODE_F}`]);
-  const deadline = Date.now() + 1000;
-  while (s.callsOf('panel_change').length === 0 && Date.now() < deadline) await pause(5);
-  await pause(40);
+  await srv.waitForCall('panel_change', changesBeforeFirst + 1);
+  await drainUnheld(s, srv);
   assert.equal(s.callsOf('panel_change').length, 1, 'set-up: the change was made');
-  last = await drawingsOfOneRead(en, s, 'after a panel_change');
-  shows(last, CA, 'the state of the panel_change answer');
+  last = await drawingsOfOneRead(en, s, 'after a panel_change', 5, { srv, clock, stepMs: 20 });
+  shows(last, CB, 'the state of the panel_change answer');
   srv.hold.panel_state = 0;
   srv.releaseAll();
-  await en.idle(s);
-  last = await drawPane(en, s);
+  await drainUnheld(s, srv);
+  last = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
 
-  // A late reply: a Refresh that read CB, superseded by a change whose state
-  // has CA, answers after the change.
-  moveTo(srv, CB);
+  // A late reply: a Refresh that read CA, superseded by a change whose state
+  // has CB, answers after the change.
+  moveTo(srv, CA);
   srv.hold.panel_state = 1;
   fire(buttonsOf(last).refresh ?? buttonsOf(drawn).refresh);
-  await pause(40);
-  assert.equal(srv.held.length, 1, 'set-up: a Refresh in flight that read CB');
-  moveTo(srv, CA);
+  await srv.waitForHeld('panel_state', 1);
+  assert.equal(srv.held.length, 1, 'set-up: a Refresh in flight that read CA');
+  moveTo(srv, CB);
   const change = buttonsOf(last)[`ask:${CODE_F}`] ?? buttonsOf(last)[`at-once:${CODE_F}`];
   assert.ok(change, `set-up: a friend control: ${Object.keys(buttonsOf(last))}`);
   const changes = s.callsOf('panel_change').length;
   fire(change);
-  const until2 = Date.now() + 1000;
-  while (s.callsOf('panel_change').length === changes && Date.now() < until2) await pause(5);
-  await pause(40);
+  await srv.waitForCall('panel_change', changes + 1);
+  await drainUnheld(s, srv);
   assert.equal(s.callsOf('panel_change').length, changes + 1, 'set-up: the change was made while the Refresh was held');
   srv.release('panel_state');
-  const released = Date.now();
-  await en.idle(s);
-  last = await drawingsOfOneRead(en, s, 'after the late reply');
-  shows(last, CA, 'after the late reply: the change\'s state holds');
-  assert.ok(Date.now() - released < FRESH_MS / 2, 'set-up: the drawings stayed well inside FRESH_MS');
+  const released = clock.now();
+  await drainUnheld(s, srv);
+  last = await drawingsOfOneRead(en, s, 'after the late reply', 5, { srv, clock, stepMs: 20 });
+  shows(last, CB, 'after the late reply: the change\'s state holds');
+  assert.ok(clock.now() - released < FRESH_MS / 2, 'set-up: the drawings stayed well inside FRESH_MS');
 });
 
 // ============================================================ 3. the link only with the switch on
@@ -283,8 +522,8 @@ for (const [label, row, linked] of [
   ['press true with an empty link', { press: true, link: '' }, false],
   ['press true with a link', { press: true, link: LINKS[CA] }, true],
 ]) {
-  test(`3. the link only with the switch on: ${label} → ${linked ? 'a Link with that href' : 'text'}`, async () => {
-    const { drawn } = await opened(stub(stateOf(CA, row)));
+  test(`3. the link only with the switch on: ${label} → ${linked ? 'a Link with that href' : 'text'}`, async (t) => {
+    const { drawn } = await opened(t, stub(stateOf(CA, row)));
     const r = rowOf(drawn);
     assert.ok(r, `the kq/home row is shown: ${linesOf(drawn).join(' | ')}`);
     assert.deepEqual(holdersIn(r.text), [CA], `the row names its holder: ${r.text}`);
@@ -300,19 +539,19 @@ for (const [label, row, linked] of [
 
 // ============================================================ 4. re-read while open
 
-test('4. re-read while open: the mod starts one timer of PANE_REREAD_MS; after a move in the server a tick makes one panel_state call and the pane shows chat B and its link with no press of Refresh', async () => {
-  const { mod, en, s, srv, drawn } = await opened();
+test('4. re-read while open: the mod starts one timer of PANE_REREAD_MS; after a move in the server a tick makes one panel_state call and the pane shows chat B and its link with no press of Refresh', async (t) => {
+  const { mod, en, s, srv, clock, drawn } = await opened(t);
   shows(drawn, CA, 'set-up');
   const live = s.liveTimers();
-  assert.equal(live.length, 1, `one live timer once the pane is open: ${JSON.stringify(s.timers.map((t) => t.ms))}`);
+  assert.equal(live.length, 1, `one live timer once the pane is open: ${JSON.stringify(s.timers.map((tm) => tm.ms))}`);
   assert.equal(live[0].ms, mod.PANE_REREAD_MS, 'every PANE_REREAD_MS');
   assert.equal(live[0].ms, 5000);
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   moveTo(srv, CB);
   const before = reads(s);
   const redraws = s.invalidated;
-  en.tick(s);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  await drainUnheld(s, srv);
   assert.equal(reads(s), before + 1, 'one panel_state call at the tick');
   assert.ok(s.invalidated > redraws, 'the mod asks for a redraw after the tick\'s read');
   const after = await drawPane(en, s);
@@ -323,92 +562,92 @@ test('4. re-read while open: the mod starts one timer of PANE_REREAD_MS; after a
 
 // ============================================================ 5. not shown
 
-test('5. not shown: with the pane listed but not shown, a tick calls nothing; once it is shown again, a tick reads', async () => {
-  const { en, s } = await opened();
+test('5. not shown: with the pane listed but not shown, a tick calls nothing; once it is shown again, a tick reads', async (t) => {
+  const { en, s, srv, clock } = await opened(t);
   assert.equal(s.liveTimers().length, 1, 'set-up: the timer runs');
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   s.showPane(PANE, false);
   const calls = s.calls.length;
-  en.tick(s);
-  await pause(60);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  clock.advance(60);
+  await drainUnheld(s, srv);
   assert.equal(s.calls.length, calls, `a tick while the pane is not shown calls nothing: ${JSON.stringify(s.calls.slice(calls))}`);
   s.showPane(PANE, true);
   assert.equal(s.liveTimers().length, 1, 'the timer still runs: the pane is still listed');
-  en.tick(s);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  await drainUnheld(s, srv);
   assert.equal(s.calls.length, calls + 1, 'a tick once it is shown again reads panel_state once');
   assert.equal(s.calls.at(-1).tool, 'panel_state');
 });
 
 // ============================================================ 6. closed
 
-test('6. closed: after ui.close of the pane (passed on, the pane is gone) the timer is cancelled and a tick calls nothing; drawing or opening the pane again starts exactly one timer', async () => {
-  const { en, s } = await opened();
+test('6. closed: after ui.close of the pane (passed on, the pane is gone) the timer is cancelled and a tick calls nothing; drawing or opening the pane again starts exactly one timer', async (t) => {
+  const { en, s, srv, clock } = await opened(t);
   assert.equal(s.liveTimers().length, 1, 'set-up: the timer runs');
   const { e, out } = await en.close(s, PANE);
   assert.ok(isPassed(out), 'ui.close is passed on');
   assert.equal(out.e, e, 'with the same e');
   assert.ok(!s.panes.some((p) => p.id === PANE), 'the pane is gone');
   assert.equal(s.liveTimers().length, 0, 'the timer is cancelled');
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   const calls = s.calls.length;
   // The clock fires no cancelled timer; one that fired late anyway finds the
   // pane gone and reads nothing.
-  for (const t of s.timers) {
+  for (const timer of s.timers) {
     try {
-      await t.fn(); // even a cancelled timer that fired late reads nothing
+      await timer.fn(); // even a cancelled timer that fired late reads nothing
     } catch {
       // a late timer may throw; what counts is that it calls nothing
     }
   }
-  en.tick(s);
-  await pause(60);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  clock.advance(60);
+  await drainUnheld(s, srv);
   assert.deepEqual(s.calls.slice(calls), [], 'nothing is called after the close');
 
   // Drawn again: exactly one new timer.
   const made = s.timers.length;
-  await settledPane(en, s);
+  await settledPane(en, s, srv);
   assert.equal(s.liveTimers().length, 1, 'one live timer after the pane is drawn again');
   assert.equal(s.timers.length, made + 1, 'exactly one timer started');
 
   // Closed and opened again from the button: one timer.
   await en.close(s, PANE);
   assert.equal(s.liveTimers().length, 0, 'set-up: cancelled again');
-  const band = await above(en, s);
-  await press(en, s, buttonsOf(band).heyfleet);
-  await settledPane(en, s);
+  const band = await above(en, s, srv);
+  await pressBtn(s, buttonsOf(band).heyfleet, srv);
+  await settledPane(en, s, srv);
   assert.equal(s.liveTimers().length, 1, 'one live timer after the pane is opened again');
 });
 
-test('6. closed without the event reaching the mod: when the pane is no longer listed, the next tick cancels the timer and reads nothing', async () => {
-  const { en, s } = await opened();
+test('6. closed without the event reaching the mod: when the pane is no longer listed, the next tick cancels the timer and reads nothing', async (t) => {
+  const { en, s, srv, clock } = await opened(t);
   assert.equal(s.liveTimers().length, 1, 'set-up: the timer runs');
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   s.dropPane(PANE);
   const calls = s.calls.length;
-  en.tick(s);
-  await pause(60);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  clock.advance(60);
+  await drainUnheld(s, srv);
   assert.deepEqual(s.calls.slice(calls), [], 'the tick calls nothing');
   assert.equal(s.liveTimers().length, 0, 'the tick cancelled the timer');
 });
 
 // ============================================================ 7. one timer
 
-test('7. one timer: many drawings of the pane and the band and two openings leave one live timer', async () => {
-  const { en, s } = await opened();
-  const band = await above(en, s);
-  await press(en, s, buttonsOf(band).heyfleet);
+test('7. one timer: many drawings of the pane and the band and two openings leave one live timer', async (t) => {
+  const { en, s, srv } = await opened(t);
+  const band = await above(en, s, srv);
+  await pressBtn(s, buttonsOf(band).heyfleet, srv);
   for (let i = 0; i < 20; i += 1) {
     await drawPane(en, s);
     await en.render(s, 'AbovePrompt', BAND);
-    await pause(5);
+    await drainTurns(2);
   }
-  await settledPane(en, s);
-  await press(en, s, buttonsOf(await above(en, s)).heyfleet);
-  await settledPane(en, s);
+  await settledPane(en, s, srv);
+  await pressBtn(s, buttonsOf(await above(en, s, srv)).heyfleet, srv);
+  await settledPane(en, s, srv);
   assert.equal(s.liveTimers().length, 1, `one live timer: ${s.timers.length} made, ${s.liveTimers().length} live`);
 });
 
@@ -419,60 +658,78 @@ for (const [label, env, mode] of [
   ['in the desktop app with panel_state rejected', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, 'reject'],
   ['in the desktop app with panel_state answering isError "unknown tool"', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, 'unknown'],
 ]) {
-  test(`8. off ${label}: no timer is made, however the pane and the band are drawn`, async () => {
+  test(`8. off ${label}: no timer is made, however the pane and the band are drawn`, async (t) => {
+    const clock = useClock(t);
     const srv = stub();
     srv.mode = mode;
     const en = await engine({ answer: srv.answer });
-    const s = en.session({ id: CA, env });
+    const s = installFakeAfter(en.session({ id: CA, env }), clock);
+    t.after(() => {
+      srv.releaseAll();
+      s.cancelAllAfter();
+    });
     for (let i = 0; i < 4; i += 1) {
       assert.ok(isPassed(await en.render(s, 'AbovePrompt', BAND)), 'the band passes');
       assert.ok(isPassed(await drawPane(en, s)), 'the pane passes');
-      await pause(30);
+      await drainUnheld(s, srv);
     }
-    await en.idle(s);
-    await en.settled(s, 'Pane', {}, { requestId: PANE }, 300);
+    await drainUnheld(s, srv);
+    await settledPane(en, s, srv);
     assert.equal(s.timers.length, 0, '$.clock.every was never called');
   });
 }
 
 // ============================================================ 9. order
 
-test('9. order: a tick while a panel_change is held calls no panel_state until the change answers; a tick while a panel_state is in flight makes no second one', async () => {
-  const { en, s, srv, drawn } = await opened();
-  await sleep(STALE);
+test('9. order: a tick while a panel_change is held calls no panel_state until the change answers; a tick while a panel_state is in flight makes no second one', async (t) => {
+  const { en, s, srv, clock, drawn } = await opened(t);
+  clock.advance(FRESH_MS);
   srv.hold.panel_change = 1;
   fire(buttonsOf(drawn)[`at-once:${CODE_F}`]);
-  await pause(40);
+  await srv.waitForHeld('panel_change', 1);
   assert.equal(s.callsOf('panel_change').length, 1, 'set-up: a change in flight');
   const during = reads(s);
   en.tick(s);
-  await pause(80);
+  clock.advance(80);
+  await drainUnheld(s, srv);
   assert.equal(reads(s), during, 'no panel_state while the change runs');
   srv.release('panel_change');
-  await en.idle(s);
+  await drainUnheld(s, srv);
   assert.ok(reads(s) <= during + 1, `at most one panel_state after the change: ${reads(s) - during}`);
 
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   srv.hold.panel_state = 1;
   const before = reads(s);
   en.tick(s);
-  await pause(40);
+  await srv.waitForHeld('panel_state', 1);
   assert.equal(reads(s), before + 1, 'set-up: the tick reads panel_state, held');
   en.tick(s);
-  await pause(20);
+  clock.advance(20);
+  await drainUnheld(s, srv);
   en.tick(s);
-  await drawPane(en, s);
-  await pause(40);
+  const heldDraw = trackPromise(drawPane(en, s));
+  // Let drawPane schedule its LOOK_WAIT_MS timer before advancing fake time.
+  await drainUnheld(s, srv);
+  clock.advance(40);
+  await drainUnheld(s, srv);
   assert.equal(reads(s), before + 1, 'no second panel_state while one is in flight');
+  assert.equal(heldDraw.settled, false, 'set-up: drawPane waits on the held read before LOOK_WAIT_MS');
+  // Verify the held pane render finishes on fake LOOK_WAIT_MS expiry before releasing.
+  clock.advance(LOOK_WAIT_MS - 40);
+  await waitForSettled(heldDraw, 'held pane draw at LOOK_WAIT_MS');
+  assert.equal(srv.held.length, 1, 'pane draw returned on LOOK_WAIT_MS expiry while panel_state is still held');
+  clock.advance(40);
+  await drainUnheld(s, srv);
+  assert.equal(reads(s), before + 1, 'no second panel_state at or after LOOK_WAIT_MS expiry while one is in flight');
   srv.release('panel_state');
-  await en.idle(s);
+  await drainUnheld(s, srv);
   assert.ok(reads(s) <= before + 2, `no run of reads after it: ${reads(s) - before}`);
 });
 
 // ============================================================ 10. another pane
 
-test('10. ui.close of another id passes on unchanged and leaves the timer running', async () => {
-  const { en, s } = await opened();
+test('10. ui.close of another id passes on unchanged and leaves the timer running', async (t) => {
+  const { en, s, srv, clock } = await opened(t);
   s.addPane('other-pane');
   const { e, out } = await en.close(s, 'other-pane', 'user');
   assert.ok(isPassed(out), 'passed on');
@@ -481,10 +738,10 @@ test('10. ui.close of another id passes on unchanged and leaves the timer runnin
   assert.ok(!s.panes.some((p) => p.id === 'other-pane'), 'the other pane closed');
   assert.ok(s.panes.some((p) => p.id === PANE), 'the Heyfleet pane is still open');
   assert.equal(s.liveTimers().length, 1, 'the timer runs');
-  await sleep(STALE);
+  clock.advance(FRESH_MS);
   const before = reads(s);
-  en.tick(s);
-  await en.idle(s);
+  await Promise.allSettled(en.tick(s));
+  await drainUnheld(s, srv);
   assert.equal(reads(s), before + 1, 'a tick still reads');
 });
 
@@ -495,11 +752,12 @@ const C1 = '5f0c2a1e-0000-4000-8000-0000000000c1';
 const C2 = '5f0c2a1e-0000-4000-8000-0000000000c2';
 
 test('2 with the real tool server, the press switched off as shipped: the rows are text, and after a move a tick shows the new holder with no Link and no press of Refresh', { timeout: 120_000, skip: SKIP }, async (t) => {
+  const clock = useClock(t);
   const h = connectHome(t);
   await h.installAll('claude-code', 'codex');
   h.befriend('claude-code', 'codex');
   h.withStore('claude-code', (store) => {
-    assert.equal(setChat(store, { chat: C1, bot: 'kq', now: Date.now() - HOUR }).status, 'set');
+    assert.equal(setChat(store, { chat: C1, bot: 'kq', now: clock.now() - HOUR }).status, 'set');
     writeClaudeChat(store, C1, { pid: 4242, local: 'local_ab12-cd' });
     writeClaudeChat(store, C2, { pid: 4243, local: 'local_ef34-gh' });
   });
@@ -509,32 +767,56 @@ test('2 with the real tool server, the press switched off as shipped: the rows a
     harness: 'claude-code', home: h.home, input, output, pubsub: h.mail.client('cc-reread'), tokens: h.tokens, certs,
     mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs: 300, choice: true,
   });
-  t.after(async () => {
+  let closed = false;
+  const closeServer = async () => {
+    if (closed) return;
+    closed = true;
     client.end();
     await within(server.closed, 10_000, 'the claude-code tool server to close');
-  });
-  await client.initialize();
-  const en = await engine({
-    answer: async (tool, args, { server: name }) => {
-      if (name !== SERVER) throw new Error(`no server ${name}`);
-      return client.call(tool, args ?? {});
-    },
-  });
-  const s = en.session({ id: C1 });
-  const drawn = await openPane(en, s);
-  const lines = linesOf(drawn);
-  assert.ok(lines.some((l) => l.includes(`kq/home — chat ${C1}`)), `the row names chat 1:\n${lines.join('\n')}`);
-  assert.deepEqual(linksOf(drawn), [], 'no Link with the switch off');
+  };
+  // Register on h.s so teardown runs LIFO before h.home is removed even on failure.
+  h.s.onCleanup(closeServer);
 
-  h.withStore('claude-code', (store) => assert.equal(setChat(store, { chat: C2, bot: 'kq', now: Date.now() }).status, 'set'));
-  await sleep(STALE);
-  const before = reads(s);
-  en.tick(s);
-  await en.idle(s);
-  assert.equal(reads(s), before + 1, 'the tick read the panel');
-  const after = await drawPane(en, s);
-  const now = linesOf(after);
-  assert.ok(now.some((l) => l.includes(`kq/home — chat ${C2}`)), `the row names chat 2 with no Refresh:\n${now.join('\n')}`);
-  assert.ok(!now.some((l) => l.includes(`kq/home — chat ${C1}`)), 'and no longer chat 1');
-  assert.deepEqual(linksOf(after), [], 'still no Link');
+  const inFlight = new Set();
+  let s;
+  try {
+    await client.initialize();
+    const en = await engine({
+      answer: async (tool, args, { server: name }) => {
+        if (name !== SERVER) throw new Error(`no server ${name}`);
+        const call = client.call(tool, args ?? {});
+        inFlight.add(call);
+        try {
+          return await call;
+        } finally {
+          inFlight.delete(call);
+        }
+      },
+    });
+    s = installFakeAfter(en.session({ id: C1 }), clock);
+    const band = await drainRealSettled(en, s, inFlight, 'AbovePrompt', BAND);
+    assert.ok(buttonsOf(band).heyfleet, `set-up: the button above the prompt: ${JSON.stringify(band).slice(0, 200)}`);
+    await buttonsOf(band).heyfleet.onPress({ surface: 'desktop' });
+    await drainRealCalls(s, inFlight);
+    assert.ok(s.panes.some((p) => p.id === PANE && p.isShown), `set-up: the pane ${PANE} is open: ${JSON.stringify(s.opened)}`);
+    const drawn = await drainRealSettled(en, s, inFlight, 'Pane', {}, { requestId: PANE });
+    const lines = linesOf(drawn);
+    assert.ok(lines.some((l) => l.includes(`kq/home — chat ${C1}`)), `the row names chat 1:\n${lines.join('\n')}`);
+    assert.deepEqual(linksOf(drawn), [], 'no Link with the switch off');
+
+    h.withStore('claude-code', (store) => assert.equal(setChat(store, { chat: C2, bot: 'kq', now: clock.now() }).status, 'set'));
+    clock.advance(FRESH_MS + 300);
+    const before = reads(s);
+    await Promise.allSettled(en.tick(s));
+    await drainRealCalls(s, inFlight);
+    assert.equal(reads(s), before + 1, 'the tick read the panel');
+    const after = await drawPane(en, s);
+    const now = linesOf(after);
+    assert.ok(now.some((l) => l.includes(`kq/home — chat ${C2}`)), `the row names chat 2 with no Refresh:\n${now.join('\n')}`);
+    assert.ok(!now.some((l) => l.includes(`kq/home — chat ${C1}`)), 'and no longer chat 1');
+    assert.deepEqual(linksOf(after), [], 'still no Link');
+  } finally {
+    s?.cancelAllAfter();
+    await closeServer();
+  }
 });
