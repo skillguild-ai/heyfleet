@@ -31,11 +31,17 @@ function startBin(t, s, name, opts) {
   return child;
 }
 
-// Waits until `child` records itself as the active waiter for `chat`, stopping
-// immediately if the child exits early instead of polling until timeout (2026-12-31).
-async function waitForArmed(db, chat, child, what) {
+// Waits until `child` writes a new waiter record for `chat`, stopping
+// immediately if the child exits early OR records a wrong PID instead of
+// polling until timeout (2026-12-31).
+async function waitForArmed(db, chat, child, what, { previous = null } = {}) {
   await waitFor(
-    () => readClaudeWaiter(db.store, chat)?.pid === child.proc.pid || child.proc.exitCode !== null || child.proc.signalCode !== null,
+    () => {
+      if (child.proc.exitCode !== null || child.proc.signalCode !== null) return true;
+      const record = readClaudeWaiter(db.store, chat);
+      if (!record) return false;
+      return previous === null || record.pid !== previous.pid || record.until !== previous.until;
+    },
     { timeoutMs: 10_000, what },
   );
   assert.equal(child.proc.exitCode, null, `${what}: waiter exited early with code ${child.proc.exitCode} (stderr: ${child.stderr})`);
@@ -177,8 +183,9 @@ test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // One session for all three: only a session with an identity gets a
     // waiter.
+    const previous = readClaudeWaiter(db.store, 'chat-sig');
     const child = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
-    await waitForArmed(db, 'chat-sig', child, `${signal}: the waiter to arm`);
+    await waitForArmed(db, 'chat-sig', child, `${signal}: the waiter to arm`, { previous });
     child.proc.kill(signal);
     const r = await within(child.done, 5000, `scripts/waiter.js to exit on ${signal}`);
     assert.deepEqual({ code: r.code, signal: r.signal }, { code: 0, signal: null }, `${signal}; stderr: ${r.stderr}`);
@@ -188,8 +195,9 @@ test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 
 
 test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 0 at once while the first lives, and the first still wakes', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-pile');
+  const previous = readClaudeWaiter(db.store, 'chat-pile');
   const first = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-pile', ctx.home) });
-  await waitForArmed(db, 'chat-pile', first, 'the first waiter to arm');
+  await waitForArmed(db, 'chat-pile', first, 'the first waiter to arm', { previous });
   const second = await within(startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-pile', ctx.home) }).done, 10_000, 'the second waiter to exit at once');
   assert.deepEqual({ code: second.code, stderr: second.stderr }, { code: 0, stderr: '' });
   assert.equal(first.proc.exitCode, null, 'the first waiter still waits');
@@ -202,13 +210,15 @@ test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 
 
 test('scripts/waiter.js on: a waiter that was killed (SIGKILL) does not block the next one', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-kill');
+  const beforeFirst = readClaudeWaiter(db.store, 'chat-kill');
   const first = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
-  await waitForArmed(db, 'chat-kill', first, 'the first waiter to arm');
+  await waitForArmed(db, 'chat-kill', first, 'the first waiter to arm', { previous: beforeFirst });
   first.proc.kill('SIGKILL');
   await within(first.exited, 5000, 'the first waiter to die');
-  assert.equal(readClaudeWaiter(db.store, 'chat-kill')?.pid, first.proc.pid, 'the dead waiter left its record behind');
+  const deadRecord = readClaudeWaiter(db.store, 'chat-kill');
+  assert.equal(deadRecord?.pid, first.proc.pid, 'the dead waiter left its record behind');
   const second = startBin(t, ctx.s, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
-  await waitForArmed(db, 'chat-kill', second, 'the second waiter to arm');
+  await waitForArmed(db, 'chat-kill', second, 'the second waiter to arm', { previous: deadRecord });
   await db.put({ wake: true });
   const r = await within(second.done, 10_000, 'the second waiter to wake');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);

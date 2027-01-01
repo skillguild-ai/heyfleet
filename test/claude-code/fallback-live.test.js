@@ -19,9 +19,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readClaudeWaiter } from '../../core/chats.js';
 import {
-  plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile,
+  plugin, makeHome, holdStore, startServer, envOf, childEnv, ON_ENV, storeFile,
   promptInput, stopInput, promptHint, hintText,
-  textAs, identityOf, whoamiAs, PREFIX,
+  textAs, identityOf, whoamiAs, PREFIX, runBin, within,
   turnsUntil, advance, follow, DAY, MINUTE,
 } from './helpers.js';
 
@@ -34,9 +34,21 @@ const BASE_TIME = Date.UTC(2026, 11, 30);
 const BUSY_TIMEOUT = 5000; // store default PRAGMA busy_timeout (docs/design.md)
 const T = { timeout: 25_000 };
 
-async function world(t, opts = {}) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: BASE_TIME });
-  const ctx = makeHome(t, { prefix: 'issue57-cc-', base: BASE_TIME, ...opts });
+// Spawns a scripts/ entry point and registers its kill+reap on the scratch
+// folder's LIFO cleanup so children are gone before fs.rmSync runs (2026-12-31).
+function startBin(t, s, name, opts) {
+  const child = runBin(t, name, opts);
+  s.onCleanup(async () => {
+    if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill('SIGKILL');
+    await child.exited;
+  });
+  return child;
+}
+
+async function world(t, { mockTimers = true, ...opts } = {}) {
+  if (mockTimers) t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: BASE_TIME });
+  const base = mockTimers ? BASE_TIME : Date.now();
+  const ctx = makeHome(t, { prefix: 'issue57-cc-', base, ...opts });
   const db = holdStore(ctx);
   const srv = await startServer(ctx);
   ctx.s.onCleanup(() => srv.end());
@@ -97,7 +109,7 @@ test('Claude Code: unknown name routes to main/home by default (not helper/home)
   assert.equal(wMain.error, undefined);
   assert.deepEqual(wMain.value, { code: 2, stderr: `${hintText('main', 1)}\n` });
   assert.ok(await turnsUntil(() => readClaudeWaiter(db.store, 'chat-helper')?.pid === W2), 'helper/home waiter armed');
-  await advance(t, 5 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 260, FAST.pollMs);
   assert.equal(wHelper.settled, false, 'helper/home waiter does not wake');
   assert.equal(await prompt('chat-helper'), '', 'helper/home gets no hint');
 
@@ -119,7 +131,7 @@ test('Claude Code: config.json fallback "helper" routes unknown name to helper/h
   assert.equal(wHelper.error, undefined);
   assert.deepEqual(wHelper.value, { code: 2, stderr: `${hintText('helper', 1)}\n` });
   assert.ok(await turnsUntil(() => readClaudeWaiter(db.store, 'chat-main')?.pid === W2), 'main/home waiter armed');
-  await advance(t, 5 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 260, FAST.pollMs);
   assert.equal(wMain.settled, false, 'main/home waiter does not wake');
   assert.equal(await prompt('chat-main'), '', 'main/home gets no hint');
 
@@ -146,7 +158,7 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
     ),
     'all three waiters armed',
   );
-  await advance(t, 2 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 200, FAST.pollMs);
   assert.equal(wTriage.settled, false, 'triage/home waiter waiting');
   assert.equal(wOps.settled, false, 'ops/home waiter waiting');
   assert.equal(wIntake.settled, false, 'intake/home waiter waiting');
@@ -157,7 +169,9 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
   assert.equal(wTriage.settled, true, 'triage/home waiter woke');
   assert.equal(wTriage.error, undefined);
   assert.deepEqual(wTriage.value, { code: 2, stderr: `${hintText('triage', 1)}\n` });
-  await advance(t, 4 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 260, FAST.pollMs);
+  assert.equal(wOps.settled, false, 'ops/home waiter stays waiting');
+  await advance(t, 200, FAST.pollMs);
   assert.equal(wOps.settled, false, 'ops/home waiter stays waiting');
   assert.equal(wIntake.settled, false, 'intake/home waiter stays waiting');
   assert.equal(await prompt('chat-ops'), '', 'ops/home gets no hint');
@@ -178,7 +192,7 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
   writeConfig(ctx, { fallback: 'intake' });
   const wTriage2 = follow(waiter('chat-triage', W1));
   assert.ok(await turnsUntil(() => readClaudeWaiter(db.store, 'chat-triage')?.pid === W1), 'triage/home waiter re-armed');
-  await advance(t, 2 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 200, FAST.pollMs);
   assert.equal(wTriage2.settled, false, 'triage/home waiter re-armed and waiting');
 
   const body2 = 'BODY-phase-2-intake';
@@ -187,7 +201,9 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
   assert.equal(wIntake.settled, true, 'intake/home waiter woke');
   assert.equal(wIntake.error, undefined);
   assert.deepEqual(wIntake.value, { code: 2, stderr: `${hintText('intake', 1)}\n` });
-  await advance(t, 4 * FAST.pollMs, FAST.pollMs);
+  await advance(t, 260, FAST.pollMs);
+  assert.equal(wTriage2.settled, false, 'triage/home waiter does not wake');
+  await advance(t, 200, FAST.pollMs);
   assert.equal(wTriage2.settled, false, 'triage/home waiter does not wake');
   assert.equal(wOps.settled, false, 'ops/home waiter does not wake');
   assert.equal(await prompt('chat-triage'), '', 'triage/home gets no hint');
@@ -209,9 +225,11 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
 
 // Claude Code promptHook reads config.json fallback UNDER the SQLite write
 // lock (BEGIN IMMEDIATE), so a config rewrite while another connection holds
-// the write lock is observed once promptHook acquires it (2026-12-31).
+// the write lock is observed once promptHook acquires it; also verifies the
+// scripts/prompt.js subprocess seam with input.cwd ('/') distinct from HOME
+// (2026-12-31).
 test('Claude Code prompt hook reads fallback under the SQLite write lock: config change while waiting gives chat-ops no hint and chat-triage the hint', T, async (t) => {
-  const { ctx, srv, db, prompt, put } = await world(t, { config: { fallback: 'ops' } });
+  const { ctx, srv, db, prompt, put } = await world(t, { config: { fallback: 'ops' }, mockTimers: false });
   await whoamiAs(ctx, srv, 'chat-ops', 'ops');
   await whoamiAs(ctx, srv, 'chat-triage', 'triage');
   await put({ bot: 'kx', wake: false, body: 'BODY-lock-race' });
@@ -296,4 +314,25 @@ test('Claude Code prompt hook reads fallback under the SQLite write lock: config
     transactions.every((ms) => ms === BUSY_TIMEOUT),
     `every BEGIN IMMEDIATE transaction used PRAGMA busy_timeout = ${BUSY_TIMEOUT} (got ${JSON.stringify(transactions)})`,
   );
+
+  // Also verify the real scripts/prompt.js subprocess seam with input.cwd ('/')
+  // distinct from scratch HOME while config.json holds { fallback: 'triage' }.
+  assert.ok((await textAs(ctx, srv, 'chat-triage', 'inbox', {})).includes('BODY-lock-race'));
+  await put({ bot: 'ky', wake: false, body: 'BODY-lock-script' });
+  const env = childEnv(ctx.home, ON_ENV);
+  const opsProcOut = await within(
+    startBin(t, ctx.s, 'prompt', { env, input: promptInput('chat-ops') }).done,
+    10_000,
+    'chat-ops scripts/prompt.js',
+  );
+  assert.equal(opsProcOut.code, 0, `stderr: ${opsProcOut.stderr}`);
+  assert.equal(opsProcOut.stdout, '', `chat-ops scripts/prompt.js must get no hint: ${opsProcOut.stdout}`);
+
+  const triageProcOut = await within(
+    startBin(t, ctx.s, 'prompt', { env, input: promptInput('chat-triage') }).done,
+    10_000,
+    'chat-triage scripts/prompt.js',
+  );
+  assert.equal(triageProcOut.code, 0, `stderr: ${triageProcOut.stderr}`);
+  assert.equal(triageProcOut.stdout.trim(), promptHint('triage', 1));
 });
