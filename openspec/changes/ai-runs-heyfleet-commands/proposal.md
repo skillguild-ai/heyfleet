@@ -1,0 +1,30 @@
+## Why
+
+Heyfleet already lets AI agents send notices, hand over jobs, connect same-machine apps, open panels, and follow `docs/agent-setup.md` for setup. Yet several specs, tool answers, status bar tooltips, diagnostic texts, and READMEs still tell human users to open a terminal and type commands (`heyfleet setup`, `heyfleet doctor`, `heyfleet rotate`, `npm install`, `chmod`, and plugin CLI installs).
+
+On 2026-12-31 the maintainer settled the direction: keeping CLI commands is fine because AI agents can run them on the user's behalf, panels stay simple without extra buttons for setup, status, login, or rotation, and Google sign-in (`gcloud auth login`) stays strictly user-run with the agent giving the user the command to run themselves.
+
+## What Changes
+
+- **Core principle (maintainer, 2026-12-31):** Keep the existing `heyfleet` CLI (`setup`, `doctor`, `rotate`, `connect`) and non-login `gcloud` commands, lift the human-only restriction so an AI agent may run them strictly on an explicit user request (never triggered by an incoming notice or an automatic job; confirming before account-level actions or key rotation), and remove every prompt that orders a human user to type a command in normal use outside the four recorded exceptions.
+- **Strict deletion and local-repair boundaries stay:** Agents never delete a Google Cloud project, topic, or subscription, and never directly read, edit, repair, or delete files in `~/.heyfleet`. Protected local repairs, full removal, and subscription cleanup stay under the user's graphical control without requiring a terminal (Finder/file manager Trash for `~/.heyfleet` or damaged local files after retry fails, Finder/file manager permissions UI for local file rights, and Google Cloud Console for wrong-topic subscriptions; CLI commands stay only as optional terminal/developer reference).
+- **No extra panel UI or new MCP tools (maintainer, 2026-12-31):** Do not add status-check, Google-login, or key-rotation buttons to app panels, and do not add new MCP tools for `setup`, `doctor`, or `rotate`.
+- **Four narrow human command exceptions:** Explicitly record the only cases where a human user may still be asked to type a command:
+  1. GitHub Copilot `/mcp reload` as a last resort after `heyfleet_start_tools` fails, cannot confirm, or cannot load;
+  2. Starting a headless Linux Orca server (`ORCA_SERVE_RUNTIME=electron orca-ide serve`) before Orca or any agent is running;
+  3. OS password elevation (`sudo` or Homebrew), a hard sandbox blocking agent execution, or non-directory local Orca plugin install or update approval (`orca plugin install` or `orca plugin update` with `--approve <fingerprint>`, preferring Orca's plugin directory GUI where no command is needed);
+  4. Google sign-in (`gcloud auth login`), which stays strictly user-run — the agent gives the user the command to run themselves and never runs `gcloud auth login` (`maintainer`, 2026-12-31).
+- **Tool answers, panels, logs, and Orca status bar:** Update `notSetUpText`, duplicate-address `send` refusal (`core/tools.js`), damaged `config.json` / `identity.json` / mailroom diagnostics (`core/problems.js`, `core/tool-server.js`, `core/tools.js`), `connect` diagnostics (`core/connect.js`), `setup`/`doctor`/`rotate` non-login problem messages (`core/setup.js`, `core/rotate.js`), daemon not-set-up logs, and Orca's `setup` and `problem` status bar tooltips (`plugins/orca/worker.mjs`) to guide users to ask their agent (or open the panel / restart the app) in plain words. Keep `core/login.js` (`LOGIN_PROBLEM`), `core/setup.js`'s `run: gcloud auth login`, and Orca's `Google login` tooltip unchanged.
+- **Agent setup guide, skills, and READMEs:** Make `docs/agent-setup.md` self-contained for agents (covering `doctor`, `rotate` with impact confirmation, and plugin/package removal plus graphical Trash guidance for `~/.heyfleet`, while keeping `gcloud auth login` strictly user-run and preserving the strict bans on direct `~/.heyfleet` access, Google deletes, and message- or job-triggered CLI runs), update all five plugin skills with the same rules, and update `README.md`, all five `plugins/*/README.md` files, `PRIVACY.md`, and `docs/design.md` to lead with app plugin directories and asking an AI agent.
+
+## Dropped
+
+- **New panel buttons (dropped by maintainer, 2026-12-31):** No "Check status", "Sign in to Google", or "Rotate keys" buttons in the five app panels.
+- **New MCP tools for CLI administration (dropped by maintainer, 2026-12-31):** No new `doctor`/`status`, `login`, or `rotate` MCP tools; existing CLI commands run by the agent cover status and rotation on explicit user request, while Google sign-in stays strictly user-run (the agent gives the user `gcloud auth login` to run themselves).
+
+## Impact
+
+- **Specs:** Delta specs for `harness-plugins`, `identity-and-friends`, and `message-delivery` (`A Google login that ran out is shown` stays unchanged in `message-delivery`; `chat-views` and `secure-messages` already require no user-typed commands).
+- **Code:** Shared wording and diagnostic updates in `core/{tool-server,tools,problems,connect,setup,rotate,cli}.js` (`core/login.js` stays unchanged), plugin updates in `plugins/orca/{worker.mjs,bin/mailroom.js}`, `plugins/antigravity/sidecars/mailroom/{main.js,start.sh}`, and regenerated copies in `plugins/*/core/` via `npm run build`.
+- **Skills and docs:** `docs/agent-setup.md`, all five `plugins/*/skills/heyfleet/SKILL.md`, `README.md`, all five `plugins/*/README.md`, `PRIVACY.md`, and `docs/design.md`.
+- **Tests:** Red-first tests from a separate test author for every updated message and tooltip, updates to affected existing tests (updating `test/agent-setup.test.js` in step 2 for the missing-topic wording assertions at lines 433 and 471 while preserving the 31-day retention check, and in step 3 only for self-contained commands and line budget while keeping its user-only `gcloud auth login` and safety checks intact), and expanded regression guards (`test/texts-for-jobs.test.js` / link and anchor checks in `test/readme-manifests-issue162.test.js`).
