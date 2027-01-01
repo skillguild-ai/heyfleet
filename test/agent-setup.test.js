@@ -57,12 +57,12 @@ const spansOf = (text) => [...splitFences(text).prose.matchAll(/(`+)((?:.|\n(?!\
 const OWN_PAGES = [readme, ...pages];
 const PAGE_CODE = OWN_PAGES.flatMap((text) => [...splitFences(text).code, ...spansOf(text)]).join('\n');
 
-// The programs that the self-contained guide, README, and plugin pages use,
-// plus safe shell file/inspection commands (never on ~/.heyfleet, which
-// FORBIDDEN blocks).
+// Real programs permitted in the self-contained guide, plus safe shell
+// file/inspection commands (never on ~/.heyfleet, which FORBIDDEN blocks).
+// Kept explicit rather than scraping fenced blocks from READMEs so ```text
+// output examples (such as `friend code: ...`) never pollute PROGRAMS.
 const SHELL = ['ls', 'command', 'echo', 'mkdir', 'cp', 'rsync', 'rm', 'rmdir'];
 const PROGRAMS = new Set([
-  ...OWN_PAGES.flatMap((text) => splitFences(text).code.map((line) => line.split(' ')[0])),
   'heyfleet', 'node', 'brew', 'npm', 'gcloud', 'claude', 'codex', 'agy', 'copilot', 'orca',
   ...SHELL,
 ]);
@@ -834,6 +834,7 @@ describe('the checkers find a bad sample', () => {
     ]) finds(await badHeyfleetCommands(t, sample), wanted);
     clean(await badHeyfleetCommands(t, 'Use `heyfleet setup` and `heyfleet rotate` with `--account <email>`:\n```sh\nheyfleet setup --harness <name> \\\n  --project YOUR_PROJECT\nheyfleet rotate --harness <name>\n```'));
     clean(badOtherCommands('```sh\nbrew install node\nbrew install --cask gcloud-cli\ngcloud services enable pubsub.googleapis.com --project YOUR_PROJECT\ngcloud pubsub topics create messages --project YOUR_PROJECT\ngcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT\ngcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor\nnpm install -g @skillguild/heyfleet\nnpm uninstall -g @skillguild/heyfleet\norca bot tools add "<node-path> $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca\norca bot tools rm heyfleet-orca --bot YOUR_BOT\norca worktree ps\nmkdir -p ~/.gemini/config/plugins\nrsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/\n```'));
+    clean(badOtherCommands('Setup prints `friend code:` and `address:` in prose.'));
     finds(badOtherCommands('```sh\nbrwe install node\n```'), 'brwe');
     finds(badOtherCommands('Run `orca plugin add x`.'), 'orca plugin add');
     finds(badOtherCommands('Run `gcloud services disable x`.'), 'gcloud services disable');
