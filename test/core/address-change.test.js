@@ -49,10 +49,16 @@
 //      - Concurrent setups: emits the note ONLY when this run actually replaced
 //        the on-disk `config.json` with another address.
 //      - Combines cleanly with the note on an unchecked topic (HTTP 403).
+//
+// No real time decides a result: the mailroom and send cases run on a clock
+// that only the test moves (fixtures/held-clock.js), and the setup cases run
+// their commands with no deadline.
 
-import { test, describe } from 'node:test';
+import { test, describe, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { topicsReader, MESSAGES_TOPIC, DIRECTORY_TOPIC } from '../../core/pubsub.js';
 import { startMailroom } from '../../core/mailroom.js';
@@ -73,7 +79,8 @@ import { openStore } from '../../core/store.js';
 import { loadOrCreateIdentity } from '../../core/identity.js';
 import { idText } from '../../core/friends.js';
 import { friendCode } from '../../core/friend-code.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
+import { heldClock, countReads } from './fixtures/held-clock.js';
 import { fakeGoogle } from './helpers/google.js';
 import {
   A,
@@ -98,6 +105,10 @@ import {
 
 const T = { timeout: 30_000 };
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
+// How long a refresh case watches, from its card's due moment, for a Pub/Sub
+// call that must not come after the stop: a call that something queued at the
+// stop with a shorter wait than this runs inside the watch.
+const AFTER_STOP_MS = 320;
 const ADDRESS_A = 'owner/mac-a/codex';
 const ROBOT_A = 'mac-a-msg@example-project.iam.gserviceaccount.com';
 const ROBOT_B = 'mac-b-msg@example-project.iam.gserviceaccount.com';
@@ -121,16 +132,6 @@ const TOKENS = {
     throw new Error('no live Google token in these tests');
   },
 };
-
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
-}
 
 function deferred() {
   let resolve;
@@ -366,6 +367,7 @@ describe('running mailroom stops on person or machine change without republishin
   ]) {
     test(`startMailroom: when ${label} and a real card refresh becomes due, publishes no old-address card, stops Pub/Sub, releases lease, enters standby, and reports quit advice`, T, async (t) => {
       const s = scratch(t, 'issue142-mr-refresh-');
+      const clock = heldClock(t, NOW);
       const initial = writeConfig(s.dir, baseConfig());
       const storeFile = path.join(s.dir, 'store.db');
       const store = openStore(storeFile);
@@ -375,8 +377,7 @@ describe('running mailroom stops on person or machine change without republishin
 
       // Pre-seed store.db with A's card created (CARD_REFRESH_MS - REFRESH_LEAD_MS) ago,
       // matching recordPublishedCard for ADDRESS_A, so the initial refresh check
-      // sees it as fresh and schedules the real card refresh tick for then. A busy
-      // machine must get from here to the change of config.json within this time.
+      // sees it as fresh and schedules the real card refresh tick for then.
       const REFRESH_LEAD_MS = 5000;
       const seededCard = makeSignedCard(A, { address: ADDRESS_A, now: NOW - CARD_REFRESH_MS + REFRESH_LEAD_MS });
       storeCard(store, seededCard);
@@ -395,9 +396,6 @@ describe('running mailroom stops on person or machine change without republishin
       const pubsub = google.client('mailroom-refresh');
       const errors = [];
 
-      const t0 = Date.now();
-      const clock = () => NOW + (Date.now() - t0);
-
       const m = startMailroom({
         store,
         identity: A,
@@ -410,19 +408,23 @@ describe('running mailroom stops on person or machine change without republishin
         directorySubscription: dirSub,
         topics: topicsReader(s.dir, initial),
         certs,
-        clock,
+        clock: () => Date.now(),
         onError: (e) => errors.push(e),
         ...FAST,
-        // Much longer than REFRESH_LEAD_MS so startCardRefresh's own scheduled
-        // tick() fires BEFORE outboxLoop's next poll.
+        // All much longer than REFRESH_LEAD_MS: after its first look no loop
+        // pulls, publishes or reads config.json again before the card is due,
+        // so only startCardRefresh's own scheduled tick() can see the change.
         pollMs: 30_000,
+        retryMs: 30_000,
+        minEmptyGapMs: 30_000,
       });
-      t.after(() => within(m.stop(), 5000, 'mailroom stop').catch(() => {}));
+      s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop', 5000));
 
-      // Wait until mailroom is active and its initial refresh check has run
-      // (seeing the pre-seeded card is fresh and scheduling the refresh).
-      await waitFor(() => m.state === 'active', { timeoutMs: 5000, what: 'mailroom active' });
-      await sleep(30); // let initial later(0) refresh tick complete while card is still fresh
+      // The first pulls and the initial refresh check run (seeing the
+      // pre-seeded card is fresh and scheduling the refresh).
+      await clock.advance(100);
+      assert.equal(m.state, 'active', 'mailroom active');
+      assert.ok(pubsub.pulls >= 2, 'both subscriptions were pulled');
       assert.equal(
         pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length,
         0,
@@ -433,7 +435,7 @@ describe('running mailroom stops on person or machine change without republishin
       // Immediately change config.json (NO m.kick()!).
       writeConfig(s.dir, { ...initial, ...patch });
       if (storeNewerCard) {
-        const newerCard = makeSignedCard(A, { address: newAddress, now: clock() });
+        const newerCard = makeSignedCard(A, { address: newAddress, now: Date.now() });
         storeCard(checkStore, newerCard);
         recordPublishedCard(checkStore, {
           project: PROJECT,
@@ -443,19 +445,17 @@ describe('running mailroom stops on person or machine change without republishin
         });
       }
 
-      // Wait for startCardRefresh's scheduled tick to trigger either
-      // standby+error (right) or a directory publish (the bug) — well
-      // before pollMs (30 s).
-      await waitFor(
-        () =>
-          (m.state === 'standby' && errors.length > 0) ||
-          pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: REFRESH_LEAD_MS + 7000, what: 'scheduled card refresh tick after config change' },
-      );
+      // Up to the last millisecond before the refresh is due, nothing has
+      // looked at the change.
+      const pullsAtChange = pubsub.pulls;
+      await clock.advance(NOW + REFRESH_LEAD_MS - 1 - Date.now());
+      assert.equal(m.state, 'active', 'still active just before the refresh is due');
+      assert.deepEqual(errors, [], 'nothing saw the change before the refresh was due');
+      assert.equal(pubsub.pulls, pullsAtChange, 'no loop pulled before the refresh was due');
 
-      // Ensure we are past the refresh due time before checking published cards.
-      const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-      if (remaining > 0) await sleep(remaining);
+      // The refresh is due now: its tick() sees the change (right) or
+      // publishes a card (the bug).
+      await clock.advance(1);
 
       const publishedCards = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -467,14 +467,18 @@ describe('running mailroom stops on person or machine change without republishin
       );
 
       assert.equal(m.state, 'standby', 'mailroom must enter standby when refresh sees config changed');
-      await waitFor(() => leaseHolder(checkStore) === null, {
-        timeoutMs: 3000,
-        what: 'mailroom to release lease',
-      });
+      assert.equal(leaseHolder(checkStore), null, 'mailroom releases the lease');
 
       const callsAfterStop = pubsub.calls.length;
-      await sleep(200); // spans several retryMs/acquireEveryMs rounds to verify no late publish or pull
+      const configReads = countReads(t, path.join(s.dir, 'config.json'));
+      await clock.advance(AFTER_STOP_MS); // many acquireEveryMs rounds, to verify no late publish or pull
+      assert.ok(configReads() >= 3, `standby rounds ran (config.json read ${configReads()} times)`);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub calls after entering standby');
+      assert.equal(
+        pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length,
+        0,
+        'no card published in standby',
+      );
 
       const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED in onError, got: ${JSON.stringify(errors.map((e) => ({ code: e?.code, msg: e?.message })))}`);
@@ -491,6 +495,7 @@ describe('running mailroom stops on person or machine change without republishin
     ]) {
       await t.test(label, async (st) => {
         const s = scratch(st, 'issue142-mr-miss-');
+        const clock = heldClock(st, NOW);
         const initial = writeConfig(s.dir, baseConfig(startOver));
         const storeFile = path.join(s.dir, 'store.db');
         const store = openStore(storeFile);
@@ -522,23 +527,17 @@ describe('running mailroom stops on person or machine change without republishin
           onError: (e) => errors.push(e),
           ...FAST,
         });
-        st.after(() => within(m.stop(), 5000, 'mailroom stop').catch(() => {}));
+        s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop', 5000));
 
-        await waitFor(
+        await clock.until(
           () => m.state === 'active' && pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length === 1,
-          { timeoutMs: 5000, what: 'initial card published' },
+          'initial card published',
         );
 
         writeConfig(s.dir, { ...initial, ...patch });
 
-        await waitFor(() => m.state === 'standby' && errors.length > 0, {
-          timeoutMs: 3000,
-          what: `${label}: mailroom standby + onError`,
-        });
-        await waitFor(() => leaseHolder(checkStore) === null, {
-          timeoutMs: 3000,
-          what: `${label}: lease released`,
-        });
+        await clock.until(() => m.state === 'standby' && errors.length > 0, `${label}: mailroom standby + onError`);
+        await clock.until(() => leaseHolder(checkStore) === null, `${label}: lease released`);
         const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
         assert.ok(cfgErr, `${label}: expected HEYFLEET_CONFIG_CHANGED`);
         assertRestartMessage(cfgErr.message, { what: label, app: 'Codex', causePattern });
@@ -548,6 +547,7 @@ describe('running mailroom stops on person or machine change without republishin
 
   test('startMailroom: changing machine in config.json stops mailroom on next loop tick even without kick or new stored card', T, async (t) => {
     const s = scratch(t, 'issue142-mr-tick-');
+    const clock = heldClock(t, NOW);
     const initial = writeConfig(s.dir, baseConfig());
     const storeFile = path.join(s.dir, 'store.db');
     const store = openStore(storeFile);
@@ -579,27 +579,23 @@ describe('running mailroom stops on person or machine change without republishin
       onError: (e) => errors.push(e),
       ...FAST,
     });
-    t.after(() => within(m.stop(), 5000, 'mailroom stop').catch(() => {}));
+    s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop', 5000));
 
-    await waitFor(
+    await clock.until(
       () => m.state === 'active' && pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length === 1,
-      { timeoutMs: 5000, what: 'initial card published' },
+      'initial card published',
     );
 
     // Change config.json only (no kick, no new stored card)
     writeConfig(s.dir, { ...initial, machine: 'mac-b' });
 
-    await waitFor(() => m.state === 'standby' && errors.length > 0, {
-      timeoutMs: 3000,
-      what: 'mailroom to enter standby on loop tick',
-    });
-    await waitFor(() => leaseHolder(checkStore) === null, {
-      timeoutMs: 3000,
-      what: 'mailroom to release lease',
-    });
+    await clock.until(() => m.state === 'standby' && errors.length > 0, 'mailroom to enter standby on loop tick');
+    await clock.until(() => leaseHolder(checkStore) === null, 'mailroom to release lease');
 
     const callsAfterStop = pubsub.calls.length;
-    await sleep(200);
+    const configReads = countReads(t, path.join(s.dir, 'config.json'));
+    await clock.advance(200);
+    assert.ok(configReads() >= 3, `standby rounds ran (config.json read ${configReads()} times)`);
     assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub calls after entering standby');
     assert.deepEqual(
       pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).map((p) => readCard(p.messages[0]).address),
@@ -626,6 +622,7 @@ describe('running mailroom stops on person or machine change without republishin
     ]) {
       await t.test(label, async (st) => {
         const s = scratch(st, 'issue142-mr-ok-');
+        const clock = heldClock(st, NOW);
         const initial = writeConfig(s.dir, startCfg);
         const store = openStore(path.join(s.dir, 'store.db'));
         s.onCleanup(() => store.close());
@@ -654,20 +651,14 @@ describe('running mailroom stops on person or machine change without republishin
           onError: (e) => errors.push(e),
           ...FAST,
         });
-        st.after(() => within(m.stop(), 5000, 'mailroom stop').catch(() => {}));
+        s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop', 5000));
 
-        await waitFor(() => m.state === 'active' && pubsub.publishes.length === 1, {
-          timeoutMs: 5000,
-          what: 'mailroom active',
-        });
+        await clock.until(() => m.state === 'active' && pubsub.publishes.length === 1, 'mailroom active');
         const pullsBefore = pubsub.pulls;
         writeConfig(s.dir, updatedCfg);
         m.kick();
 
-        await waitFor(() => pubsub.pulls > pullsBefore + 2, {
-          timeoutMs: 5000,
-          what: 'mailroom continues pulling after harmless config change',
-        });
+        await clock.until(() => pubsub.pulls > pullsBefore + 2, 'mailroom continues pulling after harmless config change');
         assert.equal(m.state, 'active');
         assert.notEqual(leaseHolder(store), null, 'lease stays held');
         assert.deepEqual(errors, [], `expected no errors, got ${JSON.stringify(errors.map((e) => e?.message))}`);
@@ -679,7 +670,9 @@ describe('running mailroom stops on person or machine change without republishin
 // ============================================================ 3. core/tools.js createTools with checkConfig
 
 describe('core/tools.js createTools refuses whoami and send when checkConfig fails', () => {
-  function toolsCtx(t, { startCfg = baseConfig(), address = ADDRESS_A, useCheckConfig = true, submitTimeoutMs = 200 } = {}) {
+  // With no mailroom a send gives up at once (submitTimeoutMs 0): the row
+  // stays queued and nothing is waited for.
+  function toolsCtx(t, { startCfg = baseConfig(), address = ADDRESS_A, useCheckConfig = true, submitTimeoutMs = 0 } = {}) {
     const ctx = setupStore(t, { prefix: 'issue142-tools-', acquire: false });
     const initial = writeConfig(ctx.s.dir, startCfg);
     befriendOn(ctx.store, A, B);
@@ -836,10 +829,18 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
   });
 
   test('harmless config variations and omitted checkConfig keep whoami and send working', T, async (t) => {
-    // Harmless variations with checkConfig
+    // The fake mailroom's interval and the send's wait both run on the held
+    // clock, so submitTimeoutMs is time that only this test moves.
     const ctx = toolsCtx(t, { submitTimeoutMs: 2000 });
-    const h = fakeHolder(ctx.s, ctx.store, async (row) => ({ status: 'published', messageId: row.payload.messageId }));
-    t.after(() => h.stop());
+    const noCheck = toolsCtx(t, { useCheckConfig: false, submitTimeoutMs: 2000 });
+    const clock = heldClock(t, NOW);
+    const publish = async (row) => ({ status: 'published', messageId: row.payload.messageId });
+    fakeHolder(ctx.s, ctx.store, publish);
+    fakeHolder(noCheck.s, noCheck.store, publish);
+    const send = (tools, body) =>
+      clock.finish(tools.send({ to: 'owner/mac-b/codex/kq', body }, { chat: C1 }), `send "${body}"`, 5000);
+
+    // Harmless variations with checkConfig
 
     for (const patch of [
       { person: 'Owner', machine: '  MAC-A  ' },
@@ -849,23 +850,41 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
       const w = await ctx.tools.whoami({ name: 'kq' }, { chat: C1 });
       assert.ok(w.status === 'set' || w.status === 'same', w.text);
       assert.equal(w.address, `${ADDRESS_A}/kq/home`);
-      const s = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'still works' }, { chat: C1 });
+      const s = await send(ctx.tools, 'still works');
       assert.equal(s.status, 'published', s.text);
     }
 
     // Omitting checkConfig leaves behaviour unchanged even if config.json changes
-    const noCheck = toolsCtx(t, { useCheckConfig: false, submitTimeoutMs: 2000 });
-    const hNo = fakeHolder(noCheck.s, noCheck.store, async (row) => ({ status: 'published', messageId: row.payload.messageId }));
-    t.after(() => hNo.stop());
     writeConfig(noCheck.dir, { ...noCheck.initial, machine: 'mac-z' });
     assert.equal((await noCheck.tools.whoami({ name: 'kq' }, { chat: C1 })).status, 'set');
-    assert.equal((await noCheck.tools.send({ to: 'owner/mac-b/codex/kq', body: 'no checkConfig' }, { chat: C1 })).status, 'published');
+    assert.equal((await send(noCheck.tools, 'no checkConfig')).status, 'published');
   });
 });
 
 // ============================================================ 4. core/setup.js & core/cli.js
 
 describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
+  // setup runs the fake gcloud and node under deadlines of real time, which a
+  // loaded machine can pass. These cases are not about a deadline: switch it off.
+  // A child that hangs is then stopped by its case's safety bound (T), and killed
+  // when the cases are done, or it would keep the run from ending.
+  const children = new Set();
+  before(() => {
+    const { execFile } = childProcess;
+    mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+      const child = execFile(file, args, { ...options, timeout: 0 }, callback);
+      children.add(child);
+      child.once('exit', () => children.delete(child));
+      return child;
+    });
+    syncBuiltinESMExports();
+  });
+  after(() => {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    for (const child of children) child.kill('SIGKILL');
+  });
+
   async function cli(w, argv, extra = {}) {
     const stdout = sink();
     const stderr = sink();
@@ -881,7 +900,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
     ];
 
     for (const [label, opts, flags, expectedAddress] of cases) {
-      await t.test(`setup(): ${label}`, async (st) => {
+      await t.test(`setup(): ${label}`, T, async (st) => {
         const w = world(st);
         const first = await setup({ harness: 'codex', ...w.deps() });
         assert.equal(first.ok, true, JSON.stringify(first.problems));
@@ -895,7 +914,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
         assertNoSecrets(deepText(second), label);
       });
 
-      await t.test(`CLI: ${label}`, async (st) => {
+      await t.test(`CLI: ${label}`, T, async (st) => {
         const w = world(st);
         const first = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'main']);
         assert.equal(first.code, 0, first.err);
@@ -917,7 +936,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       ['existing config omitting machine filled in', ['machine']],
       ['existing config omitting both person and machine filled in', ['person', 'machine']],
     ]) {
-      await t.test(label, async (st) => {
+      await t.test(label, T, async (st) => {
         const w = world(st);
         assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
         const cfgFile = path.join(w.dir('codex'), 'config.json');
@@ -934,7 +953,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
 
     // All five harnesses name their own app in setup's restart note
     for (const [harness, app] of Object.entries(APP_BY_HARNESS)) {
-      await t.test(`app name for harness=${harness} (${app})`, async (st) => {
+      await t.test(`app name for harness=${harness} (${app})`, T, async (st) => {
         const w = world(st);
         const node26 = w.fakeNode('node26', 'v26.11.1');
         const envWithNode = { ...w.env, PATH: `${w.bin}:${node26}` };
@@ -955,7 +974,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
   });
 
   test('no restart note on fresh setup, interrupted setup without config.json, Phase 1 failure, repeat same names, or non-address changes', async (t) => {
-    await t.test('interrupted setup (identity.json exists, no config.json yet)', async (st) => {
+    await t.test('interrupted setup (identity.json exists, no config.json yet)', T, async (st) => {
       const w = world(st);
       loadOrCreateIdentity(w.dir('codex'));
       assert.equal(fs.existsSync(path.join(w.dir('codex'), 'config.json')), false);
@@ -964,7 +983,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       assert.deepEqual(r.notes, []);
     });
 
-    await t.test('Phase 1 failure (missing topic 404 or invalid project) while changing --machine/--person emits no restart note', async (st) => {
+    await t.test('Phase 1 failure (missing topic 404 or invalid project) while changing --machine/--person emits no restart note', T, async (st) => {
       const w = world(st);
       assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -984,7 +1003,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       assert.deepEqual(rBad.notes, []);
     });
 
-    await t.test('repeat setup with same person and machine (exact and case/whitespace equivalence in prior config.json)', async (st) => {
+    await t.test('repeat setup with same person and machine (exact and case/whitespace equivalence in prior config.json)', T, async (st) => {
       const w = world(st);
       assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1001,7 +1020,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       assert.deepEqual(equiv.notes, []);
     });
 
-    await t.test('changing only project, fallback, robot, or topics keeps person/machine unchanged and emits no restart note', async (st) => {
+    await t.test('changing only project, fallback, robot, or topics keeps person/machine unchanged and emits no restart note', T, async (st) => {
       const w = world(st);
       assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1019,7 +1038,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
     });
   });
 
-  test('the note on an unchecked topic (HTTP 403) works alongside the address-change restart note in the same run', async (t) => {
+  test('the note on an unchecked topic (HTTP 403) works alongside the address-change restart note in the same run', T, async (t) => {
     const w = world(t);
     assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1039,7 +1058,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
     assertNoSecrets(res.out, 'combined CLI output');
   });
 
-  test('Phase 2 failure after writing config.json still emits the restart note on stderr in CLI', async (t) => {
+  test('Phase 2 failure after writing config.json still emits the restart note on stderr in CLI', T, async (t) => {
     const w = world(t);
     assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1053,7 +1072,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
   });
 
   // Two concurrent setups on an already-set-up identity
-  test('concurrent setups: restart note is emitted only when this run actually replaced config.json with another address', async (t) => {
+  test('concurrent setups: restart note is emitted only when this run actually replaced config.json with another address', T, async (t) => {
     // Helper that pauses Setup 1 on its first Phase 1 getTopic call until released.
     function pausedMakePubSub(baseMakePubSub) {
       const enteredPhase1 = deferred();
@@ -1075,6 +1094,11 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       };
       return { makePubSub, enteredPhase1: enteredPhase1.promise, releasePhase1: releasePhase1.resolve };
     }
+    // Setup 1 has either paused, or ended without ever reaching that call.
+    const assertPaused = async (gate, p1) => {
+      const ended = p1.then(() => false, () => false);
+      assert.ok(await Promise.race([gate.enteredPhase1.then(() => true), ended]), 'Setup 1 paused in Phase 1');
+    };
 
     await t.test('(a) both want machine mac-b: Setup 2 writes config and emits note; Setup 1 sees config matches, does not rewrite, emits no note', async (st) => {
       const w = world(st);
@@ -1085,11 +1109,11 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       let r2;
       let r1;
       try {
-        await within(gate.enteredPhase1, 5000, 'Setup 1 paused in Phase 1');
+        await assertPaused(gate, p1);
         r2 = await setup({ harness: 'codex', ...w.deps(), machine: 'mac-b' });
       } finally {
         gate.releasePhase1();
-        r1 = await within(p1, 5000, 'Setup 1 completion');
+        r1 = await p1;
       }
 
       assert.equal(r2.ok, true, JSON.stringify(r2.problems));
@@ -1117,11 +1141,11 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       let r2;
       let r1;
       try {
-        await within(gate.enteredPhase1, 5000, 'Setup 1 paused in Phase 1');
+        await assertPaused(gate, p1);
         r2 = await setup({ harness: 'codex', ...w.deps(), machine: 'mac-b', fallback: 'main' });
       } finally {
         gate.releasePhase1();
-        r1 = await within(p1, 5000, 'Setup 1 completion');
+        r1 = await p1;
       }
 
       assert.equal(r2.ok, true, JSON.stringify(r2.problems));
@@ -1146,11 +1170,11 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       let r2;
       let r1;
       try {
-        await within(gate.enteredPhase1, 5000, 'Setup 1 paused in Phase 1');
+        await assertPaused(gate, p1);
         r2 = await setup({ harness: 'codex', ...w.deps(), machine: 'mac-b' });
       } finally {
         gate.releasePhase1();
-        r1 = await within(p1, 5000, 'Setup 1 completion');
+        r1 = await p1;
       }
 
       assert.equal(r2.ok, true, JSON.stringify(r2.problems));

@@ -29,6 +29,11 @@
 //   4. Harmless config variations (case/whitespace differences in person or
 //      machine, or repeat writes with the same names) do NOT stop running
 //      mailrooms or refuse open chats.
+//
+// No real time decides a result: every case runs on a clock that only the test
+// moves (fixtures/held-clock.js), also while it starts, asks and stops servers
+// and mailrooms. That clock is one for the whole process, so the cases run one
+// after the other.
 
 process.env.TZ = 'UTC';
 
@@ -56,13 +61,15 @@ import {
 } from '../../core/directory.js';
 import { chatIdentity, issueTicket } from '../../core/chats.js';
 import { DIRECTORY_TOPIC } from '../../core/pubsub.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
+import { heldClock, countReads } from './fixtures/held-clock.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 import {
   A,
   B,
   MINUTE,
+  NOW,
   ACCOUNT_A,
   certs,
 } from './helpers/messages.js';
@@ -94,13 +101,13 @@ const ROBOT_B = 'mac-b-msg@my-gcp-project.iam.gserviceaccount.com';
 const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
 const B_KQ = 'owner/mac-b/codex/kq';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
-// How long after its start a case's pre-seeded card becomes due. A slow runner
-// must start the mailroom and change config.json within this time (on
-// 2026-12-23 that took one more than 3 s). Less than the 30 s for which the
-// other loops sleep.
+// How long after its start a case's pre-seeded card becomes due, on the test's
+// clock. Less than the 30 s for which the other loops sleep.
 const REFRESH_LEAD_MS = 10_000;
-// Upper limit for a wait that can last until the card is due.
-const REFRESH_WAIT_MS = REFRESH_LEAD_MS + 7000;
+// How long the cases watch, from the refresh's due moment or later, for a
+// Pub/Sub call that must not come after the stop: a call that something queued
+// at the stop with a shorter wait than this runs inside the watch.
+const AFTER_STOP_MS = 320;
 const TOKENS = {
   async idToken() {
     throw new Error('no robot in these tests');
@@ -110,14 +117,37 @@ const TOKENS = {
   },
 };
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
+// A server or sidecar that waits on the held clock while it starts gets that
+// clock moved, by this much at most, so that it fails the case and does not hang it.
+const START_LIMIT_MS = 10_000;
+
+// An MCP client whose requests are bounded on the test's clock: a reply may
+// need the mailroom or a submit timeout, which only the clock's steps move.
+function onClock(clock, client) {
+  return {
+    initialize: () => clock.finish(client.initialize(), 'initialize', 10_000),
+    call: (name, args) => clock.finish(client.call(name, args), `the answer to ${name}`, 10_000),
+    end: () => client.end(),
+  };
+}
+
+// Moves the clock to the last millisecond before the card's refresh is due,
+// checks that nothing has seen the changed config.json yet, then lets the
+// refresh become due. So what happens next is the refresh's own doing.
+async function refreshDue(clock, due, { mailroom, pubsub, pulls, reports }) {
+  await clock.advance(due - 1 - Date.now());
+  assert.equal(mailroom.state, 'active', 'still active just before the refresh is due');
+  assert.deepEqual(reports(), [], 'nothing reported the change before the refresh was due');
+  assert.equal(pubsub.pulls, pulls, 'no loop pulled before the refresh was due');
+  await clock.advance(1);
+}
+
+// Moves the clock by ms and proves that rounds of the mailroom ran meanwhile:
+// each reads config.json. `reads` comes from countReads.
+async function roundsRun(clock, reads, ms) {
+  const before = reads();
+  await clock.advance(ms);
+  assert.ok(reads() - before >= 3, `rounds ran (config.json read ${reads() - before} times in ${ms} ms)`);
 }
 
 function escapeRe(s) {
@@ -253,14 +283,14 @@ function assertRestartText(text, { what, app, causePattern, oldAddress, extraFor
 // ============================================================ 1. core/tool-server.js (Claude Code, Codex, Copilot)
 
 describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', () => {
-  test('startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', { ...T, concurrency: true }, async (t) => {
-    const cases = []; // side by side: each has its own home, store and fake Google
+  test('startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', T, async (t) => {
     for (const [label, patch, newAddress, causePattern] of [
       ['machine mac-a -> mac-b', { machine: 'mac-b' }, 'owner/mac-b/codex', /address|machine/i],
       ['person owner -> alice', { person: 'alice' }, 'alice/mac-a/codex', /address|person/i],
     ]) {
-      cases.push(t.test(label, async (st) => {
+      await t.test(label, async (st) => {
         const s = scratch(st, 'issue142-ts-');
+        const clock = heldClock(st, NOW);
         const me = makeHome(s, 'home', 'codex');
         const t0 = Date.now();
         seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
@@ -272,9 +302,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         const pulled = trackPulls(pubsub);
         const errors = [];
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+        const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness: 'codex',
           home: me.home,
           input,
@@ -284,14 +314,14 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 300,
           mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
-        });
-        st.after(async () => {
+        }), 'tool server start', START_LIMIT_MS);
+        s.onCleanup(async () => {
           client.end();
-          await within(server.closed, 5000, 'tool server closed').catch(() => {});
+          await clock.finish(server.closed, 'tool server closed', 5000);
         });
 
         await client.initialize();
-        await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: 'tool server mailroom active' });
+        await clock.until(() => server.mailroom.state === 'active', 'tool server mailroom active');
 
         const checkStore = openStore(path.join(me.dir, 'store.db'));
         s.onCleanup(() => checkStore.close());
@@ -319,9 +349,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         // Wait for initial inbox and directory pulls to complete so pull loops
         // and outbox loop stay asleep for 30 s and the due card refresh itself
         // observes the config change.
-        await waitFor(
+        await clock.until(
           () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
-          { timeoutMs: 5000, what: 'initial inbox and directory pulls completed' },
+          'initial inbox and directory pulls completed',
         );
         const pullsBeforePatch = pubsub.pulls;
 
@@ -336,14 +366,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         });
 
         // The mailroom stops by itself, and has published no old card once the card is due (REFRESH_LEAD_MS after t0).
-        await waitFor(
-          () =>
-            (server.mailroom.state === 'standby' && errors.length > 0) ||
-            pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-          { timeoutMs: REFRESH_WAIT_MS, what: 'scheduled card refresh tick after config change' },
-        );
-        const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-        if (remaining > 0) await sleep(remaining);
+        await refreshDue(clock, t0 + REFRESH_LEAD_MS, { mailroom: server.mailroom, pubsub, pulls: pullsBeforePatch, reports: () => errors });
 
         const publishedCards = pubsub.publishes
           .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -352,10 +375,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
 
         assert.equal(server.mailroom.state, 'standby');
         assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
-        await waitFor(() => leaseHolder(checkStore) === null, {
-          timeoutMs: 3000,
-          what: 'lease released',
-        });
+        assert.equal(leaseHolder(checkStore), null, 'lease released');
 
         const callsAfterStop = pubsub.calls.length;
         const rowsBefore = noticeRows(checkStore).length;
@@ -395,16 +415,15 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         assert.equal(s3.isError, true, textOf(s3));
         assertRestartText(textOf(s3), { what: `${label} send(retry)`, app: 'Codex', causePattern, oldAddress: me.address });
 
-        await sleep(200);
+        await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
         assert.equal(noticeRows(checkStore).length, rowsBefore, 'no outbox row enqueued');
         assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub activity');
 
         const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
         assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED in onError, got ${JSON.stringify(errors.map((e) => e?.message))}`);
         assertRestartText(cfgErr.message, { what: `${label} onError`, app: 'Codex', causePattern });
-      }));
+      });
     }
-    await Promise.all(cases);
   });
 
   test('startToolServer: whoami and send refuse with exact app name (Claude / GitHub Copilot) after address/project/account/robot/missing-field/corrupt changes', T, async (t) => {
@@ -418,15 +437,16 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
     ]) {
       await t.test(label, async (st) => {
         const s = scratch(st, 'issue142-ts-cfg-');
+        const clock = heldClock(st, NOW);
         const me = makeHome(s, 'home', harness);
         const google = fakeGoogle({ emptyWaitMs: 10 });
         google.addSubscription(`inbox-${me.id}`);
         google.addSubscription(`dir-${me.id}`);
         const pubsub = google.client(`ts-${harness}`);
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+        const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness,
           home: me.home,
           input,
@@ -436,14 +456,14 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 250,
           mailroom: { ...FAST, onError: () => {} },
-        });
-        st.after(async () => {
+        }), 'tool server start', START_LIMIT_MS);
+        s.onCleanup(async () => {
           client.end();
-          await within(server.closed, 5000, `${harness} server closed`).catch(() => {});
+          await clock.finish(server.closed, `${harness} server closed`, 5000);
         });
 
         await client.initialize();
-        await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: 'active' });
+        await clock.until(() => server.mailroom.state === 'active', 'active');
 
         const checkStore = openStore(path.join(me.dir, 'store.db'));
         s.onCleanup(() => checkStore.close());
@@ -478,6 +498,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
 
   test('startToolServer: harmless config variations keep mailroom active and whoami/send working', T, async (t) => {
     const s = scratch(t, 'issue142-ts-ok-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home', 'copilot');
     const google = fakeGoogle({ emptyWaitMs: 10 });
     google.addSubscription(`inbox-${me.id}`);
@@ -485,9 +506,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
     const pubsub = google.client('ts-copilot');
     const errors = [];
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-    const server = await startToolServer({
+    const server = await clock.finish(startToolServer({
       harness: 'copilot',
       home: me.home,
       input,
@@ -497,22 +518,23 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       certs,
       submitTimeoutMs: 3000,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
-    });
-    t.after(async () => {
+    }), 'tool server start', START_LIMIT_MS);
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'copilot server closed').catch(() => {});
+      await clock.finish(server.closed, 'copilot server closed', 5000);
     });
 
     await client.initialize();
-    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: 'copilot active' });
+    await clock.until(() => server.mailroom.state === 'active', 'copilot active');
 
     const checkStore = openStore(path.join(me.dir, 'store.db'));
     s.onCleanup(() => checkStore.close());
     befriendOn(checkStore, me.identity, B);
 
     patchConfig(me.dir, { person: '  Owner ', machine: ' MAC-A ', fallback: 'ops' });
+    const configReads = countReads(t, path.join(me.dir, 'config.json'));
     server.mailroom.kick();
-    await sleep(150);
+    await roundsRun(clock, configReads, 150);
     assert.equal(server.mailroom.state, 'active');
     assert.deepEqual(errors, []);
 
@@ -535,17 +557,18 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
   test('startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and one line for another error', T, async (t) => {
     await t.test('Codex default process.stderr: once per change across standby rounds, second distinct change, and restore + change again', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-codex-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'codex');
       const google = fakeGoogle({ emptyWaitMs: 10 });
       google.addSubscription(`inbox-${me.id}`);
       google.addSubscription(`dir-${me.id}`);
       const pubsub = google.client('ts-stderr-codex');
       const { input, output } = mcpStreams();
-      const client = mcpClient(input, output, { timeoutMs: 10_000 });
+      const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
       const errCap = captureStderr(st);
 
       // No mailroom.onError and no stderr option — real production Codex path.
-      const server = await startToolServer({
+      const server = await clock.finish(startToolServer({
         harness: 'codex',
         home: me.home,
         input,
@@ -555,51 +578,40 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         certs,
         submitTimeoutMs: 250,
         mailroom: { ...FAST },
-      });
-      st.after(async () => {
+      }), 'tool server start', START_LIMIT_MS);
+      s.onCleanup(async () => {
         client.end();
-        await within(server.closed, 5000, 'codex stderr server closed').catch(() => {});
+        await clock.finish(server.closed, 'codex stderr server closed', 5000);
       });
 
       await client.initialize();
-      await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: 'codex active' });
+      await clock.until(() => server.mailroom.state === 'active', 'codex active');
       assert.deepEqual(errCap.lines, [], 'no stderr output while active');
+      const configReads = countReads(st, path.join(me.dir, 'config.json'));
 
       // Change 1: mac-a -> mac-b
       patchConfig(me.dir, { machine: 'mac-b' });
-      await waitFor(() => server.mailroom.state === 'standby' && errCap.lines.length >= 1, {
-        timeoutMs: 3000,
-        what: 'standby and first stderr warning line',
-      });
-      // Wait across several standby acquireEveryMs (30 ms) rounds -> no duplicate line.
-      await sleep(250);
+      await clock.until(() => server.mailroom.state === 'standby' && errCap.lines.length >= 1, 'standby and first stderr warning line');
+      // Go across several standby acquireEveryMs (30 ms) rounds -> no duplicate line.
+      await roundsRun(clock, configReads, 250);
       assert.equal(errCap.lines.length, 1, `expected strictly 1 stderr line for first change, got:\n${errCap.text}`);
       assertRestartText(errCap.lines[0], { what: 'codex stderr change 1', app: 'Codex', causePattern: /address|machine/i });
 
       // Change 2: distinct value while still in standby (mac-b -> mac-c) -> writes 1 more line.
       patchConfig(me.dir, { machine: 'mac-c' });
-      await waitFor(() => errCap.lines.length >= 2, {
-        timeoutMs: 3000,
-        what: 'second stderr warning line for distinct config change',
-      });
-      await sleep(200);
+      await clock.until(() => errCap.lines.length >= 2, 'second stderr warning line for distinct config change');
+      await roundsRun(clock, configReads, 200);
       assert.equal(errCap.lines.length, 2, `expected strictly 2 stderr lines after second distinct change, got:\n${errCap.text}`);
       assertRestartText(errCap.lines[1], { what: 'codex stderr change 2', app: 'Codex', causePattern: /address|machine/i });
 
       // Restore mac-a -> becomes active again without writing another line; then change person -> writes 1 more line.
       patchConfig(me.dir, { machine: 'mac-a' });
-      await waitFor(() => server.mailroom.state === 'active', {
-        timeoutMs: 3000,
-        what: 'mailroom becomes active again after restoring config',
-      });
+      await clock.until(() => server.mailroom.state === 'active', 'mailroom becomes active again after restoring config');
       assert.equal(errCap.lines.length, 2, 'restoring config writes no extra stderr line');
 
       patchConfig(me.dir, { person: 'alice' });
-      await waitFor(() => server.mailroom.state === 'standby' && errCap.lines.length >= 3, {
-        timeoutMs: 3000,
-        what: 'third stderr warning line after restore and new change',
-      });
-      await sleep(200);
+      await clock.until(() => server.mailroom.state === 'standby' && errCap.lines.length >= 3, 'third stderr warning line after restore and new change');
+      await roundsRun(clock, configReads, 200);
       assert.equal(errCap.lines.length, 3, `expected strictly 3 stderr lines after third change, got:\n${errCap.text}`);
       assertRestartText(errCap.lines[2], { what: 'codex stderr change 3', app: 'Codex', causePattern: /address|person/i });
     });
@@ -610,16 +622,17 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
     ]) {
       await t.test(`${harness} (${app}) without mailroom.onError writes once per change to stderr`, async (st) => {
         const s = scratch(st, `issue142-ts-stderr-${harness}-`);
+        const clock = heldClock(st, NOW);
         const me = makeHome(s, 'home', harness);
         const google = fakeGoogle({ emptyWaitMs: 10 });
         google.addSubscription(`inbox-${me.id}`);
         google.addSubscription(`dir-${me.id}`);
         const pubsub = google.client(`ts-stderr-${harness}`);
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+        const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
         const errSink = sink();
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness,
           home: me.home,
           input,
@@ -630,22 +643,19 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 250,
           mailroom: { ...FAST },
-        });
-        st.after(async () => {
+        }), 'tool server start', START_LIMIT_MS);
+        s.onCleanup(async () => {
           client.end();
-          await within(server.closed, 5000, `${harness} stderr server closed`).catch(() => {});
+          await clock.finish(server.closed, `${harness} stderr server closed`, 5000);
         });
 
         await client.initialize();
-        await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: `${harness} active` });
+        await clock.until(() => server.mailroom.state === 'active', `${harness} active`);
 
         patchConfig(me.dir, patch);
         const nonEmptyLines = () => errSink.lines.filter((l) => l.length > 0);
-        await waitFor(() => server.mailroom.state === 'standby' && nonEmptyLines().length >= 1, {
-          timeoutMs: 3000,
-          what: `${harness} standby + stderr line`,
-        });
-        await sleep(220); // several acquireEveryMs rounds
+        await clock.until(() => server.mailroom.state === 'standby' && nonEmptyLines().length >= 1, `${harness} standby + stderr line`);
+        await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 220); // several acquireEveryMs rounds
         assert.equal(nonEmptyLines().length, 1, `${harness}: expected strictly 1 stderr line, got:\n${errSink.text}`);
         assertRestartText(nonEmptyLines()[0], { what: `${harness} stderr`, app, causePattern });
       });
@@ -653,6 +663,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
 
     await t.test('transient non-HEYFLEET_CONFIG_CHANGED mailroom error writes one line to stderr, without its text, when no onError is passed', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-transient-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'codex');
       const google = fakeGoogle({ emptyWaitMs: 10 });
       google.addSubscription(`inbox-${me.id}`);
@@ -668,10 +679,10 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         },
       });
       const { input, output } = mcpStreams();
-      const client = mcpClient(input, output, { timeoutMs: 10_000 });
+      const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
       const errCap = captureStderr(st);
 
-      const server = await startToolServer({
+      const server = await clock.finish(startToolServer({
         harness: 'codex',
         home: me.home,
         input,
@@ -681,17 +692,14 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         certs,
         submitTimeoutMs: 250,
         mailroom: { ...FAST },
-      });
-      st.after(async () => {
+      }), 'tool server start', START_LIMIT_MS);
+      s.onCleanup(async () => {
         client.end();
-        await within(server.closed, 5000, 'transient server closed').catch(() => {});
+        await clock.finish(server.closed, 'transient server closed', 5000);
       });
 
       await client.initialize();
-      await waitFor(() => failedOnce && pubsub.pulls >= 4, {
-        timeoutMs: 5000,
-        what: 'mailroom to hit transient pull error and keep pulling',
-      });
+      await clock.until(() => failedOnce && pubsub.pulls >= 4, 'mailroom to hit transient pull error and keep pulling');
       assert.equal(server.mailroom.state, 'active');
       assert.equal(errCap.lines.length, 1, `expected strictly 1 stderr line for another error, got:\n${errCap.text}`);
       assert.ok(errCap.lines[0].startsWith('heyfleet tool server: '), errCap.lines[0]);
@@ -706,11 +714,11 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
 // ============================================================ 2. Antigravity sidecar mailroom & tool server
 
 describe('changed config.json: Antigravity mailroom sidecar and tool server', () => {
-  test('startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', { ...T, concurrency: true }, async (t) => {
-    const cases = []; // side by side: each has its own home, store and fake Google
+  test('startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', T, async (t) => {
     // Case 1: machine change with explicit onError callback
-    cases.push(t.test('machine change (onError)', async (st) => {
+    await t.test('machine change (onError)', async (st) => {
       const s = scratch(st, 'issue142-agy-mr-m-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'antigravity');
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
@@ -722,7 +730,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       const pulled = trackPulls(pubsub);
       const errors = [];
 
-      const sc = await startAntigravityMailroom({
+      const sc = await clock.finish(startAntigravityMailroom({
         home: me.home,
         env: {},
         pubsub,
@@ -732,13 +740,13 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         sendMessage: async () => true,
         log: () => {},
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
-      });
-      st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
+      }), 'agy sidecar start', START_LIMIT_MS);
+      s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
 
-      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
-      await waitFor(
+      await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
+      await clock.until(
         () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
-        { timeoutMs: 5000, what: 'sidecar initial inbox and directory pulls completed' },
+        'sidecar initial inbox and directory pulls completed',
       );
       const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0, 'pre-seeded card still fresh');
@@ -754,14 +762,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         code: me.code,
       });
 
-      await waitFor(
-        () =>
-          (sc.mailroom.state === 'standby' && errors.length > 0) ||
-          pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: REFRESH_WAIT_MS, what: 'sidecar scheduled refresh tick' },
-      );
-      const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-      if (remaining > 0) await sleep(remaining);
+      await refreshDue(clock, t0 + REFRESH_LEAD_MS, { mailroom: sc.mailroom, pubsub, pulls: pullsBeforePatch, reports: () => errors });
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -769,20 +770,21 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(sc.mailroom.state, 'standby');
       assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
-      await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'sidecar lease released' });
+      assert.equal(leaseHolder(checkStore), null, 'sidecar lease released');
 
       const callsAfterStop = pubsub.calls.length;
-      await sleep(200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
       const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'agy sidecar onError', app: 'Antigravity', causePattern: /address|machine/i });
-    }));
+    });
 
     // Case 2: person change using default sidecar error logging (`log`)
-    cases.push(t.test('person change (default log)', async (st) => {
+    await t.test('person change (default log)', async (st) => {
       const s = scratch(st, 'issue142-agy-mr-p-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'antigravity');
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
@@ -794,7 +796,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       const pulled = trackPulls(pubsub);
       const logged = [];
 
-      const sc = await startAntigravityMailroom({
+      const sc = await clock.finish(startAntigravityMailroom({
         home: me.home,
         env: {},
         pubsub,
@@ -804,13 +806,13 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         sendMessage: async () => true,
         log: (...a) => logged.push(a.join(' ')),
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
-      });
-      st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
+      }), 'agy sidecar start', START_LIMIT_MS);
+      s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
 
-      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
-      await waitFor(
+      await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
+      await clock.until(
         () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
-        { timeoutMs: 5000, what: 'sidecar initial inbox and directory pulls completed' },
+        'sidecar initial inbox and directory pulls completed',
       );
       const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
@@ -826,14 +828,16 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         code: me.code,
       });
 
-      await waitFor(
-        () =>
-          (sc.mailroom.state === 'standby' && logged.some((l) => /config\.json|restart|quit/i.test(l))) ||
-          pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: REFRESH_WAIT_MS, what: 'sidecar standby + config-changed log' },
-      );
-      const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-      if (remaining > 0) await sleep(remaining);
+      await refreshDue(clock, t0 + REFRESH_LEAD_MS, {
+        mailroom: sc.mailroom,
+        pubsub,
+        pulls: pullsBeforePatch,
+        reports: () => logged.filter((l) => /config\.json|restart|quit/i.test(l)),
+      });
+      // Go past the due moment: a pull or a publish that comes late counts too.
+      const callsAtDue = pubsub.calls.length;
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
+      assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -841,12 +845,11 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(sc.mailroom.state, 'standby');
       assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
-      await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'sidecar lease released' });
+      assert.equal(leaseHolder(checkStore), null, 'sidecar lease released');
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));
       assertRestartText(restartLog, { what: 'agy sidecar log', app: 'Antigravity', causePattern: /address|person/i });
-    }));
-    await Promise.all(cases);
+    });
   });
 
   test('startAntigravityToolServer refuses whoami and send (identified, temp, retry) with quit Antigravity advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
@@ -861,6 +864,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
     ]) {
       await t.test(label, async (st) => {
         const s = scratch(st, 'issue142-agy-srv-');
+        const clock = heldClock(st, NOW);
         const me = makeHome(s, 'home', 'antigravity');
         const store = openStore(path.join(me.dir, 'store.db'));
         s.onCleanup(() => store.close());
@@ -871,9 +875,9 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         google.addSubscription(`dir-${me.id}`);
         const pubsub = google.client('agy-srv');
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+        const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startAntigravityToolServer({
+        const server = await clock.finish(startAntigravityToolServer({
           home: me.home,
           env: {},
           parentExecutable: APP_LS,
@@ -887,10 +891,10 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
           takeoverMs: 300,
           renewMs: 50,
           leaseRetryMs: 20,
-        });
-        st.after(async () => {
+        }), 'agy tool server start', START_LIMIT_MS);
+        s.onCleanup(async () => {
           client.end();
-          await within(server.closed, 5000, 'agy server closed').catch(() => {});
+          await clock.finish(server.closed, 'agy server closed', 5000);
         });
 
         await client.initialize();
@@ -955,6 +959,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
 
   test('Antigravity mailroom and tool server keep working on harmless config variations (case/whitespace and fallback)', T, async (t) => {
     const s = scratch(t, 'issue142-agy-ok-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home', 'antigravity');
     const store = openStore(path.join(me.dir, 'store.db'));
     s.onCleanup(() => store.close());
@@ -967,7 +972,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
     const srvPub = google.client('agy-srv-ok');
     const errors = [];
 
-    const sc = await startAntigravityMailroom({
+    const sc = await clock.finish(startAntigravityMailroom({
       home: me.home,
       env: {},
       pubsub: scPub,
@@ -977,13 +982,13 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       sendMessage: async () => true,
       log: () => {},
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
-    });
-    t.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
-    await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
+    }), 'agy sidecar start', START_LIMIT_MS);
+    s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
+    await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
 
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
-    const server = await startAntigravityToolServer({
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
+    const server = await clock.finish(startAntigravityToolServer({
       home: me.home,
       env: {},
       parentExecutable: APP_LS,
@@ -993,16 +998,17 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       tokens: TOKENS,
       certs,
       submitTimeoutMs: 3000,
-    });
-    t.after(async () => {
+    }), 'agy tool server start', START_LIMIT_MS);
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'agy server closed').catch(() => {});
+      await clock.finish(server.closed, 'agy server closed', 5000);
     });
     await client.initialize();
 
     patchConfig(me.dir, { person: '  Owner ', machine: ' MAC-A ', fallback: 'ops' });
+    const configReads = countReads(t, path.join(me.dir, 'config.json'));
     sc.mailroom.kick();
-    await sleep(150);
+    await roundsRun(clock, configReads, 150);
     assert.equal(sc.mailroom.state, 'active');
     assert.deepEqual(errors, []);
 
@@ -1021,11 +1027,11 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
 // ============================================================ 3. Orca mailroom & tool server
 
 describe('changed config.json: Orca mailroom and tool server', () => {
-  test('startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', { ...T, concurrency: true }, async (t) => {
-    const cases = []; // side by side: each has its own home, store and fake Google
+  test('startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', T, async (t) => {
     // Case 1: machine change with onError
-    cases.push(t.test('machine change (onError)', async (st) => {
+    await t.test('machine change (onError)', async (st) => {
       const s = scratch(st, 'issue142-orca-mr-m-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'orca');
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
@@ -1037,7 +1043,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       const pulled = trackPulls(pubsub);
       const errors = [];
 
-      const running = await startOrcaMailroom({
+      const running = await clock.finish(startOrcaMailroom({
         home: me.home,
         orcaBin: '/usr/bin/true',
         orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1048,13 +1054,13 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         certs,
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
         log: () => {},
-      });
-      st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
+      }), 'orca mailroom start', START_LIMIT_MS);
+      s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
 
-      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
-      await waitFor(
+      await clock.until(() => running.mailroom.state === 'active', 'orca active');
+      await clock.until(
         () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
-        { timeoutMs: 5000, what: 'orca initial inbox and directory pulls completed' },
+        'orca initial inbox and directory pulls completed',
       );
       const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
@@ -1070,14 +1076,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         code: me.code,
       });
 
-      await waitFor(
-        () =>
-          (running.mailroom.state === 'standby' && errors.length > 0) ||
-          pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: REFRESH_WAIT_MS, what: 'orca scheduled refresh tick' },
-      );
-      const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-      if (remaining > 0) await sleep(remaining);
+      await refreshDue(clock, t0 + REFRESH_LEAD_MS, { mailroom: running.mailroom, pubsub, pulls: pullsBeforePatch, reports: () => errors });
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -1085,20 +1084,21 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(running.mailroom.state, 'standby');
       assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
-      await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'orca lease released' });
+      assert.equal(leaseHolder(checkStore), null, 'orca lease released');
 
       const callsAfterStop = pubsub.calls.length;
-      await sleep(200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
       const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'orca mailroom onError', app: 'Orca', causePattern: /address|machine/i });
-    }));
+    });
 
     // Case 2: person change using default log
-    cases.push(t.test('person change (default log)', async (st) => {
+    await t.test('person change (default log)', async (st) => {
       const s = scratch(st, 'issue142-orca-mr-p-');
+      const clock = heldClock(st, NOW);
       const me = makeHome(s, 'home', 'orca');
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
@@ -1110,7 +1110,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       const pulled = trackPulls(pubsub);
       const logged = [];
 
-      const running = await startOrcaMailroom({
+      const running = await clock.finish(startOrcaMailroom({
         home: me.home,
         orcaBin: '/usr/bin/true',
         orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1121,13 +1121,13 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         certs,
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
         log: (...a) => logged.push(a.join(' ')),
-      });
-      st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
+      }), 'orca mailroom start', START_LIMIT_MS);
+      s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
 
-      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
-      await waitFor(
+      await clock.until(() => running.mailroom.state === 'active', 'orca active');
+      await clock.until(
         () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
-        { timeoutMs: 5000, what: 'orca initial inbox and directory pulls completed' },
+        'orca initial inbox and directory pulls completed',
       );
       const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
@@ -1143,14 +1143,16 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         code: me.code,
       });
 
-      await waitFor(
-        () =>
-          (running.mailroom.state === 'standby' && logged.some((l) => /config\.json|restart|quit/i.test(l))) ||
-          pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: REFRESH_WAIT_MS, what: 'orca mailroom standby + config-changed log' },
-      );
-      const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
-      if (remaining > 0) await sleep(remaining);
+      await refreshDue(clock, t0 + REFRESH_LEAD_MS, {
+        mailroom: running.mailroom,
+        pubsub,
+        pulls: pullsBeforePatch,
+        reports: () => logged.filter((l) => /config\.json|restart|quit/i.test(l)),
+      });
+      // Go past the due moment: a pull or a publish that comes late counts too.
+      const callsAtDue = pubsub.calls.length;
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
+      assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
         .filter((p) => p.topic === DIRECTORY_TOPIC)
@@ -1158,16 +1160,16 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(running.mailroom.state, 'standby');
       assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
-      await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'orca lease released' });
+      assert.equal(leaseHolder(checkStore), null, 'orca lease released');
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));
       assertRestartText(restartLog, { what: 'orca mailroom log', app: 'Orca', causePattern: /address|person/i });
-    }));
-    await Promise.all(cases);
+    });
   });
 
   async function orcaServerWorld(t) {
     const s = scratch(t, 'issue142-orca-srv-');
+    const clock = heldClock(t, NOW);
     const home = path.join(s.dir, 'home');
     const base = Date.now() - MINUTE;
     const ctx = orcaStore(s, home, { base, identity: true });
@@ -1188,23 +1190,23 @@ describe('changed config.json: Orca mailroom and tool server', () => {
     const dir = path.join(home, '.heyfleet', 'orca');
     const serve = async (sessionId, { submitTimeoutMs = 200 } = {}) => {
       const { input, output } = mcpStreams();
-      const client = mcpClient(input, output, { timeoutMs: 10_000 });
-      const server = await startOrcaToolServer({
+      const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
+      const server = await clock.finish(startOrcaToolServer({
         home,
         env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: sessionId },
         orca: fake.orca,
         input,
         output,
         submitTimeoutMs,
-      });
-      t.after(async () => {
+      }), 'orca tool server start', START_LIMIT_MS);
+      s.onCleanup(async () => {
         client.end();
-        await within(server.closed, 5000, 'orca server closed').catch(() => {});
+        await clock.finish(server.closed, 'orca server closed', 5000);
       });
       await client.initialize();
       return client;
     };
-    return { s, home, dir, store: ctx.store, serve, address: 'owner/mac-a/orca' };
+    return { s, clock, home, dir, store: ctx.store, serve, address: 'owner/mac-a/orca' };
   }
 
   test('startOrcaToolServer refuses whoami and send (Home Chat, own chat, worker chat, and retry) with quit Orca advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
@@ -1280,6 +1282,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
 
   test('Orca mailroom and tool server keep working on harmless config variations', T, async (t) => {
     const w = await orcaServerWorld(t);
+    const { s, clock } = w;
     const homeChat = await w.serve(HOME_S);
 
     const google = fakeGoogle({ emptyWaitMs: 10 });
@@ -1288,7 +1291,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
     const pubsub = google.client('orca-ok');
     const errors = [];
 
-    const running = await startOrcaMailroom({
+    const running = await clock.finish(startOrcaMailroom({
       home: w.home,
       orcaBin: '/usr/bin/true',
       orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1299,13 +1302,14 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       certs,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
       log: () => {},
-    });
-    t.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
-    await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca mailroom active' });
+    }), 'orca mailroom start', START_LIMIT_MS);
+    s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
+    await clock.until(() => running.mailroom.state === 'active', 'orca mailroom active');
 
     patchConfig(w.dir, { person: '  Owner ', machine: ' MAC-A ', fallback: 'ops' });
+    const configReads = countReads(t, path.join(w.dir, 'config.json'));
     running.mailroom.kick();
-    await sleep(150);
+    await roundsRun(clock, configReads, 150);
     assert.equal(running.mailroom.state, 'active');
     assert.deepEqual(errors, []);
 
