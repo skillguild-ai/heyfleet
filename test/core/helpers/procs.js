@@ -109,7 +109,8 @@ class Child {
     this.waiters = [];
     this.exited = new Promise((resolve) => {
       this.proc.once('exit', (code, signal) => {
-        for (const { reject } of this.pending.values()) {
+        for (const { reject, timer } of this.pending.values()) {
+          clearTimeout(timer); // a child that is gone keeps no timer of its requests
           reject(new Error(`child exited (code ${code}, signal ${signal}) before replying. stderr: ${this.stderr}`));
         }
         this.pending.clear();
@@ -180,15 +181,15 @@ class Child {
 }
 
 // A child (helpers/identity-child.js, helpers/open-child.js) whose requests
-// with the same `at`, given in one turn, start together. `at` only names the
-// group: it is not read as a time. Each child of a group says it is armed and
-// holds the request; once every child of the group has armed, a release to
-// each, sent in one loop, starts them all at once. No clock lines them up
-// (2027-01-01).
+// with the same `at`, given before the next setImmediate, start together.
+// `at` only names the group: it is not read as a time. Each child of a group
+// says it is armed and holds the request; once every child of the group has
+// armed, a release to each, sent in one loop, starts them all at once. No
+// clock lines them up (2027-01-01).
 class TogetherChild extends Child {
   constructor(script, args, groups) {
     super(script, args);
-    this.groups = groups; // at -> the group still open for requests of this turn
+    this.groups = groups; // at -> the group still open for requests until the next setImmediate
     this.held = new Map(); // rid -> its group, until the child has armed
   }
 
