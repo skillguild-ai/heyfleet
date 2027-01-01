@@ -289,20 +289,29 @@ test('scripts/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_S
 });
 
 // The child is a real process, whose clock the test cannot hold: the test
-// waits for the one condition it needs (the record that the child writes when
-// it arms), looking again every 20 ms. The 15 s limit only stops a hang; a
-// pass never depends on it (2027-01-01: no event of the child tells that it
-// armed, so a condition wait stays here).
-async function untilArmed(w, what) {
+// looks every 20 ms until the child has done something that settles the
+// test (written its waiter record or the chat's process record, or exited),
+// and the test's assertions then judge what it did. So a child that exits at
+// once, or records the process and never arms, fails on an assertion at once.
+// The 15 s limit only stops a hang; a pass never depends on it (2027-01-01: no
+// event of the child tells that it armed, so a condition wait stays here).
+// Seeing one record ends the wait, so the test expects the child to write both
+// in one transaction, as it did on 2027-01-01; a child that wrote them apart
+// could fail here on an assertion.
+async function untilArmedOrOut(w, run, what) {
   let stop = false;
+  const out = () => run.proc.exitCode !== null || run.proc.signalCode !== null;
+  const settled = () => out() || w.state(waiterKey('chat-1')) !== null || w.state(chatKey('chat-1')) !== null;
   const look = async () => {
-    while (!stop && w.state(waiterKey('chat-1')) === null) await sleep(20);
+    while (!stop && !settled()) await sleep(20);
   };
   try {
     await within(look(), 15_000, what);
   } finally {
     stop = true;
   }
+  assert.equal(run.proc.exitCode, null, `${what}: the waiter is still running, not exited with code ${run.proc.exitCode} (stderr: ${run.stderr})`);
+  assert.equal(run.proc.signalCode, null, `${what}: the waiter is still running, not stopped by ${run.proc.signalCode} (stderr: ${run.stderr})`);
 }
 
 test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
@@ -310,9 +319,10 @@ test('scripts/waiter.js on SessionStart resume records this process and arms; on
   w.hold('chat-1', 'kq');
   const before = Date.now();
   const run = runBin(t, 'waiter', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: sessionStart('chat-1', 'resume') });
-  await untilArmed(w, 'the SessionStart waiter to arm');
+  await untilArmedOrOut(w, run, 'the SessionStart waiter to arm');
   const after = Date.now(); // the child started at some point before its record appeared
   assert.deepEqual(w.record('chat-1'), { pid: process.pid, local: LOCAL });
+  assert.notEqual(w.state(waiterKey('chat-1')), null, 'the waiter armed: its record is in the store');
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: run.proc.pid, lifetimeMs: DEFAULT_LIFETIME, before, after }, 'the waiter records its own pid');
   run.proc.kill('SIGTERM');
   const done = await within(run.done, 10_000, 'scripts/waiter.js to exit');

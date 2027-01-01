@@ -13,19 +13,20 @@
 // made up and isAlive injected. Where a test must show that only the waiter's
 // last check at its lifetime end catches a change, pollMs is far longer than
 // lifetimeMs, so no poll falls between the change and the end.
-// Where a test acts while a waiter waits, or checks when it ends, the waiter is
-// on the test's clock (helpers holdClock): on a real clock the act
-// had to land inside a few hundred ms of the waiter's lifetime.
+// Every waiter here is on the test's clock (helpers holdClock), and the test
+// moves that clock to the waiter's lifetime end: on a real clock an act had to
+// land inside a few hundred ms of the lifetime, and a waiter waited it out in
+// real time (2027-01-01: the last three such waiters moved onto the clock).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import {
   plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile, PLUGIN_DIR,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, identityOf,
-  timed, within, turn, turnsUntil, holdClock, advance, follow, endsIn,
+  timed, turn, turnsUntil, holdClock, advance, follow, endsIn,
 } from './helpers.js';
 
 const P1 = 70001; // the chats' Claude Code process
@@ -68,6 +69,18 @@ function renewLine(P) {
 }
 const renewal = (P) => ({ code: 2, stderr: renewLine(P) + '\n' });
 
+// endsIn for waiters started at the same moment: moves the clock over `ms` in
+// steps of one fast poll; each must still wait 1 ms before the end and end
+// with it. Returns what each gave.
+async function bothEndIn(t, waiters, ms, what) {
+  await advance(t, ms - 1, FAST.pollMs);
+  assert.deepEqual(waiters.map((seen) => seen.settled), waiters.map(() => false), `${what} still wait 1 ms before their lifetime ends`);
+  await advance(t, 1);
+  assert.deepEqual(waiters.map((seen) => seen.settled), waiters.map(() => true), `${what} ended at their lifetime end`);
+  for (const seen of waiters) if (seen.error) throw seen.error;
+  return waiters.map((seen) => seen.value);
+}
+
 // ============================================================ the renewal
 
 // Spec "Idle for a day" (with a short lifetime): the renewal comes at the end
@@ -96,11 +109,10 @@ test('RENEW_LINE is one line starting with "heyfleet:", the same for two bots\' 
   await db.put({ bot: 'kq7q', wake: false, body: 'BODY-one for kq7q' });
   await db.put({ bot: 'kq7q', wake: false, body: 'BODY-two for kq7q' });
   assert.equal(await prompt('chat-1'), promptHint('kq7q', 2), 'set-up: both hinted');
-  const [one, two] = await within(
-    Promise.all([waiter('chat-1', W1, { lifetimeMs: LIFE }), waiter('chat-2', W2, { lifetimeMs: LIFE })]),
-    5000,
-    'both waiters to end at their lifetime',
-  );
+  await srv.end();
+  holdClock(t);
+  const waiters = [follow(waiter('chat-1', W1, { lifetimeMs: LIFE })), follow(waiter('chat-2', W2, { lifetimeMs: LIFE }))];
+  const [one, two] = await bothEndIn(t, waiters, LIFE, 'both waiters');
   assert.deepEqual(one, renewal(P), 'kq7q/home: the renewal, not the hint for its two unread');
   assert.deepEqual(two, renewal(P), 'wx9z/home: the same line');
   for (const bot of ['kq7q', 'wx9z']) assert.ok(!line.includes(bot), `no bot name (${bot})`);
@@ -113,10 +125,12 @@ test('a named chat (kq/review) gets { code: 0, stderr: "" } at its lifetime end,
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-home', 'kq');
   await whoamiAs(ctx, srv, 'chat-rev', 'kq', 'review');
-  const rev = waiter('chat-rev', W1, { lifetimeMs: LIFE });
-  const home = waiter('chat-home', W2, { lifetimeMs: LIFE });
-  assert.deepEqual(await within(rev, 5000, 'kq/review\'s waiter'), { code: 0, stderr: '' }, 'no renewal for a named chat');
-  assert.deepEqual(await within(home, 5000, 'kq/home\'s waiter'), renewal(P), 'the contrast: kq/home is renewed');
+  await srv.end();
+  holdClock(t);
+  const waiters = [follow(waiter('chat-rev', W1, { lifetimeMs: LIFE })), follow(waiter('chat-home', W2, { lifetimeMs: LIFE }))];
+  const [rev, home] = await bothEndIn(t, waiters, LIFE, 'kq/review\'s and kq/home\'s waiters');
+  assert.deepEqual(rev, { code: 0, stderr: '' }, 'no renewal for a named chat');
+  assert.deepEqual(home, renewal(P), 'the contrast: kq/home is renewed');
   assert.deepEqual(db.announced(), []);
 });
 
@@ -192,7 +206,9 @@ test('the renewal claims and reads nothing: the announced table is unchanged and
   assert.equal(await prompt('chat-1'), promptHint('kq', 2), 'set-up: both notices already claimed for chat 1');
   const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no fallback chat
   const before = db.announced();
-  assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
+  await srv.end();
+  holdClock(t);
+  assert.deepEqual(await endsIn(t, follow(waiter('chat-1', W1, { lifetimeMs: LIFE })), LIFE, FAST.pollMs), renewal(P));
   assert.deepEqual(db.announced(), before, 'the announced table is unchanged');
   for (const id of [...claimedBefore, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
 });
@@ -261,20 +277,64 @@ test('the check at the lifetime end reads the chat\'s identity and liveness insi
 // transaction. Here another connection takes the store's write lock as soon as
 // that look's transaction lets go (a microtask queued from inside it, through
 // isAlive) and holds it; the waiter's result must not wait for that lock.
+// Only a write can wait for it (SQLite's busy wait, a real-time wait inside
+// the write), so the tests watch the writes themselves: between the lock and
+// the result no connection but the test's own starts one (2027-01-01: this
+// replaced a check of the real time between the two). The waiter gets
+// busyTimeoutMs 0, so a wrong write fails at once instead of blocking 5 s.
 // Limit: a second write that follows the look in the same synchronous stretch
 // (no await between) runs before any microtask, so in one process these tests
 // cannot tell it from a write in the look's own transaction; only another
 // process racing for the lock could. They catch a waiter that yields (awaits)
 // between its deciding look and a further write.
 const waiterKey = (chat) => `claude-code/waiter/${chat}`;
-const realNow = Date.now; // the real clock, kept before holdClock
+
+// A text that starts a write: BEGIN, INSERT, UPDATE, DELETE or REPLACE, as
+// the text or as one of the statements of an exec text.
+const WRITE_START = /^\s*(?:BEGIN|INSERT|UPDATE|DELETE|REPLACE)\b/i;
+const startsWrite = (sql) => String(sql).split(';').some((part) => WRITE_START.test(part));
+
+// Notes every write that a connection of this process starts, with its
+// connection, before the write runs (so a write that waits for a lock is
+// noted too): through DatabaseSync exec, and through StatementSync run, get,
+// all and iterate (a write with RETURNING reads its rows). Statements are
+// traced to their connection through prepare. Put back when the test ends.
+function spyWrites(t) {
+  const seen = [];
+  const owner = new WeakMap();
+  const D = DatabaseSync.prototype;
+  const S = StatementSync.prototype;
+  const kept = { exec: D.exec, prepare: D.prepare, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
+  D.exec = function exec(sql) {
+    if (startsWrite(sql)) seen.push({ db: this, sql });
+    return kept.exec.call(this, sql);
+  };
+  D.prepare = function prepare(...args) {
+    const statement = kept.prepare.apply(this, args);
+    owner.set(statement, this);
+    return statement;
+  };
+  for (const name of ['run', 'get', 'all', 'iterate']) {
+    S[name] = function (...args) {
+      if (startsWrite(this.sourceSQL)) seen.push({ db: owner.get(this), sql: this.sourceSQL });
+      return kept[name].apply(this, args);
+    };
+  }
+  t.after(() => {
+    Object.assign(D, { exec: kept.exec, prepare: kept.prepare });
+    Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
+  });
+  return seen;
+}
 
 async function lockedAfterLastLook(t, { path: route }) {
+  const seen = spyWrites(t); // before the test opens any connection
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const other = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
+  const mine = (connection) => connection === other || connection === db.store.db;
   let holding = false;
   const release = () => {
     if (holding) other.exec('ROLLBACK');
@@ -286,18 +346,24 @@ async function lockedAfterLastLook(t, { path: route }) {
   });
   const record = () => db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(waiterKey('chat-1'))?.value;
 
+  // The connection whose write transaction isAlive is called in: the waiter's.
+  const looking = () => [...new Set(seen.map((entry) => entry.db))].find((c) => c !== undefined && !mine(c) && c.isOpen && c.isTransaction) ?? null;
+  const began = (connection) => seen.some((entry) => entry.db === connection && /^\s*BEGIN\b/i.test(entry.sql));
+
   let armed = false;
   let queued = false;
-  let lockedAt = null;
+  let lastLook = null; // the waiter's connection, in its deciding look
+  let atLock = null; // how many writes were noted when the lock was taken
   let lockError = null;
   const isAlive = () => {
     if (armed && !queued) {
       queued = true;
+      lastLook = looking();
       queueMicrotask(() => {
         try {
           other.exec('BEGIN IMMEDIATE');
           holding = true;
-          lockedAt = realNow();
+          atLock = seen.length;
         } catch (error) {
           lockError = error;
         }
@@ -305,14 +371,25 @@ async function lockedAfterLastLook(t, { path: route }) {
     }
     return true;
   };
-  const extra = route === 'renewal' ? { ...SLOW, lifetimeMs: 600, isAlive } : { isAlive };
-  let resolvedAt = null;
+  const extra = { busyTimeoutMs: 0, ...(route === 'renewal' ? { ...SLOW, lifetimeMs: 600, isAlive } : { isAlive }) };
+  let atResult = null;
+  let heldAtResult = false;
   let recordAtResolve;
-  const running = follow(waiter('chat-1', W1, extra).then((value) => {
-    resolvedAt = realNow();
-    recordAtResolve = record();
-    return value;
-  }));
+  const atEnd = () => {
+    atResult = seen.length;
+    heldAtResult = holding;
+  };
+  const running = follow(waiter('chat-1', W1, extra).then(
+    (value) => {
+      atEnd();
+      recordAtResolve = record();
+      return value;
+    },
+    (error) => {
+      atEnd();
+      throw error;
+    },
+  ));
   await advance(t, 160, FAST.pollMs);
   assert.equal(running.settled, false, 'armed');
   assert.notEqual(record(), undefined, 'set-up: the armed waiter has its record');
@@ -320,13 +397,21 @@ async function lockedAfterLastLook(t, { path: route }) {
   if (route === 'hint') id = await db.put({ bot: 'kq', wake: true });
   armed = true;
 
-  const value = await endsIn(t, running, route === 'renewal' ? 600 - 160 : FAST.pollMs); // the lifetime end, or the next poll
+  let value;
+  try {
+    value = await endsIn(t, running, route === 'renewal' ? 600 - 160 : FAST.pollMs); // the lifetime end, or the next poll
+  } catch (error) {
+    if (!running.error) throw error; // endsIn's own check; the waiter's error is thrown below
+  }
   release();
   assert.equal(lockError, null, `the other connection took the write lock right after the last look (${lockError?.message})`);
-  assert.notEqual(lockedAt, null, 'the lock was taken before the waiter resolved');
+  assert.equal(heldAtResult, true, 'the lock was taken before the waiter resolved');
+  assert.ok(lastLook !== null && began(lastLook), 'contrast: the spy saw the waiter\'s connection begin the write transaction of its last look, before the lock');
+  const whileHeld = seen.slice(atLock, atResult).filter((entry) => !mine(entry.db)).map((entry) => entry.sql);
+  assert.deepEqual(whileHeld, [], 'the held lock did not delay the result: no connection but the test\'s started a write between the lock and the result');
+  if (running.error) throw running.error;
   if (route === 'renewal') assert.deepEqual(value, renewal(P));
   else assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` });
-  assert.ok(resolvedAt - lockedAt < 1000, `the held lock did not delay the result (${resolvedAt - lockedAt} ms after the lock was taken)`);
   assert.equal(recordAtResolve, undefined, 'the waiter\'s record is gone when it resolves');
   if (route === 'hint') assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 }
