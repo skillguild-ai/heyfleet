@@ -246,6 +246,29 @@ export function clearWake(store, chat) {
   drop.run(OLD_AGAIN_KEY(chat));
 }
 
+// A wake line of ours starts while this chat holds no identity (hint.js,
+// 2026-12-31): retire only the oldest unstarted line matching `prompt` (and
+// any earlier unstarted non-pending lines before it in FIFO queue order, or a
+// legacy `text === null` line if no exact text matched) by marking it started
+// with no ids, clearing hook-shown ids, and letting writeRow drop the row only
+// when no unstarted or pending lines remain. Later waiting lines and their
+// queueIds survive for immediate reuse and background withdrawal.
+export function retireNamelessWake(store, { chat, prompt, now = Date.now() } = {}) {
+  const { lines } = readRow(store, chat);
+  let index = typeof prompt === 'string'
+    ? lines.findIndex((line) => !started(line) && line.text === prompt)
+    : -1;
+  if (index < 0) index = lines.findIndex((line) => !started(line) && line.text === null);
+  const nextLines = lines.map((line, i) => {
+    if (started(line)) return withoutQueueId({ ...line, ids: [] });
+    if (index >= 0 && (i === index || (i < index && line.pending !== true))) {
+      return withoutQueueId({ ...line, started: now, ids: [] });
+    }
+    return line;
+  });
+  writeRow(store, chat, { lines: nextLines, shown: [] }, now);
+}
+
 // A successful inbox call of a chat, inside its read's own transaction: it
 // cancels the retry of every line of that chat. Lines that still wait stay,
 // for the hook and the opener.

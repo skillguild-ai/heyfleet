@@ -133,14 +133,16 @@ export const TOOL_DEFINITIONS = [
       'List friends, add one with the whole friend code your user gives you, remove one, or confirm a friend\'s ' +
       'new keys with their new friend code. jobs sets whether the jobs of a friend ask your user first each time or ' +
       'start at once. connect makes the apps set up on this computer friends. mailboxes lists the mailboxes of this app ' +
-      'on this computer, each with the chat that holds it, by its id, and since when. Change something only when your user asks.',
+      'on this computer, each with the chat that holds it, by its id, and since when. free releases a held mailbox name ' +
+      'on this computer. Change something only when your user asks.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes'], description: 'default list' },
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes', 'free'], description: 'default list' },
         code: { type: 'string', description: 'the whole 52-character friend code, for add, remove and confirm' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app, as the list shows it' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask (ask your user each time) or at-once' },
+        mailbox: { type: 'string', description: 'for free: the mailbox to free, name or name/chat (default home)' },
       },
     },
   },
