@@ -204,12 +204,13 @@ const EXIT_WITHIN_MS = 10;
 // on only when the test moves the clock, after what is due then has run: so
 // which calls share one run does not depend on how fast that run was. A run has
 // no deadline on the real clock, and one that a signal ended is told; one that
-// is left when the program ends is killed.
+// is left when the program ends is counted and then killed.
 //
 // When its standard input has ended and all that is due has run, its clock
-// standing still, it tells how many database connections are open; at its end
-// it leaves the same in program-end.json, since it may end before a message of
-// it has gone (2027-01-01).
+// standing still, it tells how many database connections are open and how many
+// runs of gcloud are unfinished; at its end it leaves the same in
+// program-end.json, since it may end before a message of it has gone
+// (2027-01-01).
 const PROGRAM_CLOCK = `
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
@@ -262,7 +263,7 @@ for (const name of ['exec', 'prepare']) {
     return use.apply(this, args);
   };
 }
-const state = () => ({ at: Date.now() - start, open: [...connections].filter((db) => db.isOpen).length, signalled });
+const state = () => ({ at: Date.now() - start, open: [...connections].filter((db) => db.isOpen).length, signalled, unfinished: running });
 
 let written = '';
 const write = process.stderr.write.bind(process.stderr);
@@ -299,8 +300,9 @@ process.stdin.once('end', () => realSetImmediate(async () => {
 }));
 process.once('disconnect', () => process.exit(1)); // the test itself is gone
 process.on('exit', () => {
+  const left = state(); // before the kill: what the program leaves unfinished
   for (const run of runs) run.kill('SIGKILL');
-  fs.writeFileSync(new URL('./program-end.json', import.meta.url), JSON.stringify(state()));
+  fs.writeFileSync(new URL('./program-end.json', import.meta.url), JSON.stringify(left));
 });
 `;
 
@@ -448,7 +450,7 @@ describe('a Google login that ran out: the tool server', () => {
     child.on('message', (message) => { stood = message.stood ?? stood; });
     client.end();
     await realEvent(() => stood !== null || exit !== null, 'the end of its input');
-    assert.deepEqual(stood ?? programEnd(), { at: 31_000, open: 0, signalled: [] }, 'the server is done, with the clock standing still');
+    assert.deepEqual(stood ?? programEnd(), { at: 31_000, open: 0, signalled: [], unfinished: 0 }, 'the server is done, with the clock standing still');
     if (exit === null) {
       let moved = false; // it answers only if it is still there at that time
       child.once('message', () => { moved = true; });
@@ -458,6 +460,7 @@ describe('a Google login that ran out: the tool server', () => {
     assert.ok(exit, `the program did not end within ${EXIT_WITHIN_MS} ms of its clock`);
     assert.deepEqual(exit, { code: 0, signal: null });
     assert.deepEqual(programEnd()?.signalled, []);
+    assert.equal(programEnd()?.unfinished, 0, 'the program ended with no run of gcloud left to kill');
     assert.equal(stderr, line);
     assert.ok(!client.raw.includes(MARKER) && !stderr.includes(MARKER), 'nothing gcloud printed');
     assert.ok(!stderr.includes(ACCOUNT), 'no account in the log');
