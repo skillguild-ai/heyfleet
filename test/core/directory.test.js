@@ -51,6 +51,7 @@ import {
 } from '../../core/directory.js';
 import * as directoryModule from '../../core/directory.js';
 import { scratch } from './helpers/procs.js';
+import { heldClock } from './fixtures/held-clock.js';
 
 // The literal is a fallback so
 // a missing export fails on its own test rather than at import.
@@ -212,15 +213,18 @@ function refusedWith(code) {
 
 // ------------------------------------------------------------ store, lease, fakes
 
-function setup(t, { leaseOpts = {}, acquire = true } = {}) {
+function setup(t, { leaseOpts = {}, acquire = true, hold = false } = {}) {
   const s = scratch(t, 'issue10-');
+  // Held from here on: after scratch(), so that its cleanups can still move the
+  // clock, and before the Lease, which takes Date.now and arms its renewals.
+  const clock = hold ? heldClock(t, T0) : null;
   const file = path.join(s.dir, 'store.db');
   const store = openStore(file, { now: () => T0 });
   s.onCleanup(() => store.close());
   const lease = new Lease(store, { holder: 'A', ...leaseOpts });
   s.onCleanup(() => lease.release());
   if (acquire) assert.equal(lease.tryAcquire(), true, 'the test lease is taken');
-  return { s, file, store, lease };
+  return { s, file, store, lease, clock };
 }
 
 // Another process takes the lease: a second connection and Lease, on a clock
@@ -1973,73 +1977,79 @@ test('refreshCard: an own card expired long ago is not fresh', async (t) => {
 // hangs. No verdict depends on it.
 const T = { timeout: 30_000 };
 
-// The refresh waits on setTimeout and reads Date: both are held here and move
-// only by the function given back. Node's mock timers show the end of a step
-// as Date in every callback of it, so each step ends on a due moment or before
-// it. It then waits for the refresh that the step started, if any.
-function heldRefresh(t) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: T0 });
-  return async (h, ms) => {
-    t.mock.timers.tick(ms);
-    await h.done;
+// The refresh waits on setTimeout and reads Date, so these cases hold both
+// (fixtures/held-clock.js) and move them one millisecond at a time, turning the
+// event loop after each: work that a timer starts runs at its own time, and a
+// wait that this work arms still falls inside the span being watched. What is
+// promised at an instant is checked there. Nothing awaits the refresh without
+// moving the clock, and stop() has a limit on that clock, so a late refresh, or
+// a stop that never ends, fails an assertion instead of hanging.
+const STOP_LIMIT_MS = 5000;
+
+function heldRefresh(t, setupOptions) {
+  const { s, file, lease, clock } = setup(t, { ...setupOptions, hold: true });
+  const start = (options) => {
+    const h = startCardRefresh({ lease, ...options });
+    // Also after a failed assertion; a stop() that stays pending does not
+    // keep the rest of the cleanup from running.
+    s.onCleanup(() => clock.finish(h.stop(), 'stop() at the end of the test', STOP_LIMIT_MS));
+    return h;
   };
+  const stopped = (promise) => clock.finish(promise, 'stop()', STOP_LIMIT_MS);
+  return { s, file, clock, start, stopped };
 }
 
 test('startCardRefresh publishes at once, again after the interval, and stops on stop()', T, async (t) => {
-  const pass = heldRefresh(t);
-  const { lease } = setup(t);
+  const { clock, start, stopped } = heldRefresh(t);
   const ps = fakePubSub();
   const errors = [];
-  const h = startCardRefresh({
-    lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
+  const h = start({
+    pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
     intervalMs: 300, retryMs: 50, onError: (e) => errors.push(e),
   });
-  t.after(() => h.stop());
   assert.equal(h.running, true);
-  await pass(h, 0);
+  await clock.runDue();
   assert.equal(ps.published.length, 1, 'the first publish, at once');
-  await pass(h, 299);
+  await clock.advance(299);
   assert.equal(ps.published.length, 1, 'nothing more before the interval');
-  await pass(h, 1);
+  await clock.advance(1);
   assert.equal(ps.published.length, 2, 'the second publish, after the interval');
   const [c1, c2] = ps.published.map((p) => readCard(p));
   assert.equal(c2.created - c1.created, 300, `second card ${c2.created - c1.created} ms after the first`);
   assert.equal(c1.id, idText(A.id));
-  h.stop();
+  const count = ps.published.length; // counted at the stop, before anything else runs
+  const ending = h.stop();
   assert.equal(h.running, false);
-  const count = ps.published.length;
-  await pass(h, 700); // past the moments when the next two would have been due
+  await stopped(ending);
+  await clock.advance(700); // past the moments when the next two would have been due
   assert.equal(ps.published.length, count, 'nothing after stop');
   assert.deepEqual(errors, []);
 });
 
 // startCardRefresh wakes at the expiry when it comes before the interval.
 test('startCardRefresh wakes at the card expiry when that comes before the interval', T, async (t) => {
-  const pass = heldRefresh(t);
-  const { lease } = setup(t);
+  const { clock, start, stopped } = heldRefresh(t);
   const ps = fakePubSub();
   const errors = [];
-  const h = startCardRefresh({
-    lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
+  const h = start({
+    pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
     lifetimeMs: 1000, retryMs: 50, onError: (e) => errors.push(e),
   }); // intervalMs: the default 24 h
-  t.after(() => h.stop());
-  await pass(h, 0);
+  await clock.runDue();
   assert.equal(ps.published.length, 1, 'the first publish');
-  await pass(h, 999);
+  await clock.advance(999);
   assert.equal(ps.published.length, 1, 'nothing more before the first card expires');
-  await pass(h, 1);
+  await clock.advance(1);
   assert.equal(ps.published.length, 2, 'a publish at the first card expiry');
   const [c1, c2] = ps.published.map((p) => readCard(p));
   assert.equal(c1.expires - c1.created, 1000);
   assert.equal(c2.created, c1.expires, `the second card (${c2.created - c1.created} ms later) comes at the first expiry`);
-  h.stop();
+  await stopped(h.stop());
   assert.deepEqual(errors, []);
 });
 
 test('startCardRefresh retries after an error through onError', T, async (t) => {
-  const pass = heldRefresh(t);
-  const { lease } = setup(t);
+  const { clock, start, stopped } = heldRefresh(t);
   const down = new PubSubError('UNAVAILABLE', 'publish directory: HTTP 503 UNAVAILABLE', 503);
   let attempts = 0;
   const times = [];
@@ -2051,53 +2061,49 @@ test('startCardRefresh retries after an error through onError', T, async (t) => 
     },
   });
   const errors = [];
-  const h = startCardRefresh({
-    lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
+  const h = start({
+    pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
     intervalMs: 60_000, retryMs: 100, onError: (e) => errors.push(e),
   });
-  t.after(() => h.stop());
-  await pass(h, 0);
+  await clock.runDue();
   assert.equal(attempts, 1, 'the first attempt, at once');
-  await pass(h, 99);
+  await clock.advance(99);
   assert.equal(attempts, 1, 'no retry before retryMs');
-  await pass(h, 1);
+  await clock.advance(1);
   assert.equal(ps.published.length, 1, 'the retry publishes');
   assert.deepEqual(errors, [down]);
   assert.equal(times[1] - times[0], 100, `retried after ${times[1] - times[0]} ms`);
   assert.equal(h.running, true);
-  h.stop();
+  const ending = h.stop();
   assert.equal(h.running, false);
+  await stopped(ending);
 });
 
 test('startCardRefresh stops for good when the lease is lost', T, async (t) => {
-  const pass = heldRefresh(t);
-  const { s, file, lease } = setup(t, LOSABLE);
+  const { s, file, clock, start } = heldRefresh(t, LOSABLE);
   const ps = fakePubSub();
-  const h = startCardRefresh({
-    lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
+  const h = start({
+    pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
     intervalMs: 200, retryMs: 50, onError: () => {},
   });
-  t.after(() => h.stop());
-  await pass(h, 0);
+  await clock.runDue();
   assert.equal(ps.published.length, 1, 'the first publish');
   await takeOver(s, file);
-  await pass(h, 200); // the next refresh is due
+  await clock.advance(200); // the next refresh is due
   assert.equal(h.running, false, 'the refresh stopped');
-  await pass(h, 500); // past every retry and refresh that could still be due
+  await clock.advance(500); // past every retry and refresh that could still be due
   assert.equal(ps.published.length, 1, 'nothing published after the lease was lost');
 });
 
 test('startCardRefresh without the lease stops at once and publishes nothing', T, async (t) => {
-  const pass = heldRefresh(t);
-  const { lease } = setup(t, { acquire: false });
+  const { clock, start } = heldRefresh(t, { acquire: false });
   const ps = fakePubSub();
-  const h = startCardRefresh({
-    lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
+  const h = start({
+    pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT,
     intervalMs: 200, retryMs: 50, onError: () => {},
   });
-  t.after(() => h.stop());
-  await pass(h, 0);
+  await clock.runDue();
   assert.equal(h.running, false, 'the refresh stopped');
-  await pass(h, 300); // past the moments a retry or a refresh would have been due
+  await clock.advance(300); // past the moments a retry or a refresh would have been due
   assert.deepEqual(ops(ps, 'publish'), []);
 });

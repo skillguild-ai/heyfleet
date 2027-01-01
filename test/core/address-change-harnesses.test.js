@@ -104,6 +104,10 @@ const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, ret
 // How long after its start a case's pre-seeded card becomes due, on the test's
 // clock. Less than the 30 s for which the other loops sleep.
 const REFRESH_LEAD_MS = 10_000;
+// How long the cases watch, from the refresh's due moment or later, for a
+// Pub/Sub call that must not come after the stop: a call that something queued
+// at the stop with a shorter wait than this runs inside the watch.
+const AFTER_STOP_MS = 320;
 const TOKENS = {
   async idToken() {
     throw new Error('no robot in these tests');
@@ -112,6 +116,10 @@ const TOKENS = {
     throw new Error('no live Google token in these tests');
   },
 };
+
+// A server or sidecar that waits on the held clock while it starts gets that
+// clock moved, by this much at most, so that it fails the case and does not hang it.
+const START_LIMIT_MS = 10_000;
 
 // An MCP client whose requests are bounded on the test's clock: a reply may
 // need the mailroom or a submit timeout, which only the clock's steps move.
@@ -296,7 +304,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         const { input, output } = mcpStreams();
         const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness: 'codex',
           home: me.home,
           input,
@@ -306,7 +314,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 300,
           mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
-        });
+        }), 'tool server start', START_LIMIT_MS);
         s.onCleanup(async () => {
           client.end();
           await clock.finish(server.closed, 'tool server closed', 5000);
@@ -407,7 +415,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         assert.equal(s3.isError, true, textOf(s3));
         assertRestartText(textOf(s3), { what: `${label} send(retry)`, app: 'Codex', causePattern, oldAddress: me.address });
 
-        await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+        await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
         assert.equal(noticeRows(checkStore).length, rowsBefore, 'no outbox row enqueued');
         assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub activity');
 
@@ -438,7 +446,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         const { input, output } = mcpStreams();
         const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness,
           home: me.home,
           input,
@@ -448,7 +456,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 250,
           mailroom: { ...FAST, onError: () => {} },
-        });
+        }), 'tool server start', START_LIMIT_MS);
         s.onCleanup(async () => {
           client.end();
           await clock.finish(server.closed, `${harness} server closed`, 5000);
@@ -500,7 +508,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
     const { input, output } = mcpStreams();
     const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-    const server = await startToolServer({
+    const server = await clock.finish(startToolServer({
       harness: 'copilot',
       home: me.home,
       input,
@@ -510,7 +518,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       certs,
       submitTimeoutMs: 3000,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
-    });
+    }), 'tool server start', START_LIMIT_MS);
     s.onCleanup(async () => {
       client.end();
       await clock.finish(server.closed, 'copilot server closed', 5000);
@@ -560,7 +568,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       const errCap = captureStderr(st);
 
       // No mailroom.onError and no stderr option — real production Codex path.
-      const server = await startToolServer({
+      const server = await clock.finish(startToolServer({
         harness: 'codex',
         home: me.home,
         input,
@@ -570,7 +578,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         certs,
         submitTimeoutMs: 250,
         mailroom: { ...FAST },
-      });
+      }), 'tool server start', START_LIMIT_MS);
       s.onCleanup(async () => {
         client.end();
         await clock.finish(server.closed, 'codex stderr server closed', 5000);
@@ -624,7 +632,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
         const errSink = sink();
 
-        const server = await startToolServer({
+        const server = await clock.finish(startToolServer({
           harness,
           home: me.home,
           input,
@@ -635,7 +643,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
           certs,
           submitTimeoutMs: 250,
           mailroom: { ...FAST },
-        });
+        }), 'tool server start', START_LIMIT_MS);
         s.onCleanup(async () => {
           client.end();
           await clock.finish(server.closed, `${harness} stderr server closed`, 5000);
@@ -674,7 +682,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
       const errCap = captureStderr(st);
 
-      const server = await startToolServer({
+      const server = await clock.finish(startToolServer({
         harness: 'codex',
         home: me.home,
         input,
@@ -684,7 +692,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         certs,
         submitTimeoutMs: 250,
         mailroom: { ...FAST },
-      });
+      }), 'tool server start', START_LIMIT_MS);
       s.onCleanup(async () => {
         client.end();
         await clock.finish(server.closed, 'transient server closed', 5000);
@@ -722,7 +730,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       const pulled = trackPulls(pubsub);
       const errors = [];
 
-      const sc = await startAntigravityMailroom({
+      const sc = await clock.finish(startAntigravityMailroom({
         home: me.home,
         env: {},
         pubsub,
@@ -732,7 +740,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         sendMessage: async () => true,
         log: () => {},
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
-      });
+      }), 'agy sidecar start', START_LIMIT_MS);
       s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
 
       await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
@@ -765,7 +773,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       assert.equal(leaseHolder(checkStore), null, 'sidecar lease released');
 
       const callsAfterStop = pubsub.calls.length;
-      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
       const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
@@ -788,7 +796,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       const pulled = trackPulls(pubsub);
       const logged = [];
 
-      const sc = await startAntigravityMailroom({
+      const sc = await clock.finish(startAntigravityMailroom({
         home: me.home,
         env: {},
         pubsub,
@@ -798,7 +806,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         sendMessage: async () => true,
         log: (...a) => logged.push(a.join(' ')),
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
-      });
+      }), 'agy sidecar start', START_LIMIT_MS);
       s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
 
       await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
@@ -828,7 +836,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       });
       // Go past the due moment: a pull or a publish that comes late counts too.
       const callsAtDue = pubsub.calls.length;
-      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
@@ -869,7 +877,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         const { input, output } = mcpStreams();
         const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
 
-        const server = await startAntigravityToolServer({
+        const server = await clock.finish(startAntigravityToolServer({
           home: me.home,
           env: {},
           parentExecutable: APP_LS,
@@ -883,7 +891,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
           takeoverMs: 300,
           renewMs: 50,
           leaseRetryMs: 20,
-        });
+        }), 'agy tool server start', START_LIMIT_MS);
         s.onCleanup(async () => {
           client.end();
           await clock.finish(server.closed, 'agy server closed', 5000);
@@ -964,7 +972,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
     const srvPub = google.client('agy-srv-ok');
     const errors = [];
 
-    const sc = await startAntigravityMailroom({
+    const sc = await clock.finish(startAntigravityMailroom({
       home: me.home,
       env: {},
       pubsub: scPub,
@@ -974,13 +982,13 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       sendMessage: async () => true,
       log: () => {},
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
-    });
+    }), 'agy sidecar start', START_LIMIT_MS);
     s.onCleanup(() => clock.finish(sc.stop(), 'sidecar stop', 5000));
     await clock.until(() => sc.mailroom.state === 'active', 'sidecar active');
 
     const { input, output } = mcpStreams();
     const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
-    const server = await startAntigravityToolServer({
+    const server = await clock.finish(startAntigravityToolServer({
       home: me.home,
       env: {},
       parentExecutable: APP_LS,
@@ -990,7 +998,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
       tokens: TOKENS,
       certs,
       submitTimeoutMs: 3000,
-    });
+    }), 'agy tool server start', START_LIMIT_MS);
     s.onCleanup(async () => {
       client.end();
       await clock.finish(server.closed, 'agy server closed', 5000);
@@ -1035,7 +1043,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       const pulled = trackPulls(pubsub);
       const errors = [];
 
-      const running = await startOrcaMailroom({
+      const running = await clock.finish(startOrcaMailroom({
         home: me.home,
         orcaBin: '/usr/bin/true',
         orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1046,7 +1054,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         certs,
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
         log: () => {},
-      });
+      }), 'orca mailroom start', START_LIMIT_MS);
       s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
 
       await clock.until(() => running.mailroom.state === 'active', 'orca active');
@@ -1079,7 +1087,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       assert.equal(leaseHolder(checkStore), null, 'orca lease released');
 
       const callsAfterStop = pubsub.calls.length;
-      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
       const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
@@ -1102,7 +1110,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       const pulled = trackPulls(pubsub);
       const logged = [];
 
-      const running = await startOrcaMailroom({
+      const running = await clock.finish(startOrcaMailroom({
         home: me.home,
         orcaBin: '/usr/bin/true',
         orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1113,7 +1121,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         certs,
         mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
         log: (...a) => logged.push(a.join(' ')),
-      });
+      }), 'orca mailroom start', START_LIMIT_MS);
       s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
 
       await clock.until(() => running.mailroom.state === 'active', 'orca active');
@@ -1143,7 +1151,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       });
       // Go past the due moment: a pull or a publish that comes late counts too.
       const callsAtDue = pubsub.calls.length;
-      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), 200);
+      await roundsRun(clock, countReads(st, path.join(me.dir, 'config.json')), AFTER_STOP_MS);
       assert.equal(pubsub.calls.length, callsAtDue, 'no Pub/Sub calls after stop');
 
       const cardAddrs = pubsub.publishes
@@ -1183,14 +1191,14 @@ describe('changed config.json: Orca mailroom and tool server', () => {
     const serve = async (sessionId, { submitTimeoutMs = 200 } = {}) => {
       const { input, output } = mcpStreams();
       const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
-      const server = await startOrcaToolServer({
+      const server = await clock.finish(startOrcaToolServer({
         home,
         env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: sessionId },
         orca: fake.orca,
         input,
         output,
         submitTimeoutMs,
-      });
+      }), 'orca tool server start', START_LIMIT_MS);
       s.onCleanup(async () => {
         client.end();
         await clock.finish(server.closed, 'orca server closed', 5000);
@@ -1283,7 +1291,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
     const pubsub = google.client('orca-ok');
     const errors = [];
 
-    const running = await startOrcaMailroom({
+    const running = await clock.finish(startOrcaMailroom({
       home: w.home,
       orcaBin: '/usr/bin/true',
       orca: async () => ({ ok: true, result: { worktrees: [] } }),
@@ -1294,7 +1302,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
       certs,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
       log: () => {},
-    });
+    }), 'orca mailroom start', START_LIMIT_MS);
     s.onCleanup(() => clock.finish(running.stop(), 'orca mailroom stop', 5000));
     await clock.until(() => running.mailroom.state === 'active', 'orca mailroom active');
 

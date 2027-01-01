@@ -33,6 +33,11 @@ export function heldClock(t, now) {
   const settle = async () => {
     for (let i = 0; i < TURNS; i += 1) await turn();
   };
+  // Runs what is due at this instant, without moving the clock.
+  const runDue = async () => {
+    t.mock.timers.tick(0);
+    await settle();
+  };
   const advance = async (ms) => {
     for (let i = 0; i < ms; i += 1) {
       t.mock.timers.tick(1);
@@ -54,7 +59,7 @@ export function heldClock(t, now) {
     await until(() => settled, what, limitMs);
     return result;
   };
-  return { advance, until, finish };
+  return { runDue, advance, until, finish };
 }
 
 // Counts the reads of `file` from now on. Each standby round of a mailroom

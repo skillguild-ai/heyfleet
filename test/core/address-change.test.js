@@ -105,6 +105,10 @@ import {
 
 const T = { timeout: 30_000 };
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
+// How long a refresh case watches, from its card's due moment, for a Pub/Sub
+// call that must not come after the stop: a call that something queued at the
+// stop with a shorter wait than this runs inside the watch.
+const AFTER_STOP_MS = 320;
 const ADDRESS_A = 'owner/mac-a/codex';
 const ROBOT_A = 'mac-a-msg@example-project.iam.gserviceaccount.com';
 const ROBOT_B = 'mac-b-msg@example-project.iam.gserviceaccount.com';
@@ -467,7 +471,7 @@ describe('running mailroom stops on person or machine change without republishin
 
       const callsAfterStop = pubsub.calls.length;
       const configReads = countReads(t, path.join(s.dir, 'config.json'));
-      await clock.advance(200); // several acquireEveryMs rounds, to verify no late publish or pull
+      await clock.advance(AFTER_STOP_MS); // many acquireEveryMs rounds, to verify no late publish or pull
       assert.ok(configReads() >= 3, `standby rounds ran (config.json read ${configReads()} times)`);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub calls after entering standby');
       assert.equal(

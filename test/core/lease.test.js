@@ -95,7 +95,9 @@ async function holderProcess(s, file, holder, { takeoverMs = TAKEOVER, renewMs =
   const request = (cmd, args = {}) => {
     const id = (rid += 1);
     const reply = next((m) => m.rid === id);
-    proc.send({ rid: id, cmd, ...args });
+    // A child that has ended is reported by its exit; without a callback the
+    // failed send would also be an 'error' that nothing handles.
+    proc.send({ rid: id, cmd, ...args }, () => {});
     return reply;
   };
   const ready = await next((m) => m.type === 'ready');
@@ -355,10 +357,28 @@ async function race(s, store, racers) {
   const n = racers.length;
   const before = storedGeneration(store);
   const go = path.join(s.dir, 'go');
-  const asked = racers.map((r) => r.request('tryAcquireOn', { go }));
-  await Promise.all(racers.map((r) => r.armed()));
-  fs.writeFileSync(go, ''); // every racer waits for this file, then tries
-  const replies = await Promise.all(asked);
+  // Each reply is handled from the moment it is asked for: a racer that ends
+  // early, or a failure before the gate opens, leaves no rejection that nothing
+  // handles.
+  const asked = racers.map((r) => r
+    .request('tryAcquireOn', { go })
+    .catch((e) => ({ ok: false, error: { message: e.message } })));
+  let replies;
+  try {
+    const armed = await Promise.allSettled(racers.map((r) => r.armed()));
+    assert.deepEqual(
+      armed.filter((a) => a.status === 'rejected').map((a) => a.reason.message),
+      [],
+      'every racer waits at the gate',
+    );
+    fs.writeFileSync(go, ''); // every racer waits for this file, then tries
+    replies = await Promise.all(asked);
+  } catch (error) {
+    // The racers may still spin at the gate: end them and take their replies.
+    for (const r of racers) r.kill('SIGKILL');
+    await Promise.all(asked);
+    throw error;
+  }
   for (const r of replies) assert.equal(r.ok, true, `a racer failed: ${JSON.stringify(r.error)}`);
   const winners = replies.filter((r) => r.value === true);
   assert.equal(winners.length, 1, `exactly one winner (got ${winners.length})`);

@@ -1,6 +1,6 @@
 // Child process for lease.test.js: a Lease on a store in a process of its own,
-// like helpers/worker.js, but with its Date and its renewal timer
-// (setInterval) held by Node's mock timers. Its clock moves only on the
+// like helpers/worker.js, but with its Date and its timers (setTimeout,
+// setInterval) held by Node's mock timers. Its clock moves only on the
 // parent's command ('move', 'setTime'), so its lease ages and is renewed when
 // the test says so, not when this machine gets to it.
 // argv[2] is JSON: { file, holder, takeoverMs, renewMs, now }. Commands come
@@ -25,7 +25,7 @@ let lostCount = 0;
 try {
   store = openStore(cfg.file);
   // After the store is open, and before the Lease takes Date.now as its clock.
-  mock.timers.enable({ apis: ['Date', 'setInterval'], now: cfg.now });
+  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: cfg.now });
   lease = new Lease(store, {
     holder: cfg.holder,
     takeoverMs: cfg.takeoverMs,
@@ -57,8 +57,16 @@ const commands = {
   check: () => ({ value: lease.check() }),
   release: () => { lease.release(); return { held: lease.held }; },
 
-  // Moves this process's clock: the renewals that come due run.
-  move: (m) => { mock.timers.tick(m.ms); return {}; },
+  // Moves this process's clock one millisecond at a time, turning the event
+  // loop after each: the renewals that come due run at their own time, and a
+  // wait that one of them arms still falls inside the move.
+  move: async (m) => {
+    for (let i = 0; i < m.ms; i += 1) {
+      mock.timers.tick(1);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return {};
+  },
   // Puts the clock ahead, as a process finds it after it stood still: no timer
   // has had its turn yet.
   setTime: (m) => { mock.timers.setTime(m.now); return {}; },
