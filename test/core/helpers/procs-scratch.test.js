@@ -460,3 +460,291 @@ describe('scratch cleanup contract', () => {
     assert.equal(fs.existsSync(dir), false);
   });
 });
+
+// Hooks that a test registers with t.after after scratch(t), such as a stop of
+// a server that still writes into the folder: they run after the children
+// ended and the onCleanup callbacks ran, and before the folder is removed.
+// node:test runs after-hooks in registration order, so without this the
+// removal ran before such a later hook. Written from the requirement and the
+// public interface, before the code (2027-01-01).
+
+// A fake test context that runs its after-hooks as node:test 26 does: in
+// registration order, hooks added while they run at the end, each called
+// with the context as `this` and as its argument, and no further hook after
+// the first one that throws or rejects. `calls` records every call of the
+// original after(), with its arguments. run(look) returns, for the error,
+// what look() saw at the moment it surfaced.
+function fakeRunner() {
+  const calls = [];
+  const t = {
+    after(fn, options) {
+      calls.push({ fn, options, count: arguments.length });
+    },
+  };
+  async function run(look = () => undefined) {
+    for (let i = 0; i < calls.length; i++) {
+      try {
+        await calls[i].fn.call(t, t);
+      } catch (error) {
+        return { ok: false, error, seen: look() };
+      }
+    }
+    return { ok: true };
+  }
+  return { t, calls, run };
+}
+
+const ended = (child) => child.proc.exitCode !== null || child.proc.signalCode !== null;
+
+describe('scratch and hooks registered after it', () => {
+  test('a later t.after hook runs after the children ended and the onCleanup callbacks ran, and before the folder is removed', { timeout: 30_000 }, async () => {
+    const { t, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-');
+    let child;
+    try {
+      child = await s.openChild();
+      const events = [];
+      s.onCleanup(() => {
+        events.push(['closer', fs.existsSync(s.dir), ended(child)]);
+      });
+      t.after(() => {
+        events.push(['later', fs.existsSync(s.dir), ended(child)]);
+      });
+
+      const out = await run();
+
+      assert.equal(out.ok, true, `cleanup ran without an error: ${out.error}`);
+      assert.deepEqual(events, [['closer', true, true], ['later', true, true]]);
+      assert.equal(fs.existsSync(s.dir), false, 'the folder is removed at the end');
+    } finally {
+      await child?.destroy();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('several later hooks run in registration order and are awaited, and a hook registered inside one of them runs too, all before the removal', async () => {
+    const { t, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-order-');
+    const events = [];
+    try {
+      s.onCleanup(() => {
+        events.push(['closer', fs.existsSync(s.dir)]);
+      });
+      t.after(() => {
+        events.push(['first', fs.existsSync(s.dir)]);
+        t.after(() => {
+          events.push(['nested', fs.existsSync(s.dir)]);
+        });
+      });
+      t.after(async () => {
+        await flushTurns();
+        events.push(['second', fs.existsSync(s.dir)]);
+      });
+
+      const out = await run();
+
+      assert.equal(out.ok, true, `cleanup ran without an error: ${out.error}`);
+      assert.deepEqual(events, [['closer', true], ['first', true], ['second', true], ['nested', true]]);
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a later hook that throws: the remaining later hooks still run, the folder is removed, and the error is thrown as is at the end', async () => {
+    const { t, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-throw-');
+    const boom = new Error('later hook failed');
+    const events = [];
+    try {
+      t.after(() => {
+        events.push('first');
+        throw boom;
+      });
+      t.after(() => {
+        events.push(['second', fs.existsSync(s.dir)]);
+      });
+
+      const out = await run(() => ({ events: [...events], dirExists: fs.existsSync(s.dir) }));
+
+      assert.equal(out.ok, false, 'cleanup surfaces the error');
+      assert.equal(out.error, boom, 'one error, thrown as is');
+      assert.deepEqual(out.seen, { events: ['first', ['second', true]], dirExists: false }, 'at the end: after the remaining later hook ran and the folder was removed');
+      assert.deepEqual(events, ['first', ['second', true]]);
+      assert.equal(fs.existsSync(s.dir), false, 'the folder is still removed');
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an onCleanup error surfaces at the end, after the later hooks ran', async () => {
+    const { t, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-closer-');
+    const closerErr = new Error('closer failed');
+    const events = [];
+    try {
+      s.onCleanup(() => {
+        events.push('closer');
+        throw closerErr;
+      });
+      t.after(() => {
+        events.push(['later', fs.existsSync(s.dir)]);
+      });
+
+      const out = await run(() => ({ events: [...events], dirExists: fs.existsSync(s.dir) }));
+
+      assert.equal(out.ok, false, 'cleanup surfaces the error');
+      assert.equal(out.error, closerErr, 'one error, thrown as is');
+      assert.deepEqual(out.seen, { events: ['closer', ['later', true]], dirExists: false }, 'at the end: after the later hook ran and the folder was removed');
+      assert.deepEqual(events, ['closer', ['later', true]]);
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('errors of an onCleanup callback, a rejecting later hook and a throwing later hook surface together at the end as an AggregateError', async () => {
+    await withCapturedUnhandledRejections(async (unhandled) => {
+      const { t, run } = fakeRunner();
+      const s = scratch(t, 'scratch-later-many-');
+      const closerErr = new Error('closer failed');
+      const rejectErr = new Error('later hook rejected');
+      const throwErr = new Error('later hook threw');
+      const events = [];
+      try {
+        s.onCleanup(() => {
+          events.push('closer');
+          throw closerErr;
+        });
+        t.after(async () => {
+          events.push('rejects');
+          await flushTurns();
+          throw rejectErr;
+        });
+        t.after(() => {
+          events.push('throws');
+          throw throwErr;
+        });
+        t.after(() => {
+          events.push(['healthy', fs.existsSync(s.dir)]);
+        });
+
+        const out = await run(() => ({ events: [...events], dirExists: fs.existsSync(s.dir) }));
+        await flushTurns();
+
+        assert.equal(out.ok, false, 'cleanup surfaces the errors');
+        assert.ok(out.error instanceof AggregateError, `several errors as an AggregateError, got: ${out.error}`);
+        assert.equal(out.error.message, 'scratch cleanup failed');
+        assert.equal(out.error.errors.length, 3);
+        for (const e of [closerErr, rejectErr, throwErr]) assert.equal(out.error.errors.includes(e), true, `${e.message} is among them`);
+        assert.deepEqual(out.seen, { events: ['closer', 'rejects', 'throws', ['healthy', true]], dirExists: false }, 'at the end: after every later hook ran and the folder was removed');
+        assert.deepEqual(events, ['closer', 'rejects', 'throws', ['healthy', true]]);
+        assert.equal(fs.existsSync(s.dir), false);
+        assert.deepEqual(unhandled, [], 'no rejection left unhandled');
+      } finally {
+        fs.rmSync(s.dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  test('with no hook registered after scratch(t), exactly one hook is registered and it does everything', async () => {
+    const { t, calls, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-none-');
+    const events = [];
+    try {
+      s.onCleanup(() => {
+        events.push(['closer', fs.existsSync(s.dir)]);
+      });
+      assert.equal(calls.length, 1);
+
+      const out = await run();
+
+      assert.equal(out.ok, true, `cleanup ran without an error: ${out.error}`);
+      assert.equal(calls.length, 1, 'no hook was added while it ran');
+      assert.deepEqual(events, [['closer', true]]);
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a hook registered before scratch(t) is left as it is and runs first', async () => {
+    const { t, calls, run } = fakeRunner();
+    const events = [];
+    const options = { timeout: 1234 };
+    const before = () => {
+      events.push('before');
+    };
+    t.after(before, options);
+    const s = scratch(t, 'scratch-later-before-');
+    try {
+      s.onCleanup(() => {
+        events.push('closer');
+      });
+      assert.equal(calls[0].fn, before, 'the same function');
+      assert.equal(calls[0].options, options, 'with the same options');
+
+      const out = await run();
+
+      assert.equal(out.ok, true, `cleanup ran without an error: ${out.error}`);
+      assert.deepEqual(events, ['before', 'closer']);
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("t.after's options pass through to the original t.after", async () => {
+    const { t, calls, run } = fakeRunner();
+    const s = scratch(t, 'scratch-later-options-');
+    const options = { timeout: 4321 };
+    let ran = false;
+    try {
+      t.after(() => {
+        ran = true;
+      }, options);
+      assert.ok(calls.some((c) => c.options === options), 'the original after() got the options object');
+
+      const out = await run();
+
+      assert.equal(out.ok, true, `cleanup ran without an error: ${out.error}`);
+      assert.equal(ran, true, 'the hook ran');
+      assert.equal(fs.existsSync(s.dir), false);
+    } finally {
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('in a real node:test subtest, a later t.after sees the folder, the ended child and the onCleanup callbacks done, and may write into it; after the subtest the folder is gone', { timeout: 30_000 }, async (t) => {
+    let dir;
+    const events = [];
+
+    await t.test('subtest using scratch and a later hook', async (sub) => {
+      sub.after(() => {
+        events.push(['before-scratch', fs.existsSync(dir)]);
+      });
+      const s = scratch(sub, 'scratch-real-later-');
+      dir = s.dir;
+      const child = await s.openChild();
+      s.onCleanup(() => {
+        events.push(['closer', fs.existsSync(dir), ended(child)]);
+      });
+      sub.after(() => {
+        events.push(['later', fs.existsSync(dir), ended(child)]);
+        // As a server stop that still writes into the folder.
+        fs.writeFileSync(path.join(dir, 'written-by-a-later-hook.txt'), 'late\n');
+        sub.after(() => {
+          events.push(['nested', fs.existsSync(dir)]);
+        });
+      }, { timeout: 20_000 });
+    });
+
+    assert.deepEqual(events, [
+      ['before-scratch', true],
+      ['closer', true, true],
+      ['later', true, true],
+      ['nested', true],
+    ]);
+    assert.equal(fs.existsSync(dir), false, 'the folder is gone after the subtest');
+  });
+});

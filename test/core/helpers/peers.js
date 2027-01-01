@@ -112,26 +112,69 @@ export const rowsOfKind = (store, kind) =>
     .all(kind)
     .map((r) => ({ ...r, payload: JSON.parse(r.payload), result: r.result == null ? null : JSON.parse(r.result) }));
 
-// A fake mailroom for tool tests: its own Lease on the store and a runOutbox
-// loop every everyMs with the given handler. Stopped when the test ends.
+// The real setImmediate, kept before any test puts the timers on its own clock.
+const realSetImmediate = setImmediate;
+
+// A fake mailroom for tool tests: its own Lease on the store, and a runOutbox
+// with the given handler every everyMs (setInterval), and at once on kick().
+// everyMs null: no interval, it runs only when kicked, so no timer decides
+// when a row is handled. A kick during a run gives one more run, one
+// event-loop turn after it, so runs that never stopped would not starve the
+// test; idle() resolves once no run is going on and none is due. Stopped when
+// the test ends (2027-01-01).
 export function fakeHolder(s, store, handler, { everyMs = 20 } = {}) {
   const lease = new Lease(store, { holder: 'test-holder', takeoverMs: 60_000, renewMs: 60_000 });
   assert.equal(lease.tryAcquire(), true, 'the fake holder takes the lease');
   const errors = [];
   let busy = false;
-  const timer = setInterval(() => {
-    if (busy) return;
+  let again = false; // kicked during a run
+  let stopped = false;
+  let idleWaiters = [];
+  const settle = () => {
+    if (busy || again) return;
+    const waiters = idleWaiters;
+    idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  };
+  const run = () => {
+    again = false;
+    if (stopped) { // stopped while this run waited for its turn
+      busy = false;
+      settle();
+      return;
+    }
     busy = true;
     runOutbox(lease, handler)
       .catch((e) => errors.push(e))
-      .finally(() => { busy = false; });
+      .finally(() => {
+        if (again && !stopped) {
+          realSetImmediate(run); // still busy until that run
+          return;
+        }
+        busy = false;
+        again = false;
+        settle();
+      });
+  };
+  const timer = everyMs === null ? null : setInterval(() => {
+    if (!busy) run();
   }, everyMs);
+  const kick = () => {
+    if (stopped) return;
+    if (busy) again = true;
+    else run();
+  };
+  const idle = () => new Promise((resolve) => {
+    idleWaiters.push(resolve);
+    settle();
+  });
   const stop = () => {
-    clearInterval(timer);
+    stopped = true;
+    if (timer) clearInterval(timer);
     lease.release();
   };
   s.onCleanup(stop);
-  return { lease, errors, stop };
+  return { lease, errors, stop, kick, idle };
 }
 
 // Every form in which a private seed of `who` could leak into text.
