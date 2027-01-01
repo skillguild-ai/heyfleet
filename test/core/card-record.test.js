@@ -8,15 +8,22 @@
 //   stores the card; without it they record nothing.
 // Stores and leases are real, in scratch folders under <repo>/.tmp; Pub/Sub
 // is a fake that records publishes.
+//
+// Time (2027-01-01): no real time decides a result here. Every test puts Date,
+// setTimeout, setInterval and performance.now on a clock that only it moves
+// (fixtures/held-clock.js), before setup() takes the lease, whose renewal is a
+// timer. What is waited for is waited for on that clock, up to a limit, and
+// one that does not come by then is an assertion.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as directory from '../../core/directory.js';
 import { friendCode } from '../../core/friend-code.js';
-import { waitFor } from './helpers/procs.js';
 import { A, NOW, DAY, ACCOUNT_A, setup } from './helpers/messages.js';
 import { cardKeys } from './helpers/peers.js';
+import { heldClock } from './fixtures/held-clock.js';
+import { watch } from './fixtures/held-watch.js';
 
 const PROJECT = 'heyfleet-test';
 const ADDRESS_A = 'owner/mac-a/claude-code';
@@ -37,6 +44,7 @@ function publishes() {
 }
 
 test('recordPublishedCard writes the JSON of { project, address, account, code } with takes, and publishedCard reads it back', (t) => {
+  heldClock(t, NOW);
   const { store } = setup(t, { prefix: 'issue14-rec-' });
   const record = { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A };
   directory.recordPublishedCard(store, record);
@@ -45,6 +53,7 @@ test('recordPublishedCard writes the JSON of { project, address, account, code }
 });
 
 test('publishedCard is null when nothing is recorded or the record is not readable JSON', (t) => {
+  heldClock(t, NOW);
   const { store } = setup(t, { prefix: 'issue14-rec-' });
   assert.equal(directory.publishedCard(store), null);
   store.setState(KEY, '{"project": "heyfleet-test", ');
@@ -52,6 +61,7 @@ test('publishedCard is null when nothing is recorded or the record is not readab
 });
 
 test('publishCard with a project records the card it published', T, async (t) => {
+  heldClock(t, NOW);
   const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
   const pubsub = publishes();
   await directory.publishCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
@@ -62,12 +72,14 @@ test('publishCard with a project records the card it published', T, async (t) =>
 });
 
 test('publishCard without a project records nothing', T, async (t) => {
+  heldClock(t, NOW);
   const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
   await directory.publishCard({ lease, pubsub: publishes(), identity: A, address: ADDRESS_A, account: ACCOUNT_A, now: NOW });
   assert.equal(store.getState(KEY), null);
 });
 
 test('a publish whose commit fails records nothing: the record goes in the commit that stores the card', T, async (t) => {
+  const clock = heldClock(t, NOW);
   const ctx = setup(t, { prefix: 'issue14-rec-' });
   const { takeOver } = await import('./helpers/messages.js');
   const pubsub = {
@@ -77,8 +89,13 @@ test('a publish whose commit fails records nothing: the record goes in the commi
       return messages.map(() => 'm1');
     },
   };
+  // The take-over waits until the holder's lease is 50 ms old, on this clock.
   await assert.rejects(
-    directory.publishCard({ lease: ctx.lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW }),
+    clock.finish(
+      directory.publishCard({ lease: ctx.lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW }),
+      'the publish',
+      3000,
+    ),
     (e) => e.code === 'HEYFLEET_LEASE_LOST',
   );
   assert.equal(ctx.store.getState(KEY), null, 'no record without the card');
@@ -86,6 +103,7 @@ test('a publish whose commit fails records nothing: the record goes in the commi
 });
 
 test('refreshCard with a project records a publish; a fresh card publishes nothing', T, async (t) => {
+  heldClock(t, NOW);
   const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
   const pubsub = publishes();
   const first = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
@@ -97,6 +115,7 @@ test('refreshCard with a project records a publish; a fresh card publishes nothi
 });
 
 test('refreshCard with a new account label records the new label', T, async (t) => {
+  heldClock(t, NOW);
   const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
   const pubsub = publishes();
   await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
@@ -107,6 +126,7 @@ test('refreshCard with a new account label records the new label', T, async (t) 
 });
 
 test('refreshCard without a project records nothing', T, async (t) => {
+  heldClock(t, NOW);
   const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
   const out = await directory.refreshCard({ lease, pubsub: publishes(), identity: A, address: ADDRESS_A, account: ACCOUNT_A, now: NOW });
   assert.equal(out.outcome, 'published');
@@ -115,15 +135,30 @@ test('refreshCard without a project records nothing', T, async (t) => {
 
 for (const project of [PROJECT, undefined]) {
   test(`startCardRefresh ${project ? 'with' : 'without'} a project ${project ? 'records' : 'records nothing for'} the card it publishes`, T, async (t) => {
+    const clock = heldClock(t, NOW);
     const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
     const pubsub = publishes();
     const refresh = directory.startCardRefresh({
       lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, clock: () => NOW, ...(project ? { project } : {}),
     });
     try {
-      await waitFor(() => pubsub.calls.length === 1 && directory.getCard(store, { id: A.id }) !== null, { timeoutMs: 3000, what: 'the first refresh' });
-      if (project) assert.deepEqual(directory.publishedCard(store), { project, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs', version: PKG_VERSION });
-      else assert.equal(store.getState(KEY), null);
+      // The first refresh is due at once.
+      await clock.until(() => pubsub.calls.length === 1 && directory.getCard(store, { id: A.id }) !== null, 'the first refresh', 1);
+      const recorded = () => {
+        if (project) assert.deepEqual(directory.publishedCard(store), { project, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs', version: PKG_VERSION });
+        else assert.equal(store.getState(KEY), null);
+      };
+      recorded();
+      // No publish follows it before the card is due again, and none after stop().
+      await watch(clock, 20, () => {
+        assert.equal(pubsub.calls.length, 1, 'one publish');
+        recorded();
+      });
+      await clock.finish(refresh.stop(), 'refresh.stop()', 0);
+      await watch(clock, 20, () => {
+        assert.equal(pubsub.calls.length, 1, 'nothing published after stop()');
+        recorded();
+      });
     } finally {
       refresh.stop();
     }
