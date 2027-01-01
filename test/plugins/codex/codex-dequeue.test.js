@@ -608,7 +608,7 @@ test('codexDequeue rechecks stillHeld() synchronously after initialize reply and
   const s = scratch(t, 'codex-dequeue-recheck-');
   const codexHome = path.join(s.dir, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
-  const srv = fakeAppServer(s, 'hang-after-init', { mode: 'hang-after-init' });
+  const srv = fakeAppServer(s, 'recheck-after-init', { mode: 'ok', deleted: true });
   const spy = spyRealSpawn();
 
   // Call 1 (pre-spawn) -> true; Call 2 (after initialize reply, before delete) -> false.
@@ -981,7 +981,7 @@ await new Promise((r) => setImmediate(r));
     const s = scratch(st, 'codex-dequeue-sub-stillheld-post-');
     const codexHome = path.join(s.dir, 'codex-home');
     fs.mkdirSync(codexHome, { recursive: true });
-    const srv = fakeAppServer(s, 'stillheld-throw', { mode: 'hang-after-init' });
+    const srv = fakeAppServer(s, 'stillheld-throw', { mode: 'ok', deleted: true });
     const res = await runIsolatedScript(s, 'stillheld-post-case', `
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
