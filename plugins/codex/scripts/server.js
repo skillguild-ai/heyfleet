@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, underOrca, parentExecutable as executableOf } from './gate.js';
-import { startWaker, codexQueue, inboxRead } from './waker.js';
+import { startWaker, codexQueue, codexDequeue, inboxRead } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import path from 'node:path';
@@ -72,6 +72,7 @@ export async function startCodexToolServer({
   tokens,
   certs,
   queue = codexQueue(parentExecutable),
+  dequeue = codexDequeue(parentExecutable, { env, home }),
   // Loads a chat that the app has not loaded (opener.js). Only main() makes
   // the real one, so no test can open an app by leaving it out.
   opener = null,
@@ -244,6 +245,18 @@ export async function startCodexToolServer({
     return wakerStopping;
   };
 
+  let activeLeaseAbort = null;
+  const onMailroomState = (state) => {
+    if (state === 'active') {
+      activeLeaseAbort?.abort();
+      activeLeaseAbort = new AbortController();
+    } else {
+      activeLeaseAbort?.abort();
+      activeLeaseAbort = null;
+    }
+    mailroomOptions.onState?.(state);
+  };
+
   server = await startToolServer({
     harness: HARNESS,
     home,
@@ -257,7 +270,7 @@ export async function startCodexToolServer({
     // A standby while the mailroom process's row stands (spec harness-plugins
     // "Codex plugin in the Codex app": a tool server holds the lease only
     // while no such process runs).
-    mailroom: { standby: (store) => mailroomProcessRunning(store, { now: processClock() }), ...mailroomOptions },
+    mailroom: { standby: (store) => mailroomProcessRunning(store, { now: processClock() }), ...mailroomOptions, onState: onMailroomState },
     submitTimeoutMs,
     // A chat that read its inbox may be woken again at once. The hold ends
     // inside the read's own transaction: a wake recorded after the read stays.
@@ -279,7 +292,18 @@ export async function startCodexToolServer({
   // A row given back while core's runner started: it may already wait.
   if (gaveBack) server.mailroom?.kick?.();
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
+    waker = startWaker({
+      store: lease.store,
+      lease,
+      queue,
+      dequeue,
+      opener,
+      everyMs: wakeEveryMs,
+      log,
+      onError: server.onWakeError,
+      fallback: () => fallbackOf(home),
+      leaseSignal: () => activeLeaseAbort?.signal ?? null,
+    });
   }
   if (lease && !closing && startMailroomProcess) {
     processTimer = setInterval(() => ensure(lease.store), mailroomProcessEveryMs);

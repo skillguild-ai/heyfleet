@@ -85,13 +85,18 @@
 // been queued. A hold of 0.7.0 is read as one line with no text and no
 // retry.
 
-import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile, spawn as spawnChild } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { untoldLine } from './untold.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { chatIdentity, currentFallback, isName } from '../core/chats.js';
+import { packageVersion } from '../core/tool-server.js';
 import { isChatId, runKillable } from './opener.js';
 
 const CHANNEL = 'queue';
@@ -104,6 +109,33 @@ const OLD_AGAIN_KEY = (chat) => `codex-wake-again:${chat}`; // test builds befor
 const RETRY_MS = 5 * 60 * 1000;
 const ACTIVE_KEY = (chat) => `codex-active:${chat}`; // the chat's last prompt or inbox call
 const OPENED_KEY = 'codex-last-open'; // when a chat was last opened, whichever it was
+const DEQUEUE_TIMEOUT_MS = 5000;
+const MAX_DEQUEUE_STDOUT_BYTES = 1024 * 1024;
+const QUEUE_OUT = /^Queued message (\S+) for thread (\S+)\.$/;
+const PLUGIN_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+const isQueueId = (id) => typeof id === 'string' && id !== '' && !/\s/.test(id);
+
+function withoutQueueId(line) {
+  if (!Object.hasOwn(line, 'queueId')) return line;
+  const { queueId: _dropped, ...rest } = line;
+  return rest;
+}
+
+function checkHeld(stillHeld) {
+  if (typeof stillHeld !== 'function') return true;
+  try {
+    return stillHeld() === true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultLater(ms, fn) {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
 
 // The fixed line; the retry's line ends with one more word, so that the
 // prompt hook can tell it from a first line (2026-12-28).
@@ -131,6 +163,7 @@ function asLine(line) {
   if (line.text !== null && typeof line.text !== 'string') return null;
   const cleaned = { ...line };
   if (cleaned.shown !== undefined && !Number.isFinite(cleaned.shown)) delete cleaned.shown;
+  if (cleaned.queueId !== undefined && !isQueueId(cleaned.queueId)) delete cleaned.queueId;
   if (!Array.isArray(cleaned.fresh)) {
     delete cleaned.fresh;
     return cleaned;
@@ -192,7 +225,9 @@ const unshownRetry = (line, at) => isRetryLine(line) && !started(line) && !lineL
 // from that of a later line with the same text, and so that the opener can
 // open its chat. A row that would not change is not written.
 function writeRow(store, chat, { lines, shown = [] }, at) {
-  const kept = lines.filter((line) => line.pending === true || line.ids.length > 0 || !(started(line) || lineLost(line, at)));
+  const kept = lines
+    .filter((line) => line.pending === true || line.ids.length > 0 || !(started(line) || lineLost(line, at)))
+    .map((line) => (started(line) || lineLost(line, at) ? withoutQueueId(line) : line));
   const raw = store.getState(WAKE_KEY(chat));
   if (kept.length === 0) {
     if (raw != null) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
@@ -255,9 +290,11 @@ export function promptSeen(store, { chat, prompt, unread, unreadIds, now }) {
   if (index >= 0) {
     nextLines = [...lines];
     for (let i = 0; i < index; i += 1) {
-      if (!started(nextLines[i]) && nextLines[i].pending !== true) nextLines[i] = { ...nextLines[i], started: dueSince(nextLines[i]) };
+      if (!started(nextLines[i]) && nextLines[i].pending !== true) {
+        nextLines[i] = withoutQueueId({ ...nextLines[i], started: dueSince(nextLines[i]) });
+      }
     }
-    nextLines[index] = { ...nextLines[index], started: now };
+    nextLines[index] = withoutQueueId({ ...nextLines[index], started: now });
     changed = true;
   }
 
@@ -390,9 +427,18 @@ function sweep(db, { at, fallback }) {
 }
 
 // A line whose queue is over: no longer pending, with the given ids and time.
-function settled(line, { ids, at, markRetryShown = false }) {
-  const { pending, fresh, ...rest } = line;
-  return { ...rest, ids, at, ...(markRetryShown && isRetryLine(line) && !Number.isFinite(line.shown) ? { shown: at } : {}) };
+// An opaque submission id is attached only when the line has not already
+// started (2026-12-31).
+function settled(line, { ids, at, markRetryShown = false, queueId = null }) {
+  const { pending, fresh, queueId: _dropped, ...rest } = line;
+  const tracked = !started(line) && isQueueId(queueId) ? { queueId } : {};
+  return {
+    ...rest,
+    ...tracked,
+    ids,
+    at,
+    ...(markRetryShown && isRetryLine(line) && !Number.isFinite(line.shown) ? { shown: at } : {}),
+  };
 }
 
 // The chats that hold an identity, in a fixed order.
@@ -456,19 +502,63 @@ function select(db, chat, { now, clock, fallback, opens }) {
 // After a queue that ended well, or whose outcome is uncertain: the line
 // waits in the chat's queue, from the given time. Queued, it may retry if a
 // read did not cancel it; uncertain, it never does.
-function settle(db, chat, token, { at, retry }) {
+function settle(db, chat, token, { at, retry, queueId = null }) {
   const { lines, shown } = readRow(db, chat);
   writeRow(
     db,
     chat,
     {
       lines: lines.map((line) => (
-        line.token === token && line.pending === true ? settled(line, { ids: retry ? line.ids : [], at, markRetryShown: !retry }) : line
+        line.token === token && line.pending === true
+          ? settled(line, { ids: retry ? line.ids : [], at, markRetryShown: !retry, queueId: retry ? queueId : null })
+          : line
       )),
       shown,
     },
     at,
   );
+}
+
+// Claims at most one eligible wake line for background withdrawal inside
+// lease.commit: unstarted, non-pending, non-lost, carrying a tracked queueId,
+// whose chat currently has 0 unread notices. Strips queueId and clears stale
+// ids in the same transaction while preserving other lines and hook state
+// (2026-12-31).
+function claimWithdrawal(db, { at, fallback }) {
+  let resolved = null;
+  const name = () => (resolved ??= { value: currentFallback(fallback) }).value;
+  for (const key of keysLike(db, WAKE_KEY(''))) {
+    const chat = key.slice(WAKE_KEY('').length);
+    const { lines, shown } = readRow(db, chat);
+    const index = lines.findIndex((line) => (
+      !started(line) &&
+      line.pending !== true &&
+      !lineLost(line, at) &&
+      isQueueId(line.queueId)
+    ));
+    if (index < 0) continue;
+    if (listUnread(db, { chat, fallback: name(), now: at }).length > 0) continue;
+    const target = lines[index];
+    const nextLines = lines.map((line, i) => (
+      i === index ? { ...withoutQueueId(line), ids: [] } : line
+    ));
+    writeRow(db, chat, { lines: nextLines, shown }, at);
+    return { chat, token: target.token, queueId: target.queueId };
+  }
+  return null;
+}
+
+// Removes only the withdrawn line token after { deleted: true } under the
+// same lease generation, preserving all other lines and hook state (2026-12-31).
+function removeWithdrawn(db, chat, token, at) {
+  const { lines, shown } = readRow(db, chat);
+  const nextLines = lines.filter((line) => !(
+    line.token === token &&
+    !started(line) &&
+    line.pending !== true &&
+    line.ids.length === 0
+  ));
+  writeRow(db, chat, { lines: nextLines, shown }, at);
 }
 
 // The line of a queue that definitely failed: it is not in the chat's queue.
@@ -508,69 +598,120 @@ function roundOf(lease) {
   };
 }
 
-export async function wakeDue(store, { lease, queue, now, clock = Date.now, log = defaultLog, fallback, signal, opens = false } = {}) {
+export async function wakeDue(store, { lease, queue, dequeue = null, now, clock = Date.now, log = defaultLog, fallback, signal, leaseSignal = null, opens = false } = {}) {
   const { held, commit } = roundOf(lease);
-  // Each line of a wake that did not work comes with what it is about, so
-  // that the background process can keep it for a tool server (untold.js).
-  const told = (kind, bot, chat, messages) => log(untoldLine(kind, { bot, chat }), { kind, chat, messages });
-  const lostInFlight = (bot, chat, fresh) => told('lost-in-flight', bot, chat, fresh);
-  const listed = commit((db) => {
-    sweep(db, { at: now ?? clock(), fallback });
-    return heldChats(db);
-  });
-  if (!listed) return [];
-  const tried = [];
-  for (const chat of listed.value) {
-    if (signal?.aborted) return tried;
-    const selected = commit((db) => select(db, chat, { now, clock, fallback, opens }));
-    if (!selected) return tried; // lease lost: stop, write nothing more
-    const picked = selected.value;
-    if (!picked) continue;
-    const { bot, text, fresh, token, messages } = picked;
-    // A round that lost the lease queues nothing.
-    if (!held()) {
-      told('lost-before', bot, chat, messages);
-      return tried;
+  const roundAbort = new AbortController();
+  const abortRound = () => roundAbort.abort();
+  if (signal?.aborted || leaseSignal?.aborted) roundAbort.abort();
+  signal?.addEventListener('abort', abortRound, { once: true });
+  leaseSignal?.addEventListener('abort', abortRound, { once: true });
+  const stillHeld = () => {
+    if (roundAbort.signal.aborted) return false;
+    if (held()) return true;
+    roundAbort.abort();
+    return false;
+  };
+  try {
+    // Each line of a wake that did not work comes with what it is about, so
+    // that the background process can keep it for a tool server (untold.js).
+    const told = (kind, bot, chat, messages) => log(untoldLine(kind, { bot, chat }), { kind, chat, messages });
+    const lostInFlight = (bot, chat, fresh) => told('lost-in-flight', bot, chat, fresh);
+    const listed = commit((db) => {
+      sweep(db, { at: now ?? clock(), fallback });
+      return heldChats(db);
+    });
+    if (!listed) return [];
+
+    // Withdraw tracked wake lines whose chat now has 0 unread notices, one
+    // per-dispatch claim commit at a time, before selecting new wakes
+    // (2026-12-31). Silent fallback on every skip, failure, or takeover.
+    if (typeof dequeue === 'function') {
+      const attempted = new Set();
+      while (!roundAbort.signal.aborted) {
+        const claimed = commit((db) => claimWithdrawal(db, { at: now ?? clock(), fallback }));
+        if (!claimed) {
+          roundAbort.abort();
+          return [];
+        }
+        const target = claimed.value;
+        if (!target || attempted.has(target.token)) break;
+        attempted.add(target.token);
+        if (!stillHeld()) return [];
+        let deleted = false;
+        try {
+          deleted = (await dequeue(target.chat, target.queueId, { signal: roundAbort.signal, stillHeld })) === true;
+        } catch {
+          deleted = false;
+        }
+        if (!stillHeld()) return [];
+        if (deleted) {
+          const removed = commit((db) => removeWithdrawn(db, target.chat, target.token, now ?? clock()));
+          if (!removed) {
+            roundAbort.abort();
+            return [];
+          }
+        }
+      }
     }
-    let outcome;
-    try {
-      outcome = await queue(chat, text, signal ? { signal } : undefined);
-    } catch {
-      outcome = false;
-    }
-    if (!held()) {
-      lostInFlight(bot, chat, messages);
-      return tried;
-    }
-    const at = now ?? clock();
-    if (outcome === true) {
-      if (!commit((db) => settle(db, chat, token, { at, retry: true }))) {
+
+    const tried = [];
+    for (const chat of listed.value) {
+      if (signal?.aborted || roundAbort.signal.aborted) return tried;
+      const selected = commit((db) => select(db, chat, { now, clock, fallback, opens }));
+      if (!selected) return tried; // lease lost: stop, write nothing more
+      const picked = selected.value;
+      if (!picked) continue;
+      const { bot, text, fresh, token, messages } = picked;
+      // A round that lost the lease queues nothing.
+      if (!held()) {
+        told('lost-before', bot, chat, messages);
+        return tried;
+      }
+      let outcome;
+      try {
+        outcome = await queue(chat, text, signal ? { signal } : undefined);
+      } catch {
+        outcome = false;
+      }
+      if (!held()) {
         lostInFlight(bot, chat, messages);
         return tried;
       }
-      tried.push({ bot, chat, ok: true });
-    } else if (outcome === UNKNOWN) {
-      if (!commit((db) => settle(db, chat, token, { at, retry: false }))) {
-        lostInFlight(bot, chat, messages);
-        return tried;
+      const at = now ?? clock();
+      const queuedOk = outcome === true || outcome?.ok === true;
+      const queueId = queuedOk && isQueueId(outcome?.queueId) ? outcome.queueId : null;
+      if (queuedOk) {
+        if (!commit((db) => settle(db, chat, token, { at, retry: true, queueId }))) {
+          lostInFlight(bot, chat, messages);
+          return tried;
+        }
+        tried.push({ bot, chat, ok: true });
+      } else if (outcome === UNKNOWN) {
+        if (!commit((db) => settle(db, chat, token, { at, retry: false }))) {
+          lostInFlight(bot, chat, messages);
+          return tried;
+        }
+        told('unknown', bot, chat, messages);
+        tried.push({ bot, chat, ok: false, unknown: true });
+      } else {
+        const released = commit((db) => {
+          drop(db, chat, token, fresh, at);
+        });
+        if (!released) {
+          lostInFlight(bot, chat, messages);
+          return tried;
+        }
+        // Its one line says which of its notices the hint shows.
+        const kind = fresh.length === messages.length ? 'not-queued' : fresh.length === 0 ? 'not-queued-held' : 'not-queued-some';
+        told(kind, bot, chat, messages);
+        tried.push({ bot, chat, ok: false });
       }
-      told('unknown', bot, chat, messages);
-      tried.push({ bot, chat, ok: false, unknown: true });
-    } else {
-      const released = commit((db) => {
-        drop(db, chat, token, fresh, at);
-      });
-      if (!released) {
-        lostInFlight(bot, chat, messages);
-        return tried;
-      }
-      // Its one line says which of its notices the hint shows.
-      const kind = fresh.length === messages.length ? 'not-queued' : fresh.length === 0 ? 'not-queued-held' : 'not-queued-some';
-      told(kind, bot, chat, messages);
-      tried.push({ bot, chat, ok: false });
     }
+    return tried;
+  } finally {
+    signal?.removeEventListener('abort', abortRound);
+    leaseSignal?.removeEventListener('abort', abortRound);
   }
-  return tried;
 }
 
 const chatSetAt = (db, chat) => db.db.prepare('SELECT set_at FROM chats WHERE chat_id = ?').get(chat)?.set_at ?? -Infinity;
@@ -641,10 +782,11 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
   return null;
 }
 
-export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, log = defaultLog, onError, fallback } = {}) {
+export function startWaker({ store, lease, queue, dequeue = null, opener = null, everyMs = 1000, clock = Date.now, log = defaultLog, onError, fallback, leaseSignal = null } = {}) {
   let stopped = false;
   const controller = new AbortController();
   const options = { lease, clock, log, fallback, signal: controller.signal };
+  const currentLeaseSignal = typeof leaseSignal === 'function' ? leaseSignal : () => leaseSignal;
   // One run of work at a time; the promise it gives is the last run's.
   const single = (work) => {
     let running = false;
@@ -668,7 +810,7 @@ export function startWaker({ store, lease, queue, opener = null, everyMs = 1000,
       return current;
     };
   };
-  const wake = single(() => wakeDue(store, { ...options, queue, opens: opener !== null }));
+  const wake = single(() => wakeDue(store, { ...options, queue, dequeue, leaseSignal: currentLeaseSignal(), opens: opener !== null }));
   // Beside the wakes: an opening looks after the front app for some seconds,
   // and other chats do not wait for that.
   const load = single(() => (opener ? openWaiting(store, { ...options, opener }) : null));
@@ -697,17 +839,29 @@ export function isBundledCodex(path) {
   return typeof path === 'string' && path.startsWith('/') && !/\/\.{1,2}\//.test(path) && BUNDLED.test(path);
 }
 
-// The app's own codex, no shell, no other flags, a time limit. Resolves true
-// (queued), false (definite failure: not the bundled codex, spawn error,
-// non-zero exit) or 'unknown' (timed out, maxBuffer, or stopped on close: it
-// may have queued). Never throws.
+function parseQueueId(stdout, chat) {
+  if (typeof stdout !== 'string' || typeof chat !== 'string' || chat === '') return null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = QUEUE_OUT.exec(rawLine.trim());
+    if (match && match[2] === chat && isQueueId(match[1])) return match[1];
+  }
+  return null;
+}
+
+// The app's own codex, no shell, no other flags, a time limit. Resolves
+// { ok: true, queueId } when stdout names a matching opaque submission id,
+// true (queued without a parseable matching id), false (definite failure:
+// not the bundled codex, spawn error, non-zero exit) or 'unknown' (timed out,
+// maxBuffer, or stopped on close: it may have queued). Never throws.
 export function codexQueue(codexPath, { run = execFileAsync, timeoutMs = 15000 } = {}) {
   return async (chat, message, { signal } = {}) => {
     if (!isBundledCodex(codexPath)) return false;
     if (signal?.aborted) return UNKNOWN;
     try {
       const result = await runKillable(run, codexPath, ['queue', '--thread', chat, '--message', message], { signal, timeoutMs });
-      return (result?.code ?? result?.exitCode ?? 0) === 0;
+      if ((result?.code ?? result?.exitCode ?? 0) !== 0) return false;
+      const queueId = parseQueueId(result?.stdout, chat);
+      return queueId ? { ok: true, queueId } : true;
     } catch (error) {
       if (
         error?.killed === true ||
@@ -718,6 +872,270 @@ export function codexQueue(codexPath, { run = execFileAsync, timeoutMs = 15000 }
       }
       return false;
     }
+  };
+}
+
+// Best-effort withdrawal of one tracked wake line via the bundled Codex CLI's
+// stdio `app-server` (`thread/queue/delete`), with no shell, a strict
+// fail-closed local daemon socket guard under consistently resolved
+// CODEX_HOME, a hard SIGKILL timeout, and lease/abort cancellation before
+// spawning and again synchronously after `initialize` before sending
+// `thread/queue/delete` (2026-12-31). Resolves true only on `{ deleted: true }`,
+// else false. Never throws.
+export function codexDequeue(
+  codexPath,
+  {
+    spawn = spawnChild,
+    timeoutMs = DEQUEUE_TIMEOUT_MS,
+    env = process.env,
+    home = os.homedir(),
+    cwd = process.cwd(),
+    lstat = fs.lstatSync,
+    // Test seam: schedules the hard timeout callback and returns a cancel
+    // function; defaults to setTimeout/clearTimeout (2026-12-31).
+    later = defaultLater,
+  } = {},
+) {
+  return async (chat, queuedSubmissionId, { signal, stillHeld } = {}) => {
+    if (!isBundledCodex(codexPath)) return false;
+    if (typeof chat !== 'string' || chat === '' || !isQueueId(queuedSubmissionId)) return false;
+    if (signal?.aborted) return false;
+    if (!checkHeld(stillHeld)) return false;
+
+    const hasCodexHome = typeof env?.CODEX_HOME === 'string' && env.CODEX_HOME !== '';
+    const codexHome = hasCodexHome ? path.resolve(cwd, env.CODEX_HOME) : path.join(home, '.codex');
+    const controlSock = path.join(codexHome, 'app-server-control', 'app-server-control.sock');
+    try {
+      lstat(controlSock);
+      return false;
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return false;
+    }
+
+    const childEnv = { ...env };
+    if (hasCodexHome) childEnv.CODEX_HOME = codexHome;
+
+    let child;
+    try {
+      child = spawn(codexPath, ['app-server'], {
+        shell: false,
+        cwd: PLUGIN_DIR,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+    } catch {
+      return false;
+    }
+    if (!child) return false;
+
+    if (!child.stdin || !child.stdout) {
+      return new Promise((resolve) => {
+        let settled = false;
+        let cancelTimer = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          try { cancelTimer?.(); } catch {}
+          resolve(false);
+        };
+        // Register error handlers before inspecting/killing so a late spawn
+        // error (e.g. EMFILE on missing pipes) never crashes the host process.
+        child.on?.('error', done);
+        child.stdin?.on?.('error', () => {});
+        child.stdout?.on?.('error', () => {});
+        child.once?.('exit', done);
+        child.once?.('close', done);
+        try { child.stdin?.destroy?.(); } catch {}
+        try { child.stdout?.destroy?.(); } catch {}
+        const alreadyGone =
+          (child.exitCode !== null && child.exitCode !== undefined) ||
+          (child.signalCode !== null && child.signalCode !== undefined);
+        if (alreadyGone || typeof child.on !== 'function') {
+          done();
+          return;
+        }
+        try {
+          cancelTimer = later(timeoutMs, done);
+        } catch {
+          done();
+          return;
+        }
+        try {
+          child.kill?.('SIGKILL');
+        } catch {
+          // error/exit/close or timeout will settle
+        }
+      });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let exited = false;
+      let spawnErrored = false;
+      let killing = false;
+      let resultValue = false;
+      let phase = 'init';
+      let buffer = '';
+      let bufferedBytes = 0;
+      let cancelTimer = null;
+
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        try { cancelTimer?.(); } catch {}
+        signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+
+      const killAndFail = () => {
+        resultValue = false;
+        if (exited || spawnErrored) {
+          finish(false);
+          return;
+        }
+        if (!killing) {
+          killing = true;
+          try { child.stdout.destroy(); } catch {}
+          try { child.stdin.destroy(); } catch {}
+          try { child.kill('SIGKILL'); } catch {}
+          if (child.exitCode !== null || child.signalCode !== null) {
+            exited = true;
+            finish(false);
+          }
+        }
+      };
+
+      // Attach error listeners first so child or pipe errors never go uncaught.
+      child.on('error', () => {
+        spawnErrored = true;
+        finish(false);
+      });
+
+      child.stdin.on('error', () => {
+        if (phase !== 'closing') killAndFail();
+      });
+
+      child.stdout.on('error', () => {
+        killAndFail();
+      });
+
+      const onAbort = () => killAndFail();
+      try {
+        cancelTimer = later(timeoutMs, () => killAndFail());
+      } catch {
+        killAndFail();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const safeWrite = (payload) => {
+        try {
+          child.stdin.write(payload);
+          return true;
+        } catch {
+          killAndFail();
+          return false;
+        }
+      };
+
+      child.once('exit', () => {
+        exited = true;
+        if (killing) finish(false);
+      });
+
+      child.once('close', () => {
+        exited = true;
+        finish(resultValue);
+      });
+
+      const handleLine = (rawLine) => {
+        if (settled || killing || phase === 'closing') return;
+        const trimmed = rawLine.trim();
+        if (trimmed === '') return;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch {
+          killAndFail();
+          return;
+        }
+        if (!msg || typeof msg !== 'object') {
+          killAndFail();
+          return;
+        }
+        if (phase === 'init') {
+          if (msg.id !== 1) return;
+          if (msg.error !== undefined || msg.result === undefined) {
+            killAndFail();
+            return;
+          }
+          if (signal?.aborted || !checkHeld(stillHeld)) {
+            killAndFail();
+            return;
+          }
+          phase = 'delete';
+          if (!safeWrite(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`)) return;
+          safeWrite(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'thread/queue/delete',
+              params: { threadId: chat, queuedSubmissionId },
+            })}\n`,
+          );
+          return;
+        }
+        if (phase === 'delete') {
+          if (msg.id !== 2) return;
+          if (msg.error !== undefined || typeof msg.result?.deleted !== 'boolean') {
+            killAndFail();
+            return;
+          }
+          phase = 'closing';
+          resultValue = msg.result.deleted === true;
+          try {
+            child.stdin.end();
+          } catch {
+            // close/exit will settle
+          }
+        }
+      };
+
+      child.stdout.on('data', (chunk) => {
+        if (settled || killing || phase === 'closing') return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        bufferedBytes += buf.length;
+        if (bufferedBytes > MAX_DEQUEUE_STDOUT_BYTES) {
+          killAndFail();
+          return;
+        }
+        buffer += buf.toString('utf8');
+        let nl;
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          handleLine(line);
+          if (settled || killing || phase === 'closing') return;
+        }
+      });
+
+      if (signal?.aborted) {
+        killAndFail();
+        return;
+      }
+
+      safeWrite(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            clientInfo: { name: 'heyfleet', version: packageVersion() },
+            capabilities: { experimentalApi: true },
+          },
+        })}\n`,
+      );
+    });
   };
 }
 
