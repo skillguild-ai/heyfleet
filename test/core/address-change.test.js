@@ -828,9 +828,9 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         assert.equal(ctx.kicks.length, 0);
 
         const panel = await ctx.tools.panel_state();
-        assert.equal(panel.state.connected, false);
-        assert.equal(panel.state.address, null);
-        assertDamaged(panel.state.problem, 'panel_state');
+        assert.equal(panel.structuredContent.connected, false);
+        assert.equal(panel.structuredContent.address, null);
+        assertDamaged(panel.structuredContent.problem, 'panel_state');
       });
     }
   });

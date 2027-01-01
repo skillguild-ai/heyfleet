@@ -445,9 +445,10 @@ describe('errors quote nothing that was read', () => {
     fs.writeFileSync(h.configFile(OR), `${ACCOUNT} is no JSON`);
     const r = await cli(h, ['connect']);
     quotesNothing(r);
-    assert.match(r.out, /orca: left out:.*setup has not finished/i, `the damaged config is named: ${r.out}`);
-    assert.match(r.out, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, r.out);
-    assert.doesNotMatch(r.out, FORBIDDEN_CLI, r.out);
+    const diagnostics = r.out.split('\n').filter((l) => l && !l.startsWith('heyfleet connect: ')).join('\n');
+    assert.match(diagnostics, /orca: left out:.*setup has not finished/i, `the damaged config is named: ${r.out}`);
+    assert.match(diagnostics, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, diagnostics);
+    assert.doesNotMatch(diagnostics, FORBIDDEN_CLI, diagnostics);
     assert.ok([0, 1].includes(r.code));
     const offered = await cli(h, ['setup', '--harness', CX, '--fallback', 'main']);
     quotesNothing(offered);

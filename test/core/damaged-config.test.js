@@ -173,9 +173,9 @@ test('createTools: whoami, add, and panel_state with a damaged identity.json rep
   await assert.rejects(async () => tools.whoami({}, {}), wanted);
   await assert.rejects(async () => tools.friends({ action: 'add', code: 'A'.repeat(52) }), wanted);
   const panel = await tools.panel_state();
-  assert.equal(panel.state.code, null);
-  assert.equal(panel.state.codeProblem, expectedMsg);
-  assert.doesNotMatch(panel.state.codeProblem, FORBIDDEN_CLI, panel.state.codeProblem);
+  assert.equal(panel.structuredContent.code, null);
+  assert.equal(panel.structuredContent.codeProblem, expectedMsg);
+  assert.doesNotMatch(panel.structuredContent.codeProblem, FORBIDDEN_CLI, panel.structuredContent.codeProblem);
 });
 
 test('createTools: whoami, send, and panel_state with a damaged config.json tell the user to ask their agent to check status and restart (no CLI command, nothing quoted); CONFIG_CHANGED keeps restart advice', async (t) => {
@@ -210,9 +210,9 @@ test('createTools: whoami, send, and panel_state with a damaged config.json tell
   assertDamagedConfigMsg(sent.text, 'send');
 
   const panel = await tools.panel_state();
-  assert.equal(panel.state.connected, false);
-  assert.equal(panel.state.address, null);
-  assertDamagedConfigMsg(panel.state.problem, 'panel_state');
+  assert.equal(panel.structuredContent.connected, false);
+  assert.equal(panel.structuredContent.address, null);
+  assertDamagedConfigMsg(panel.structuredContent.problem, 'panel_state');
 
   // Contrast: CONFIG_CHANGED keeps its existing restart advice.
   fs.writeFileSync(path.join(s.dir, 'config.json'), JSON.stringify({ ...initial, machine: 'mac-other' }));
