@@ -122,6 +122,21 @@ function withoutQueueId(line) {
   return rest;
 }
 
+function checkHeld(stillHeld) {
+  if (typeof stillHeld !== 'function') return true;
+  try {
+    return stillHeld() === true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultLater(ms, fn) {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
+
 // The fixed line; the retry's line ends with one more word, so that the
 // prompt hook can tell it from a first line (2026-12-28).
 export function wakeMessage(bot, n, { again = false } = {}) {
@@ -876,13 +891,16 @@ export function codexDequeue(
     home = os.homedir(),
     cwd = process.cwd(),
     lstat = fs.lstatSync,
+    // Test seam: schedules the hard timeout callback and returns a cancel
+    // function; defaults to setTimeout/clearTimeout (2026-12-31).
+    later = defaultLater,
   } = {},
 ) {
   return async (chat, queuedSubmissionId, { signal, stillHeld } = {}) => {
     if (!isBundledCodex(codexPath)) return false;
     if (typeof chat !== 'string' || chat === '' || !isQueueId(queuedSubmissionId)) return false;
     if (signal?.aborted) return false;
-    if (typeof stillHeld === 'function' && !stillHeld()) return false;
+    if (!checkHeld(stillHeld)) return false;
 
     const hasCodexHome = typeof env?.CODEX_HOME === 'string' && env.CODEX_HOME !== '';
     const codexHome = hasCodexHome ? path.resolve(cwd, env.CODEX_HOME) : path.join(home, '.codex');
@@ -908,9 +926,46 @@ export function codexDequeue(
     } catch {
       return false;
     }
-    if (!child || !child.stdin || !child.stdout) {
-      try { child?.kill?.('SIGKILL'); } catch {}
-      return false;
+    if (!child) return false;
+
+    if (!child.stdin || !child.stdout) {
+      return new Promise((resolve) => {
+        let settled = false;
+        let cancelTimer = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          try { cancelTimer?.(); } catch {}
+          resolve(false);
+        };
+        // Register error handlers before inspecting/killing so a late spawn
+        // error (e.g. EMFILE on missing pipes) never crashes the host process.
+        child.on?.('error', done);
+        child.stdin?.on?.('error', () => {});
+        child.stdout?.on?.('error', () => {});
+        child.once?.('exit', done);
+        child.once?.('close', done);
+        try { child.stdin?.destroy?.(); } catch {}
+        try { child.stdout?.destroy?.(); } catch {}
+        const alreadyGone =
+          (child.exitCode !== null && child.exitCode !== undefined) ||
+          (child.signalCode !== null && child.signalCode !== undefined);
+        if (alreadyGone || typeof child.on !== 'function') {
+          done();
+          return;
+        }
+        try {
+          cancelTimer = later(timeoutMs, done);
+        } catch {
+          done();
+          return;
+        }
+        try {
+          child.kill?.('SIGKILL');
+        } catch {
+          // error/exit/close or timeout will settle
+        }
+      });
     }
 
     return new Promise((resolve) => {
@@ -922,11 +977,12 @@ export function codexDequeue(
       let phase = 'init';
       let buffer = '';
       let bufferedBytes = 0;
+      let cancelTimer = null;
 
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        try { cancelTimer?.(); } catch {}
         signal?.removeEventListener('abort', onAbort);
         resolve(value);
       };
@@ -949,9 +1005,27 @@ export function codexDequeue(
         }
       };
 
+      // Attach error listeners first so child or pipe errors never go uncaught.
+      child.on('error', () => {
+        spawnErrored = true;
+        finish(false);
+      });
+
+      child.stdin.on('error', () => {
+        if (phase !== 'closing') killAndFail();
+      });
+
+      child.stdout.on('error', () => {
+        killAndFail();
+      });
+
       const onAbort = () => killAndFail();
-      const timer = setTimeout(() => killAndFail(), timeoutMs);
-      timer.unref?.();
+      try {
+        cancelTimer = later(timeoutMs, () => killAndFail());
+      } catch {
+        killAndFail();
+        return;
+      }
       signal?.addEventListener('abort', onAbort, { once: true });
 
       const safeWrite = (payload) => {
@@ -963,15 +1037,6 @@ export function codexDequeue(
           return false;
         }
       };
-
-      child.stdin.on('error', () => {
-        if (phase !== 'closing') killAndFail();
-      });
-
-      child.on('error', () => {
-        spawnErrored = true;
-        finish(false);
-      });
 
       child.once('exit', () => {
         exited = true;
@@ -1004,7 +1069,7 @@ export function codexDequeue(
             killAndFail();
             return;
           }
-          if (signal?.aborted || (typeof stillHeld === 'function' && !stillHeld())) {
+          if (signal?.aborted || !checkHeld(stillHeld)) {
             killAndFail();
             return;
           }
