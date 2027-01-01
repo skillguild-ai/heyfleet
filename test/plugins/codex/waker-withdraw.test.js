@@ -388,7 +388,13 @@ test('lease takeover during codex queue writes nothing (no queueId stored, base 
     return release.promise;
   };
 
-  const round = waker.wakeDue(w.store, { lease: w.lease, queue, now: w.now + SECOND, log: w.log });
+  const takeoverLogs = [];
+  const round = waker.wakeDue(w.store, {
+    lease: w.lease,
+    queue,
+    now: w.now + SECOND,
+    log: (text, detail) => takeoverLogs.push({ text, detail }),
+  });
   const race = await Promise.race([entered.promise.then(() => 'entered'), round.then(() => 'ended')]);
   assert.equal(race, 'entered', 'queue must be called');
 
@@ -401,6 +407,8 @@ test('lease takeover during codex queue writes nothing (no queueId stored, base 
 
   assert.deepEqual(snapshot(w.store), snap, 'zero writes after lease takeover (no queueId stored)');
   assert.equal(w.records(CHAT1)[0]?.queueId, undefined, 'pending line has no queueId');
+  assert.equal(takeoverLogs.length, 1, 'logs one lost-in-flight line');
+  assert.equal(takeoverLogs[0].detail?.kind, 'lost-in-flight');
 
   // Next round under intruder sweeps pending line and triggers zero dequeue.
   const dequeued = [];
@@ -578,8 +586,8 @@ test('mid-turn read: inbox returns without waiting for withdrawal, user item unt
 
   // Call real inbox tool: must return immediately with notice 1 and zero dequeue calls.
   w.now += SECOND;
-  const inboxRes = w.inbox(CHAT1);
-  assert.equal(inboxRes.isError, false);
+  const inboxRes = await w.inbox(CHAT1);
+  assert.equal(inboxRes.status, 'ok');
   assert.ok(inboxRes.text.includes('mid-turn-notice-1'), 'inbox returned notice 1');
   assert.equal(listUnread(w.store, { chat: CHAT1, now: w.now }).length, 0);
   assert.deepEqual(dequeued, [], 'inbox itself never runs or waits for withdrawal');
@@ -664,7 +672,9 @@ test('same-lease ordering when notice B arrives during deletion of A: rereads ro
       return { ok: true, queueId: id };
     };
     await waker.wakeDue(w.store, { lease: w.lease, queue, now: w.now, log: w.log });
-    w.inbox(CHAT1);
+    const tokenA = w.records(CHAT1)[0]?.token;
+    assert.ok(tokenA, 'set-up: line A recorded');
+    await w.inbox(CHAT1);
 
     const entered = defer();
     const release = defer();
@@ -689,7 +699,13 @@ test('same-lease ordering when notice B arrives during deletion of A: rereads ro
 
     assert.deepEqual(out, [], 'B was already announced by hook, so not queued');
     assert.equal(queued.length, 1, 'no second queue call');
-    assert.deepEqual(w.records(CHAT1), [], 'A removed');
+    const afterRecords = w.records(CHAT1);
+    assert.equal(afterRecords.some((r) => r.token === tokenA), false, 'line A token removed');
+    assert.deepEqual(afterRecords.filter((r) => r.text !== null), [], 'no queued wake line remains');
+    assert.equal(afterRecords.length, 1, 'toolSeen started no-text line for B preserved');
+    assert.equal(afterRecords[0].text, null);
+    assert.deepEqual(afterRecords[0].ids, [nb.id]);
+    assert.notEqual(afterRecords[0].started, undefined);
     assert.ok(parsedWakeRow(w.store, CHAT1)?.shown?.includes(nb.id), 'removal commit preserved shown hook state');
     assert.equal(w.toolHint(CHAT1, w.now + SECOND), '', 'hook does not re-announce B');
   });
@@ -1015,8 +1031,8 @@ test('partial read (1 of 2 notices left unread) defers withdrawal and keeps queu
 
   // Read once -> leaves 1 unread notice.
   w.now += SECOND;
-  const firstRead = w.inbox(CHAT1);
-  assert.equal(firstRead.isError, false);
+  const firstRead = await w.inbox(CHAT1);
+  assert.equal(firstRead.status, 'ok');
   assert.equal(listUnread(w.store, { chat: CHAT1, now: w.now }).length, 1, 'set-up: 1 notice remains unread');
 
   await waker.wakeDue(w.store, { lease: w.lease, queue: async () => true, dequeue, now: w.now, log: w.log });
@@ -1025,8 +1041,8 @@ test('partial read (1 of 2 notices left unread) defers withdrawal and keeps queu
 
   // Read second notice -> unread reaches 0 -> withdraws once.
   w.now += SECOND;
-  const secondRead = w.inbox(CHAT1);
-  assert.equal(secondRead.isError, false);
+  const secondRead = await w.inbox(CHAT1);
+  assert.equal(secondRead.status, 'ok');
   assert.equal(listUnread(w.store, { chat: CHAT1, now: w.now }).length, 0);
 
   await waker.wakeDue(w.store, { lease: w.lease, queue: async () => true, dequeue, now: w.now, log: w.log });
@@ -1333,11 +1349,16 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
       log: w.log,
     });
     assert.equal(w.records(CHAT1)[0]?.queueId, 'sub-takeover-init');
-    w.inbox(CHAT1);
+    await w.inbox(CHAT1);
 
     const srv = fakeAppServer(w.s, 'hang-init-takeover', { mode: 'hang-on-initialize' });
     const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const rawDequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 60_000 });
+    let receivedSignal = null;
+    const dequeue = (chat, queueId, opts) => {
+      receivedSignal = opts?.signal ?? null;
+      return rawDequeue(chat, queueId, opts);
+    };
     const leaseAbort = new AbortController();
 
     const round = waker.wakeDue(w.store, {
@@ -1350,12 +1371,16 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
     });
 
     await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
+    assert.ok(receivedSignal, 'wakeDue must pass a round AbortSignal to dequeue');
+    assert.equal(receivedSignal.aborted, false, 'round signal is not aborted before lease loss');
+
     const { intruder } = intruderOn(w.s, w.file);
     assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over lease');
     const snap = snapshot(w.store);
     leaseAbort.abort();
+    assert.equal(receivedSignal.aborted, true, 'leaseSignal abort must immediately abort round signal passed to dequeue');
 
-    await round;
+    await within(round, 5000, 'wakeDue to finish via leaseSignal abort');
 
     assert.equal(spy.spawns.length, 1);
     assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'killed with SIGKILL (trapped SIGTERM)');
@@ -1380,11 +1405,16 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
       log: w.log,
     });
     assert.equal(w.records(CHAT1)[0]?.queueId, 'sub-stop-init');
-    w.inbox(CHAT1);
+    await w.inbox(CHAT1);
 
     const srv = fakeAppServer(w.s, 'hang-init-stop', { mode: 'hang-on-initialize' });
     const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const rawDequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 60_000 });
+    let receivedSignal = null;
+    const dequeue = (chat, queueId, opts) => {
+      receivedSignal = opts?.signal ?? null;
+      return rawDequeue(chat, queueId, opts);
+    };
 
     const running = waker.startWaker({
       store: w.store,
@@ -1398,7 +1428,10 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
     w.s.onCleanup(() => running.stop());
 
     await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
-    await within(running.stop(), 5000, 'startWaker.stop() to finish');
+    assert.ok(receivedSignal && !receivedSignal.aborted, 'round signal active before stop()');
+    const stopping = running.stop();
+    assert.equal(receivedSignal.aborted, true, 'stop() must immediately abort round signal passed to dequeue');
+    await within(stopping, 5000, 'startWaker.stop() to finish');
 
     assert.equal(spy.spawns.length, 1);
     assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'stop() killed child with SIGKILL');
@@ -1470,6 +1503,80 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
     assert.deepEqual(untoldRows(ctx.store), [], 'zero untold rows written');
   });
 
+  // (c2) Deterministic onState lease-loss signal check for startCodexMailroom (no 5 s timeout fallback)
+  await t.test('startCodexMailroom onState lease loss deterministically aborts dequeue signal without waiting for any timeout', async (st) => {
+    const s = scratch(st, 'codex-mr-signal-');
+    const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+    const google = fakeGoogle({ emptyWaitMs: 20 });
+    google.addSubscription(`inbox-${b.id}`);
+    google.addSubscription(`dir-${b.id}`);
+    const base = Date.now() - MINUTE;
+    const ctx = codexStore(s, b.home, { base });
+    await setIdentity(ctx.store, CHAT1, 'kq');
+    const [n1] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
+    await waker.wakeDue(ctx.store, {
+      lease: ctx.lease,
+      queue: async () => ({ ok: true, queueId: 'sub-mr-signal' }),
+      now: base + 2000,
+      log: () => {},
+    });
+    markRead(ctx.store, [n1.id]);
+    waker.inboxRead(ctx.store, CHAT1, { now: base + 3000 });
+    ctx.lease.release();
+
+    const entered = defer();
+    const release = defer();
+    let receivedSignal = null;
+    let receivedStillHeld = null;
+    const dequeue = async (_chat, _queueId, opts) => {
+      receivedSignal = opts?.signal ?? null;
+      receivedStillHeld = opts?.stillHeld ?? null;
+      receivedSignal?.addEventListener('abort', () => release.resolve(false), { once: true });
+      entered.resolve();
+      return release.promise;
+    };
+
+    const appLook = {
+      executable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex',
+      args: ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex', 'app-server'],
+      startedAt: 'Wed Dec 31 09:00:00 2026',
+    };
+    const token = claimMailroomProcess(ctx.store);
+    const handle = await startCodexMailroom({
+      home: b.home,
+      env: {},
+      appServerPid: 4242,
+      token,
+      lookUp: () => appLook,
+      alive: () => true,
+      watchEveryMs: 1000,
+      lookCloserMs: 5000,
+      renewMs: 5000,
+      pubsub: google.client('mr-sig'),
+      tokens: TOKENS,
+      certs,
+      queue: async () => true,
+      dequeue,
+      opener: null,
+      wakeEveryMs: 20,
+      log: () => {},
+      mailroom: { ...FAST, renewMs: 20, takeoverMs: 5000 },
+    });
+    // LIFO cleanup: release dequeue BEFORE handle.stop() so a failed assertion never hangs.
+    s.onCleanup(() => within(handle.stop(), 10_000, 'mailroom stop'));
+    s.onCleanup(() => release.resolve(false));
+
+    await within(entered.promise, 5000, 'mailroom to invoke dequeue');
+    assert.ok(receivedSignal, 'dequeue received an AbortSignal');
+    assert.equal(receivedSignal.aborted, false, 'signal not aborted while lease is active');
+
+    const { intruder } = intruderOn(s, ctx.file);
+    assert.equal(intruder.tryAcquire(), true, 'intruder takes over lease');
+    await waitFor(() => handle.mailroom.state !== 'active', { timeoutMs: 5000, what: 'mailroom to leave active state on lease loss' });
+    assert.equal(receivedSignal.aborted, true, 'leaving active state on lease loss must abort dequeue signal');
+    assert.equal(receivedStillHeld?.(), false, 'stillHeld reports lease lost');
+  });
+
   // (d) startCodexToolServer wires default codexDequeue AND onState standby-yield abort
   await t.test('startCodexToolServer wires default dequeue and aborts in-flight withdrawal on standby yield via onState', async (st) => {
     const s = scratch(st, 'codex-srv-withdraw-');
@@ -1531,6 +1638,72 @@ test('lease takeover during initialize is tested separately from stop(): SIGKILL
     assert.equal(fs.existsSync(srv.sigtermFile), false, 'child was SIGKILLed directly');
     assert.deepEqual(readJsonLines(srv.receivedFile).map((m) => m.method), ['initialize'], 'zero thread/queue/delete sent');
     assert.deepEqual(logged, [], 'zero wake errors logged');
+  });
+
+  // (d2) Deterministic onState standby-yield signal check for startCodexToolServer (no 5 s timeout fallback)
+  await t.test('startCodexToolServer onState standby yield deterministically aborts dequeue signal without waiting for any timeout', async (st) => {
+    const s = scratch(st, 'codex-srv-signal-');
+    const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+    const google = fakeGoogle({ emptyWaitMs: 20 });
+    google.addSubscription(`inbox-${b.id}`);
+    google.addSubscription(`dir-${b.id}`);
+    const base = Date.now() - MINUTE;
+    const ctx = codexStore(s, b.home, { base });
+    await setIdentity(ctx.store, CHAT1, 'kq');
+    const [n1] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
+    await waker.wakeDue(ctx.store, {
+      lease: ctx.lease,
+      queue: async () => ({ ok: true, queueId: 'sub-srv-signal' }),
+      now: base + 2000,
+      log: () => {},
+    });
+    markRead(ctx.store, [n1.id]);
+    waker.inboxRead(ctx.store, CHAT1, { now: base + 3000 });
+    ctx.lease.release();
+
+    const entered = defer();
+    const release = defer();
+    let receivedSignal = null;
+    const dequeue = async (_chat, _queueId, opts) => {
+      receivedSignal = opts?.signal ?? null;
+      receivedSignal?.addEventListener('abort', () => release.resolve(false), { once: true });
+      entered.resolve();
+      return release.promise;
+    };
+
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output);
+    const server = await startCodexToolServer({
+      home: b.home,
+      env: {},
+      parentExecutable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex',
+      input,
+      output,
+      pubsub: google.client('tool-server-sig'),
+      tokens: TOKENS,
+      certs,
+      queue: async () => true,
+      dequeue,
+      wakeEveryMs: 20,
+      log: () => {},
+      mailroom: FAST,
+    });
+    // LIFO cleanup: release dequeue BEFORE closing server so a failed assertion never hangs.
+    s.onCleanup(async () => {
+      client.end();
+      await within(server.closed, 10_000, 'tool server closed');
+    });
+    s.onCleanup(() => release.resolve(false));
+    await client.initialize();
+
+    await within(entered.promise, 5000, 'tool server to invoke dequeue');
+    assert.ok(receivedSignal, 'dequeue received an AbortSignal');
+    assert.equal(receivedSignal.aborted, false, 'signal not aborted while active');
+
+    assert.ok(claimMailroomProcess(ctx.store), 'set-up: claimed mailroom-process row');
+    server.mailroom.kick();
+    await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 5000, what: 'tool server mailroom to yield to standby' });
+    assert.equal(receivedSignal.aborted, true, 'yielding to standby must abort dequeue signal');
   });
 });
 
