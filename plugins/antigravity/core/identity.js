@@ -74,6 +74,11 @@ function create(file) {
   }
 }
 
+// The program that ownerOnly runs on Windows.
+export function icaclsPath(env = process.env) {
+  return 'icacls';
+}
+
 // Windows: the current user alone, nothing inherited. /reset first drops
 // any explicit entry for someone else (it brings back the inherited ones),
 // then /inheritance:r removes the inherited ones and /grant:r grants the
@@ -85,8 +90,9 @@ function ownerOnly(target, { folder = false } = {}) {
     : os.userInfo().username;
   const grant = folder ? `${user}:(OI)(CI)F` : `${user}:F`;
   const options = { stdio: 'ignore', windowsHide: true };
-  execFileSync('icacls', [target, '/reset'], options);
-  execFileSync('icacls', [target, '/inheritance:r', '/grant:r', grant], options);
+  const icacls = icaclsPath();
+  execFileSync(icacls, [target, '/reset'], options);
+  execFileSync(icacls, [target, '/inheritance:r', '/grant:r', grant], options);
 }
 
 // Atomically replaces `file` via a private temporary file + rename so it is
