@@ -728,7 +728,7 @@ export function checkSkillText(file, text) {
 
 // ============================================================ 5. OpenSpec specs
 
-const SPEC_NEGATED = /\b(?:SHALL\s+NOT|MUST\s+NOT|NOT\s+order|without\s+(?:ordering|naming|requiring)|no\s+(?:CLI\s+)?command\s+to\s+type|never\s+(?:telling|ordering|asking)|no\s+line\s+SHALL\s+tell|not\s+require)\b/i;
+const SPEC_NEGATED = /\b(?:SHALL\s+NOT|MUST\s+NOT|NOT\s+order|without\s+(?:ordering|naming|requiring)|no\s+(?:CLI\s+)?command\s+to\s+type|never\s+(?:telling|ordering|asking)|not\s+require)\b|(?:^\s*|\b(?:and|or)\s+)no\s+(?:[a-z0-9'_-]+\s+){1,5}(?:SHALL|MUST)\s+(?:tell|order|ask|instruct|require|print|say)\b/i;
 
 export function checkSpecText(file, text) {
   const hits = [];
@@ -961,11 +961,14 @@ describe('no-user-commands guard self-tests', () => {
       'The agent MAY run `heyfleet doctor` on explicit user request. A user in a terminal MAY invoke `heyfleet setup`.',
       'When Google sign-in expires, the user SHALL run `gcloud auth login` themselves.',
       'The message SHALL guide the user to ask their agent without ordering the user to type `heyfleet doctor`.',
+      'No text of Heyfleet SHALL tell the user to type `heyfleet connect`.',
     ].join('\n\n');
     assert.deepEqual(checkSpecText('openspec/specs/sample/spec.md', cleanSpec), [], 'clean spec passes');
 
     assert.ok(checkSpecText('s.md', 'Setup SHALL print `gcloud pubsub topics create messages --project p`.\n').length > 0, 'catches spec printing gcloud pubsub topics create');
     assert.ok(checkSpecText('s.md', 'The error SHALL tell the user to run `heyfleet doctor --harness orca`.\n').length > 0, 'catches spec ordering heyfleet doctor');
+    assert.ok(checkSpecText('s.md', 'The tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec ordering heyfleet connect');
+    assert.ok(checkSpecText('s.md', 'With no terminal, the tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec after unrelated "no terminal,"');
     assert.ok(checkSpecText('s.md', '`heyfleet rotate` is owner-only like setup.\n').length > 0, 'catches owner-only like setup in spec');
   });
 });
