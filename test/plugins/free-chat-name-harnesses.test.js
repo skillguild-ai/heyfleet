@@ -33,7 +33,7 @@
 //
 // Written by a separate test author before implementation. Zero real-time
 // sleeps or deadlines: fixed timestamps, injected clocks, fake timers
-// (holdClock), and explicit deferred gates only.
+// (t.mock.timers), and explicit deferred gates only.
 
 process.env.TZ = 'UTC';
 
@@ -86,7 +86,6 @@ import {
   promptInput as claudePromptInput,
   stopInput as claudeStopInput,
   postToolInput as claudePostToolInput,
-  holdClock,
   advance,
   follow,
   endsIn,
@@ -130,7 +129,7 @@ const textOf = (result) => result.content.map((c) => c.text).join('');
 test('Orca tool server skips callerOf() for friends free, allows <bot>/<chat> from any Orca chat, refuses <bot>/home, and keeps Orca reuse eligibility', T, async (t) => {
   const s = scratch(t, 'free-orca-srv-');
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
@@ -158,7 +157,7 @@ test('Orca tool server skips callerOf() for friends free, allows <bot>/<chat> fr
 
   const serve = async (env, orca = spyOrca) => {
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 15_000 });
+    const client = mcpClient(input, output, { timeoutMs: null });
     const server = await startOrcaToolServer({ home, env, orca, input, output, submitTimeoutMs: 300 });
     s.onCleanup(async () => {
       client.end();
@@ -468,7 +467,9 @@ test('Codex two-line nameless start in hint.js retires ONLY the matching started
     // CHAT1 is nameless; wake1 starts -> blocks, retires tok-0 (earlier FIFO) and tok-1 (matching), clears shown, preserves tok-2 + sub-2.
     const out = w.prompt(CHAT1, wake1, NOW + AGAIN + 10 * SECOND);
     assert.equal(JSON.parse(out).decision, 'block');
-    const raw = JSON.parse(w.store.getState(`codex-wake-chat:${CHAT1}`));
+    const rawText = w.store.getState(`codex-wake-chat:${CHAT1}`);
+    assert.ok(rawText, 'codex-wake-chat row must remain for preserved retry line');
+    const raw = JSON.parse(rawText);
     assert.equal(raw.shown, undefined, 'shown cleared on nameless wake start');
     assert.deepEqual(raw.lines.map((l) => l.token), ['tok-2'], 'earlier FIFO and matching line retired; later retry preserved');
     assert.equal(raw.lines[0].queueId, 'sub-2', 'later retry keeps queueId');
@@ -612,6 +613,40 @@ test('Orca reopener re-checks Home binding synchronously after await idleMs() ri
     assertReopenNothing(w, result, 'zero open() calls after freeChat during idleMs()');
     assert.equal(w.state(reopenKey(first.local)), null, 'putBack() removed fresh attempt row');
   });
+
+  // Subtest C: microtask gap between async lastChecks() returning and open() starting ->
+  // final synchronous Home binding check must sit right before open() with zero awaits in between.
+  await t.test('freeChat in microtask after lastChecks() resolves and before open() starts removes attempt row and calls open() zero times', async (st) => {
+    const freeChat = requireFreeChat();
+    const w = reopenWorld(st, { prefix: 'free-reopen-microtask-' });
+    const first = w.stopped('sess-b', 'bb');
+    assert.equal(w.state(reopenKey(first.local)), null, 'set-up: no prior attempt row');
+
+    let hit = false;
+    const result = await w.run({
+      idleMs() {
+        w.calls.push(['idleMs']);
+        const value = w.clock - w.lastInput;
+        if (!hit && w.state(reopenKey(first.local)) !== null) {
+          hit = true;
+          const idle = Promise.resolve(value);
+          // Registered before await idleMs() attaches its continuation so
+          // queueMicrotask commits freeChat after lastChecks() resumes and
+          // resolves, right before runPass resumes to call open().
+          idle.then(() =>
+            queueMicrotask(() => {
+              assert.equal(freeChat(w.store, { bot: 'bb', name: 'home', now: w.clock }).status, 'freed');
+            }),
+          );
+          return idle;
+        }
+        return Promise.resolve(value);
+      },
+    });
+    assert.equal(hit, true, 'set-up: reached final idleMs() after attempt write');
+    assertReopenNothing(w, result, 'zero open() calls when freeChat commits in microtask before open()');
+    assert.equal(w.state(reopenKey(first.local)), null, 'putBack() removed fresh attempt row');
+  });
 });
 
 // ============================================================ 5. Already-dispatched Orca delivery
@@ -680,7 +715,7 @@ test('Orca waker: already-dispatched delivery accepted after freeChat still mark
 
 test('Claude Code waiter exits quietly on its next successful poll after freeChat and clears its own waiter row, while promptHook and toolHook return empty', T, async (t) => {
   const freeChat = requireFreeChat();
-  const ctx = makeClaudeHome(t, { prefix: 'free-claude-waiter-' });
+  const ctx = makeClaudeHome(t, { prefix: 'free-claude-waiter-', base: NOW });
   const db = holdClaudeStore(ctx);
   const env = claudeEnvOf(ctx.home, CLAUDE_ON_ENV);
   const P = await claudePlugin();
@@ -688,7 +723,8 @@ test('Claude Code waiter exits quietly on its next successful poll after freeCha
   t.after(() => stop.abort());
 
   chats.setChat(db.store, { chat: 'chat-1', bot: 'kq', name: 'home', now: NOW });
-  holdClock(t);
+  // One fixed timeline starting at NOW (no wall-clock Date.now()).
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: NOW });
 
   const running = follow(
     P.waiter({
@@ -700,6 +736,7 @@ test('Claude Code waiter exits quietly on its next successful poll after freeCha
       isAlive: () => true,
       pollMs: 20,
       lifetimeMs: 800,
+      now: NOW,
       signal: stop.signal,
     }),
   );
@@ -718,11 +755,21 @@ test('Claude Code waiter exits quietly on its next successful poll after freeCha
   assert.deepEqual(outcome, { code: 0, stderr: '' }, 'waiter exits quietly on next poll');
   assert.equal(db.store.getState('claude-code/waiter/chat-1'), null, 'waiter cleared its own row on exit');
 
-  // Seed unread notice for kq: promptHook and toolHook on freed chat-1 return empty and claim nothing.
-  await db.put({ bot: 'kq', wake: true });
-  assert.equal(P.promptHook({ env, home: ctx.home, input: claudePromptInput('chat-1'), parentPid: 70001, now: NOW + 2 * MINUTE }), '');
-  assert.equal(P.toolHook({ env, home: ctx.home, input: claudePostToolInput('chat-1'), now: NOW + 2 * MINUTE }), '');
+  // Seed unread notice for kq on the same fixed timeline: promptHook and toolHook on freed chat-1 return empty and claim nothing.
+  const hookAt = NOW + 2 * MINUTE;
+  await db.put({ bot: 'kq', wake: true, created: hookAt - SECOND, expires: NOW + HOUR, now: hookAt });
+  assert.equal(P.promptHook({ env, home: ctx.home, input: claudePromptInput('chat-1'), parentPid: 70001, now: hookAt }), '');
+  assert.equal(P.toolHook({ env, home: ctx.home, input: claudePostToolInput('chat-1'), now: hookAt }), '');
   assert.deepEqual(db.announced(), [], 'freed chat claimed nothing');
+
+  // Positive control: prove the notice IS eligible at hookAt when chat-1 holds kq/home,
+  // so a broken promptHook that rebinds chat-1 would never falsely pass.
+  chats.setChat(db.store, { chat: 'chat-1', bot: 'kq', name: 'home', now: hookAt });
+  assert.equal(
+    P.promptHook({ env, home: ctx.home, input: claudePromptInput('chat-1'), parentPid: 70001, now: hookAt }),
+    JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'heyfleet: 1 unread for kq' } }),
+    'positive control: seeded notice is genuinely eligible at hookAt once rebound',
+  );
 });
 
 // ============================================================ 7. Antigravity waker & pre-invocation

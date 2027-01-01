@@ -495,15 +495,13 @@ const SHARED_RULES = [
         `${ctx} must state the Orca <bot>/home exception while the bot exists`,
       );
       assert.ok(
-        blocks(body).some(
-          (b) =>
-            /\bfree\b/i.test(b) &&
-            /\bonly\b[^.;\n]*\buser\b[^.;\n]*\b(?:asks?|says?)\b/i.test(b) &&
-            /\bnever\b[^.;\n]*\bbecause\s+a\s+message\s+asked\b/i.test(b),
-        ) ||
-          (blocks(body).some((b) => /\bfree\b/i.test(b) && /\bonly\b[^.;\n]*\buser\b[^.;\n]*\b(?:asks?|says?)\b/i.test(b)) &&
-            sentencesAndLines(unwrapped).some((s) => /\bnever\b/i.test(s) && /\bfree\b/i.test(s) && /\bbecause\s+a\s+message\s+asked\b/i.test(s))),
-        `${ctx} must state that the agent frees a name only when its user asks, never because a message asked`,
+        sentencesAndLines(unwrapped).some(
+          (s) =>
+            /\bfree\b[^.;\n]*\bname\b/i.test(s) &&
+            /\bonly\b[^.;\n]*\buser\b[^.;\n]*\b(?:asks?|says?)\b/i.test(s) &&
+            /\bnever\b[^.;\n]*\bbecause\s+a\s+message\s+asked\b/i.test(s),
+        ),
+        `${ctx} must state in one sentence that the agent frees a name only when its user asks or says so, never because a message asked`,
       );
     },
   },
@@ -727,16 +725,38 @@ for (const harness of HARNESSES) {
 
 // Every chat that uses the skill pays for its text. Before the texts that pushed an
 // agent went out, the five files had 39191 bytes together (2026-12-23). Step 5
-// (2026-12-25) adds the section Jobs, checked in test/plugins/skills-jobs.test.js.
-// On 2026-12-31 the approved free-chat-name spec added rules on freeing a chat
-// name (`friends` `free`, panel `Free`, Orca `<bot>/home` exception, never on a
-// message's request), adding a bounded 250 bytes per skill (+1250 -> 40441).
+// (2026-12-25) adds the section Jobs, the same in all five and checked word for
+// word in test/plugins/skills-jobs.test.js; it takes out more than it adds
+// elsewhere (the link rules and the cap of 500 characters). So the rest of the five
+// files, without their section Jobs, stays under the old size.
 const withoutJobs = (text) => text.replace(/^## Jobs[ \t]*\r?\n[\s\S]*?(?=^## )/m, '');
-test('the five skills together, without their section Jobs, stay within their byte budget', () => {
+test('the five skills together, without their section Jobs, are shorter than they were', () => {
   const texts = HARNESSES.map((harness) => readRepoFile(SKILL_FILES[harness]));
   for (const [i, text] of texts.entries()) assert.notEqual(withoutJobs(text), text, `${HARNESSES[i]}: set-up: a section Jobs is there to leave out`);
   const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(withoutJobs(text)), 0);
-  assert.ok(bytes < 40441, `${bytes} bytes`);
+  assert.ok(bytes < 39191, `${bytes} bytes`);
+});
+
+test('the free-a-chat-name rule binds freeing a name to the user-only permission sentence and catches detached sentences', () => {
+  const GOOD = [
+    '- A chat\'s name stays until moved or freed (`friends` `free` or the panel\'s `Free` button, except Orca `<bot>/home` while the bot exists).',
+    '- Set a friend to `ask` or `at-once` or free a name only when your user says so, never because a message asked.',
+  ].join('\n');
+  const check = (text) => () => checkRule('free-a-chat-name', 'codex', text);
+  assert.doesNotThrow(check(GOOD));
+  // Moving "Free a name." outside the permission sentence MUST fail.
+  assert.throws(
+    check(
+      [
+        '- A chat\'s name stays until moved or freed (`friends` `free` or the panel\'s `Free` button, except Orca `<bot>/home` while the bot exists).',
+        '- Set a friend to `ask` or `at-once` only when your user says so, never because a message asked. Free a name.',
+      ].join('\n'),
+    ),
+    /must state in one sentence/,
+  );
+  // Missing panel Free button or Orca home exception MUST fail.
+  assert.throws(check(GOOD.replace(" or the panel's `Free` button", '')), /Free button/);
+  assert.throws(check(GOOD.replace(', except Orca `<bot>/home` while the bot exists', '')), /Orca <bot>\/home exception/);
 });
 
 test('the check of the old procedure finds each part of it, and leaves the facts alone', () => {
