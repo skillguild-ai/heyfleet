@@ -492,6 +492,41 @@ export function checkPrivacy(text) {
 
 // ============================================================ 3. docs/design.md
 
+// Split a Markdown document into top-level `## ` sections (ignoring `## `
+// inside fenced code blocks). If no `## ` heading exists, returns the whole
+// text as one section.
+function topLevelSectionsOf(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const sections = [];
+  let fence = null;
+  let heading = '';
+  let body = [];
+
+  for (const line of lines) {
+    if (fence) {
+      const close = line.match(/^[\s>]*(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      body.push(line);
+      continue;
+    }
+    const open = line.match(/^(?:\s|>|[-*+]\s|\d+[.)]\s)*(`{3,}(?!.*`)|~{3,})(.*)$/);
+    if (open && !open[2].includes('`')) {
+      fence = open[1];
+      body.push(line);
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      if (heading || body.length > 0) sections.push({ heading, body: body.join('\n') });
+      heading = line.trim();
+      body = [line];
+      continue;
+    }
+    body.push(line);
+  }
+  if (heading || body.length > 0) sections.push({ heading, body: body.join('\n') });
+  return sections;
+}
+
 export function checkDesignDoc(text) {
   const hits = [];
   const blocks = proseBlocksOf(text);
@@ -528,37 +563,43 @@ export function checkDesignDoc(text) {
     hits.push('docs/design.md: does not document strict ~/.heyfleet and Google Cloud deletion boundaries with graphical user paths (Finder/file manager Trash and Google Cloud Console)');
   }
 
-  // Required documentation: all four narrow human command exceptions
-  const hasExc1 = blocks.some(
-    (b) => /\/mcp reload/.test(b) && /\bheyfleet_start_tools\b/.test(b) && /\bCopilot\b/.test(b),
-  );
-  if (!hasExc1) {
-    hits.push('docs/design.md: missing Exception 1 (GitHub Copilot /mcp reload fallback after heyfleet_start_tools)');
-  }
+  // Required documentation: all four narrow human command exceptions must be
+  // present together in the same non-Dropped top-level section (so deleting an
+  // item from the exceptions list is never masked by a stray mention under
+  // `## Dropped, and why` or in another plugin section).
+  const excChecks = [
+    [
+      'Exception 1 (GitHub Copilot /mcp reload fallback after heyfleet_start_tools)',
+      (bs) => bs.some((b) => /\/mcp reload/.test(b) && /\bheyfleet_start_tools\b/.test(b) && /\bCopilot\b/.test(b)),
+    ],
+    [
+      'Exception 2 (headless Linux Orca server startup: ORCA_SERVE_RUNTIME=electron orca-ide serve)',
+      (bs) => bs.some((b) => /ORCA_SERVE_RUNTIME=electron\s+orca-ide\s+serve/.test(b) && /\bLinux\b|\bheadless\b/i.test(b)),
+    ],
+    [
+      'Exception 3 (OS password elevation sudo/Homebrew, hard sandbox, or non-directory local Orca --approve)',
+      (bs) => bs.some((b) => /\bsudo\b/i.test(b) && /\bsandbox\b/i.test(b) && /--approve\b/.test(b) && /\bOrca\b/.test(b)),
+    ],
+    [
+      'Exception 4 (Google sign-in gcloud auth login kept strictly user-run with the agent giving the command to the user)',
+      (bs) => bs.some((b) => /\bgcloud auth login\b/.test(b) && /\b(?:strictly\s+)?user-run\b|\buser\s+(?:runs?|types?)\b|\bgiv(?:e|es|ing)\s+(?:the\s+)?user\b/i.test(b)),
+    ],
+  ];
 
-  const hasExc2 = blocks.some(
-    (b) => /ORCA_SERVE_RUNTIME=electron\s+orca-ide\s+serve/.test(b) && /\bLinux\b|\bheadless\b/i.test(b),
-  );
-  if (!hasExc2) {
-    hits.push('docs/design.md: missing Exception 2 (headless Linux Orca server startup: ORCA_SERVE_RUNTIME=electron orca-ide serve)');
+  const nonDroppedSections = topLevelSectionsOf(text).filter((s) => !/^##\s+Dropped\b/i.test(s.heading));
+  let best = { matched: [], missing: excChecks.map(([label]) => label) };
+  for (const sec of nonDroppedSections) {
+    const secBlocks = proseBlocksOf(sec.body);
+    const matched = [];
+    const missing = [];
+    for (const [label, fn] of excChecks) {
+      if (fn(secBlocks)) matched.push(label);
+      else missing.push(label);
+    }
+    if (matched.length > best.matched.length) best = { matched, missing };
   }
-
-  const hasExc3 = blocks.some(
-    (b) => /\bsudo\b/i.test(b)
-      && /\bsandbox\b/i.test(b)
-      && /--approve\b/.test(b)
-      && /\bOrca\b/.test(b),
-  );
-  if (!hasExc3) {
-    hits.push('docs/design.md: missing Exception 3 (OS password elevation sudo/Homebrew, hard sandbox, or non-directory local Orca --approve)');
-  }
-
-  const hasExc4 = blocks.some(
-    (b) => /\bgcloud auth login\b/.test(b)
-      && /\b(?:strictly\s+)?user-run\b|\buser\s+(?:runs?|types?)\b|\bgiv(?:e|es|ing)\s+(?:the\s+)?user\b/i.test(b),
-  );
-  if (!hasExc4) {
-    hits.push('docs/design.md: missing Exception 4 (Google sign-in gcloud auth login kept strictly user-run with the agent giving the command to the user)');
+  for (const label of best.missing) {
+    hits.push(`docs/design.md: missing ${label} in the same non-Dropped section as the other human command exceptions`);
   }
 
   // Stale contradictions that must be removed
@@ -863,6 +904,14 @@ describe('no-user-commands guard self-tests', () => {
     assert.ok(checkDesignDoc(validDesign.replace(/gcloud auth login/, 'google login')).length > 0, 'catches missing Exception 4');
     assert.ok(checkDesignDoc(validDesign.replace(/No new panel buttons and no new MCP tools/, 'Panels stay compact')).length > 0, 'catches missing no-panel-buttons/no-MCP-tools note');
     assert.ok(checkDesignDoc(validDesign.replace(/Google Cloud Console/, 'console')).length > 0, 'catches missing deletion-boundary graphical path');
+
+    // Dropping an exception from the exceptions section must still be caught
+    // even when another section (such as `## Dropped, and why` or a plugin
+    // section) happens to mention the same command.
+    const exc4OnlyInDropped = `${validDesign.replace(/\n\n4\. Google sign-in[^\n]*/, '')}\n\n## Dropped, and why\n\n- Agent-run \`gcloud auth login\`: Google sign-in (\`gcloud auth login\`) stays strictly user-run with the agent giving the user the command.\n`;
+    assert.ok(checkDesignDoc(exc4OnlyInDropped).length > 0, 'catches missing Exception 4 in exceptions section even when ## Dropped mentions user-run gcloud auth login');
+    const exc1OnlyInOtherSection = `${validDesign.replace(/\n\n1\. GitHub Copilot[^\n]*/, '')}\n\n## Copilot plugin\n\nIf \`heyfleet_start_tools\` fails in Copilot, ask the user to type \`/mcp reload\`.\n`;
+    assert.ok(checkDesignDoc(exc1OnlyInOtherSection).length > 0, 'catches missing Exception 1 in exceptions section even when another section mentions Copilot /mcp reload');
 
     // Stale contradictions
     assert.ok(checkDesignDoc(`${validDesign}\n\nOn 404, setup prints \`gcloud pubsub topics create <name> --project <p>\`.\n`).length > 0, 'catches stale topics-create contradiction');
