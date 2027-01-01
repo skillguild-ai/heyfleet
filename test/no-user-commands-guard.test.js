@@ -302,8 +302,11 @@ const GCLOUD_LOGIN_RE = /`?gcloud\s+auth\s+login`?\b/i;
 // login`" or "SHALL NOT run `gcloud auth login`" remain allowed.
 export function findAgentGcloudLoginViolations(file, markdown) {
   const hits = [];
-  const askAgentLogin = /\b(?:ask|tell|let|have)s?\s+(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\b[^.;,]{0,45}\b(?:to\s+)?(?:run|execute|call|invoke|handle)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
-  const agentRunsLogin = /\b(?:(?:your|the|an)\s+)?(?:AI\s+)?(?:agent|bot)\s+(?:(?:MAY|SHALL|MUST|can|may|will|should)\s+)?(?:runs?|executes?|calls?|invokes?)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
+  // Match asking/telling/letting an agent directly run or sign in with
+  // `gcloud auth login`, without flagging guidance that asks an agent to
+  // show or give the user the command to run themselves.
+  const askAgentLogin = /\b(?:ask|tell|let|have)s?\s+(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\s+(?:to\s+)?(?:run|execute|call|invoke|handle|do|sign\s+in\s+with)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
+  const agentRunsLogin = /\b(?:(?:your|the|an)\s+)?(?:AI\s+)?(?:agent|bot)\s+(?:(?:MAY|SHALL|MUST|can|may|will|should)\s+)?(?:runs?|executes?|calls?|invokes?|signs?\s+in\s+with)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
   const runsLoginItself = /\b(?:runs?|running|executes?|invokes?)\s+`?gcloud\s+auth\s+login`?\s+(?:itself|themselves|for\s+(?:you|the\s+user)|automatically)\b/i;
   const negatedUserRun = /\b(?:no\s+longer|not|never|stopped\s+being)\s+(?:strictly\s+)?user-run\b/i;
 
@@ -340,9 +343,11 @@ export function findAgentGcloudLoginViolations(file, markdown) {
       const itselfMatch = clause.match(runsLoginItself);
       if (itselfMatch) {
         const beforeVerb = clause.slice(Math.max(0, itselfMatch.index - 35), itselfMatch.index);
-        // Only flag when not negated and not speaking of "the user running gcloud auth login themselves"
+        // Only flag when not negated, not speaking of "the user running gcloud
+        // auth login themselves", and not asking an agent to show/give the command.
         const userSubject = /\b(?:the\s+|your\s+)?(?:user|owner|human)\b[^.;]{0,25}$/i.test(beforeVerb);
-        if (!NEGATED_BEFORE_VERB.test(beforeVerb) && !userSubject) {
+        const guidanceOnly = /\b(?:show|give|tell)s?\s+(?:you|them|the\s+user|your\s+user)\b/i.test(clause);
+        if (!NEGATED_BEFORE_VERB.test(beforeVerb) && !userSubject && !guidanceOnly) {
           hits.push(`${file}: claims gcloud auth login runs itself/via agent: ${clause.trim().slice(0, 220)}`);
         }
       }
@@ -799,7 +804,9 @@ export function checkSkillText(file, text) {
   const skillNegBefore = /(?:\b(?:never|not|don't|do\s+not|shall\s+not|must\s+not)\b(?:\s+[\w'-]+){0,2})\s*$/i;
 
   for (const sentence of proseSentencesOf(text)) {
-    const clauses = sentence.split(/[;:]|(?:\s+[—–]\s+)/);
+    // Split on `;`, dashes, or a `:` that does not introduce a command right
+    // after `run`/`type`/`enter`/`execute`/`command`, so `run: \`cmd\`` stays whole.
+    const clauses = sentence.split(/[;]|(?:\s+[—–]\s+)|(?<!\b(?:run|type|enter|execute|commands?)):(?=\s)/i);
     for (const clause of clauses) {
       if (isException3Prose(clause)) continue;
       const m = clause.match(userToldToRun);
@@ -850,12 +857,13 @@ export function checkSpecText(file, text) {
       continue;
     }
 
-    // Split on `;` and before each coordinating conjunction that introduces a
-    // distinct `SHALL`/`MUST` obligation, so an earlier `SHALL NOT <other>` or
-    // `No text ... SHALL print <other>` never excuses a later positive order.
+    // Split on `;`, before each coordinating conjunction introducing a distinct
+    // `SHALL`/`MUST` obligation, and on bare commas introducing a separate
+    // `SHALL`/`MUST` obligation so an unrelated `SHALL NOT <other>` never
+    // excuses a positive order in the same sentence.
     const spans = sentence
       .split(/[;]/)
-      .flatMap((part) => part.split(/(?:,\s*|\s+)(?:and|or|but)\s+(?=(?:(?:[a-z0-9'_-]+\s+){0,5})?(?:SHALL|MUST)\b)/i));
+      .flatMap((part) => part.split(/(?:(?:,\s*|\s+)(?:and|or|but)\s+|,\s+)(?=(?:(?:[a-z0-9'_-]+\s+){0,5})?(?:SHALL|MUST)\b)/i));
 
     for (const span of spans) {
       if (isException3Prose(span)) continue;
@@ -925,6 +933,7 @@ describe('no-user-commands guard self-tests', () => {
       'Run `heyfleet doctor`; ask your agent to check status.',
       'Ask your agent to remove the plugin; run `rm -r ~/.heyfleet`.',
       'Ask your agent to run `gcloud auth login`.',
+      'Ask your agent to sign in with `gcloud auth login`.',
     ]) {
       const hits = checkUserReadme('README.md', `## Troubleshooting\n\n${badProse}\n`);
       assert.ok(hits.length > 0, `imperative human prose must be caught: ${badProse}`);
@@ -955,6 +964,8 @@ describe('no-user-commands guard self-tests', () => {
       'If `npm install -g` fails with `EACCES`, run it with `sudo` or install Node via Homebrew.',
       // Exception 4: Google sign-in
       'Run `gcloud auth login` when Google sign-in expires.',
+      'Ask your agent to show you how to run `gcloud auth login` yourself.',
+      'Ask your agent for the `gcloud auth login` command to run yourself.',
       '```sh',
       'gcloud auth login',
       '```',
@@ -1071,8 +1082,12 @@ describe('no-user-commands guard self-tests', () => {
 
     const badSkill = `${cleanSkill}\n- Tell your user to run \`heyfleet doctor --harness codex\`.\n`;
     assert.ok(checkSkillText('plugins/codex/skills/heyfleet/SKILL.md', badSkill).length > 0, 'catches skill telling user to run heyfleet doctor');
+    const badSkillColon = `${cleanSkill}\n- Tell your user to run: \`heyfleet doctor\`.\n`;
+    assert.ok(checkSkillText('plugins/antigravity/skills/heyfleet/SKILL.md', badSkillColon).length > 0, 'catches colon-prefixed skill command ("Tell your user to run: `heyfleet doctor`.")');
     const badSkillAfterNeg = `${cleanSkill}\n- Never change the settings yourself; tell your user to run \`heyfleet doctor\`.\n`;
     assert.ok(checkSkillText('plugins/antigravity/skills/heyfleet/SKILL.md', badSkillAfterNeg).length > 0, 'catches tell-user-to-run after unrelated earlier negation in skill');
+    const badSkillColonAfterNeg = `${cleanSkill}\n- Never change the settings yourself; tell your user to run: \`heyfleet doctor\`.\n`;
+    assert.ok(checkSkillText('plugins/antigravity/skills/heyfleet/SKILL.md', badSkillColonAfterNeg).length > 0, 'catches colon-prefixed tell-user-to-run after unrelated earlier negation in skill');
     const badSkillAgentLogin = `${cleanSkill}\n- Ask your agent to run \`gcloud auth login\`.\n`;
     assert.ok(checkSkillText('plugins/codex/skills/heyfleet/SKILL.md', badSkillAgentLogin).length > 0, 'catches agent-run gcloud auth login in skill');
   });
@@ -1092,6 +1107,8 @@ describe('no-user-commands guard self-tests', () => {
     assert.ok(checkSpecText('s.md', 'The tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec ordering heyfleet connect');
     assert.ok(checkSpecText('s.md', 'The tool SHALL tell the user to type `heyfleet connect` in a terminal.\n').length > 0, 'catches positive spec ordering heyfleet connect in a terminal');
     assert.ok(checkSpecText('s.md', 'It SHALL NOT create a missing store and SHALL tell the user to run `heyfleet doctor`.\n').length > 0, 'catches positive SHALL order after earlier SHALL NOT in same sentence');
+    assert.ok(checkSpecText('s.md', 'It reports the reason in plain words and SHALL tell the user to run `heyfleet doctor`, SHALL NOT create a missing store.\n').length > 0, 'catches positive SHALL order before bare-comma SHALL NOT');
+    assert.ok(checkSpecText('s.md', 'It SHALL NOT create a missing store, SHALL tell the user to run `heyfleet doctor`.\n').length > 0, 'catches positive SHALL order after bare-comma SHALL NOT');
     assert.ok(checkSpecText('s.md', 'No text of Heyfleet SHALL print tokens, and it SHALL tell the user to run `heyfleet doctor`.\n').length > 0, 'catches positive SHALL order after unrelated No-text prohibition');
     assert.ok(checkSpecText('s.md', 'With no terminal, the tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec after unrelated "no terminal,"');
     assert.ok(checkSpecText('s.md', 'The agent MAY run `gcloud auth login` on user request.\n').length > 0, 'catches spec allowing agent to run gcloud auth login');
