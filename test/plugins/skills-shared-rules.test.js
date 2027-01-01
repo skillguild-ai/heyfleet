@@ -225,7 +225,7 @@ const addsByItself = (text) =>
   sentencesAndLines(text).flatMap((s) => s.split(/[;:]\s*/)).filter(
     (c) =>
       /(?:^|[,(]\s*|\b(?:then|and|or|to|you|can|may|just)\s+)(?:re-?)?add\b[^.]*\b(?:codes?|friends?|them|it)\b/i.test(c) &&
-      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
+      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:when|if)\s+(?:your|the)\s+(?:user|owner)\s+(?:explicitly\s+)?asks?\b|\b(?:user|owner)\s+(?:explicitly\s+)?asks?\s+(?:you\s+)?to\s+add\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
   );
 
 const SHARED_RULES = [
@@ -548,28 +548,38 @@ const SHARED_RULES = [
     },
   },
   {
+    // Updated 2026-12-31: forbid reading, editing/changing, AND deleting
+    // ~/.heyfleet directly, and state to use only Heyfleet's tools and the
+    // heyfleet CLI.
     name: 'do-not-touch-store',
     check(harness, body) {
       const ctx = `[${harness} / do-not-touch-store]`;
       const storeBlocks = blocks(body).filter((b) => b.includes('~/.heyfleet'));
       assert.ok(
         storeBlocks.length > 0,
-        `${ctx} must warn not to read or change ~/.heyfleet`,
+        `${ctx} must warn not to read, edit/change, or delete ~/.heyfleet`,
       );
       const hasRule = storeBlocks.some((b) => {
-        const clauses = sentencesAndLines(b).flatMap((s) => s.split(/;\s*/));
-        const bansRead = clauses.some((c) =>
+        const storeClauses = sentencesAndLines(b)
+          .flatMap((s) => s.split(/;\s*/))
+          .filter((c) => !/\bGoogle\b/i.test(c));
+        const bansRead = storeClauses.some((c) =>
           /\b(?:do\s+not|don't|never)\b[^.;\n]{0,80}\b(?:read|open|inspect)\b/i.test(c),
         );
-        const bansChange = clauses.some((c) =>
+        const bansChange = storeClauses.some((c) =>
           /\b(?:do\s+not|don't|never)\b[^.;\n]{0,80}\b(?:change|edit|modify|write)\b/i.test(c),
         );
-        const toolsWayIn = /\btools?\b/i.test(b);
-        return bansRead && bansChange && toolsWayIn;
+        const bansDelete = storeClauses.some((c) =>
+          /\b(?:do\s+not|don't|never)\b[^.;\n]{0,100}\b(?:delete|remove)\b/i.test(c),
+        );
+        const toolsAndCli =
+          /\btools?\b/i.test(b) &&
+          (/(?:`heyfleet`|\bheyfleet\b)\s+(?:CLI|command)\b/i.test(b) || /\bCLI\b/.test(b));
+        return bansRead && bansChange && bansDelete && toolsAndCli;
       });
       assert.ok(
         hasRule,
-        `${ctx} must forbid BOTH reading and changing ~/.heyfleet and state that the heyfleet tools are the only way in`,
+        `${ctx} must forbid reading, editing/changing, and deleting ~/.heyfleet directly and state to use only Heyfleet's tools and the heyfleet CLI`,
       );
     },
   },
@@ -686,16 +696,17 @@ for (const harness of HARNESSES) {
 
 // Every chat that uses the skill pays for its text. Before the texts that pushed an
 // agent went out, the five files had 39191 bytes together (2026-12-23). Step 5
-// (2026-12-25) adds the section Jobs, the same in all five and checked word for
-// word in test/plugins/skills-jobs.test.js; it takes out more than it adds
-// elsewhere (the link rules and the cap of 500 characters). So the rest of the five
-// files, without their section Jobs, stays under the old size.
+// (2026-12-25) added the section Jobs, checked word for word in
+// test/plugins/skills-jobs.test.js. On 2026-12-31 the non-Jobs budget was raised
+// by 3500 bytes (to 42691) across the five skills to hold the explicit-user-request
+// CLI rules, user-run gcloud auth login, separated incoming-request shortcut for
+// add alone, and ~/.heyfleet / Google deletion bans without losing bloat control.
 const withoutJobs = (text) => text.replace(/^## Jobs[ \t]*\r?\n[\s\S]*?(?=^## )/m, '');
-test('the five skills together, without their section Jobs, are shorter than they were', () => {
+test('the five skills together, without their section Jobs, stay within their byte budget', () => {
   const texts = HARNESSES.map((harness) => readRepoFile(SKILL_FILES[harness]));
   for (const [i, text] of texts.entries()) assert.notEqual(withoutJobs(text), text, `${HARNESSES[i]}: set-up: a section Jobs is there to leave out`);
   const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(withoutJobs(text)), 0);
-  assert.ok(bytes < 39191, `${bytes} bytes`);
+  assert.ok(bytes < 42691, `${bytes} bytes`);
 });
 
 test('the check of the old procedure finds each part of it, and leaves the facts alone', () => {

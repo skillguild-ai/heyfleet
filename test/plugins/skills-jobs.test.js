@@ -29,15 +29,17 @@ const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 const PANEL_PART = 'with at most one line that jobs from this friend can be set to start at once in the panel.';
 const skillOf = (harness) => fs.readFileSync(path.join(repoRoot, 'plugins', harness, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
 
-// Each skill stays within the UTF-8 byte size it had before `show_choice` was
-// added to `## Jobs` (2026-12-26), because every chat that loads the skill pays
-// for its length.
+// Each skill stays within a tight UTF-8 byte budget because every chat that
+// loads the skill pays for its length. Raised by 700 bytes per skill on
+// 2026-12-31 to hold the explicit-user-request CLI rules, user-run gcloud auth
+// login, separated incoming-request shortcut for add alone, and ~/.heyfleet /
+// Google deletion bans.
 const MAX_SKILL_BYTES = {
-  'claude-code': 10418,
-  codex: 10936,
-  orca: 10370,
-  antigravity: 10391,
-  copilot: 11042,
+  'claude-code': 11118,
+  codex: 11636,
+  orca: 11070,
+  antigravity: 11091,
+  copilot: 11742,
 };
 
 // The body after the front matter, with each paragraph and each list item on one line.
