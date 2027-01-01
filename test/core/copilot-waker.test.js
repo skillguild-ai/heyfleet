@@ -35,9 +35,19 @@
 // (codexStore from the Codex helpers: the file name is cosmetic); chats take
 // their identity with core setChat. send and run are stand-ins: no test runs
 // the GitHub Copilot app or any `github` or `copilot` program.
+//
+// No real time decides a result here (2027-01-01). startWaker's rounds run on
+// mocked timers (node:test mock.timers, setTimeout and setInterval), and each
+// look follows an explicit event: a tick, a send that ends when the test says
+// so, or the round's end, one setImmediate turn later. The intruder Lease
+// takes over on its first try: its clock is the stored heartbeat + 1, so it
+// does not wait for the real clock to pass the round lease's heartbeat. The
+// real SIGTERM-trap children are set out above their test.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -46,12 +56,13 @@ import { claimAnnouncements, attemptCount } from '../../core/notices.js';
 import { readAll } from './helpers/read-all.js';
 import { issueTicket } from '../../core/chats.js';
 import { Lease } from '../../core/lease.js';
-import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
+import { openStore } from '../../core/store.js';
+import { scratch, repoRoot } from './helpers/procs.js';
 import { T0, SECOND, MINUTE, HOUR, DAY } from './helpers/messages.js';
 import { codexStore, setIdentity, unreadLine } from '../plugins/codex/helpers.js';
 import {
   APP, sendRecorder, pausedSend, runRecorder, exitError, spawnError, timeoutError,
-  intruderOn, watchLease, snapshot, claimedIds, logRecorder, assertOneLine, assertOneLeaseLine,
+  watchLease, snapshot, claimedIds, logRecorder, assertOneLine, assertOneLeaseLine,
 } from '../plugins/copilot/waker-helpers.js';
 
 // The module under test, loaded once; a missing module fails each test by name.
@@ -94,6 +105,34 @@ const retries = (store, chat) => kept(store, chat).filter((r) => r.ids.length > 
 // round with a stand-in send and the real store ends in them, with no I/O and
 // no timer (setImmediate is not mocked where mock.timers is used here).
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+// setTimeout and setInterval on a clock that moves only on tick. A case with a
+// store holds them before it sets the store up: the store's lease starts its
+// renewal timer when it is taken, and node:test puts the real timers back only
+// after the after hooks have released that lease, so the timer must be made
+// and cleared on the same mocked clock, or a real one stays live (2027-01-01).
+const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+
+// The promise steps that are due, over a few setImmediate turns, with no tick:
+// it stops as soon as done() is true (2027-01-01).
+async function promiseSteps(done) {
+  for (let i = 0; i < 3 && !done(); i += 1) await settled();
+}
+
+// Another connection to the store file, and a Lease on it that takes the lease
+// from a live holder (takeoverMs 0) and keeps it fresh (renewMs 20). Its clock
+// is always just after the stored heartbeat, read at call time, so it takes
+// over on its first try, whatever the real clock says (2027-01-01, as in
+// test/plugins/antigravity/waker-issue98.test.js).
+function intruderOn(s, file) {
+  const other = openStore(file);
+  s.onCleanup(() => other.close());
+  const stored = other.db.prepare('SELECT heartbeat FROM lease WHERE one = 1');
+  const clock = () => Number(stored.get().heartbeat) + 1;
+  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20, clock });
+  s.onCleanup(() => intruder.release());
+  return { other, intruder };
+}
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire (T0 + 1 h)
 const BIG_HOLD = 600_000;
@@ -162,36 +201,149 @@ test('copilotSend runs the app\'s github once with exactly session send <chat> <
 // with process.execPath and a small script, passing copilotSend's options
 // through unchanged. The child traps SIGTERM and then exits 0, so a time limit
 // that only sends SIGTERM would let it end as a success.
+//
+// No real time decides this case (2027-01-01; the same way as
+// test/plugins/antigravity/waker-issue98.test.js). The child sets its trap,
+// then writes a ready file and stays alive on its open stdin, with no timer of
+// its own; the one that exits later does so a few event-loop turns after
+// SIGTERM. Right after the spawn run holds this process's event loop until
+// that file is there, so the kill always comes after the trap is set. The
+// time limit is execFile's real one, at 1 ms, and the options are checked
+// before the child starts. What copilotSend does before the child is promise
+// steps only, so the test lets those run, with no tick, and asserts that the
+// child started before it awaits anything of it: a wait on a timer before the
+// launch fails that assertion, and nothing awaits the call that waits. A
+// real 1 ms timer set right after the spawn fires after execFile's own kill:
+// there the test asserts that the kill was SIGKILL.
+// setTimeout and setInterval are held on a mocked clock (it does not reach
+// execFile's own timer): the answer must not come before the child has
+// closed, and must have come one setImmediate turn after, so a delay added
+// after the child ended never ends and fails that assertion.
+
+// The real setTimeout, taken at load: the tests of this file mock the global one.
+const realSetTimeout = setTimeout;
+
+// Holds this process's event loop until `file` exists, polling synchronously.
+// While it holds, no timer of this process can fire. The bound is only a safety
+// limit: a child that never gets ready gives the run no result.
+function holdLoopUntil(file, what) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 2000; i += 1) {
+    if (fs.existsSync(file)) return;
+    Atomics.wait(cell, 0, 0, 5);
+  }
+  throw new Error(`${what}: the child never wrote its ready file ${file}; this run has no result`);
+}
+
+// Child code (CommonJS, for node -e). It is static text: the ready file's path
+// comes in as the child's first argument. After setting its trap, a child
+// stays alive on its stdin pipe and writes the ready file whole (a temp file
+// renamed to it), so its existence means it is complete.
+const STAY_AND_WRITE_READY = [
+  'process.stdin.resume();',
+  "const fs = process.getBuiltinModule('node:fs');",
+  'const ready = process.argv[1];',
+  "fs.writeFileSync(ready + '.tmp', '');",
+  "fs.renameSync(ready + '.tmp', ready);",
+].join(' ');
+const TRAP_EXIT_AT_ONCE = `process.on('SIGTERM', () => process.exit(0)); ${STAY_AND_WRITE_READY}`;
+const TRAP_EXIT_TURNS_LATER = `process.on('SIGTERM', () => setImmediate(() => setImmediate(() => process.exit(0)))); ${STAY_AND_WRITE_READY}`;
+
+// A signal as a name: child.kill() gets a number from execFile's time limit;
+// no signal at all is SIGTERM.
+const signalName = (signal) =>
+  typeof signal === 'number' ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal) : signal ?? 'SIGTERM';
+
+// run for copilotSend: checks the options, then runs `script` in a real Node
+// child and holds the loop until it is ready. seen: each call. kills: each
+// signal sent to the child, by name. error: an error thrown inside run (the
+// test throws it again). marked: the 1 ms timer after the spawn has fired (or
+// run threw). closed: the child's 'close' event (or run threw). track(promise):
+// the answer to watch, so that `answeredAtClose` says whether it had settled
+// when the child closed.
+function trapChild(t, dir, script, timeoutMs) {
+  const readyFile = path.join(dir, 'child.ready');
+  const rec = { seen: [], children: [], kills: [], error: null, answer: null, answeredAtClose: null };
+  const deferred = () => {
+    let done;
+    const promise = new Promise((resolve) => { done = resolve; });
+    return { promise, done: () => done() };
+  };
+  const mark = deferred();
+  const close = deferred();
+  rec.marked = mark.promise;
+  rec.closed = close.promise;
+  t.after(() => {
+    for (const child of rec.children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  rec.track = (promise) => {
+    const answer = { settled: false };
+    const settle = () => { answer.settled = true; };
+    promise.then(settle, settle);
+    rec.answer = answer;
+    return promise;
+  };
+  rec.run = (file, args, options) => {
+    rec.seen.push([file, args, options]);
+    try {
+      assert.equal(options?.timeout, timeoutMs, `the child gets timeout: ${timeoutMs}`);
+      assert.equal(options?.killSignal, 'SIGKILL', 'the child gets killSignal: SIGKILL');
+      assert.equal(options?.shell, false, 'the child gets shell: false');
+      const pending = realExecFile(process.execPath, ['-e', script, readyFile], options);
+      pending.catch(() => {}); // copilotSend awaits it; this keeps a failed set-up quiet
+      const { child } = pending;
+      rec.children.push(child);
+      const kill = child.kill.bind(child);
+      child.kill = (sig) => {
+        rec.kills.push(signalName(sig));
+        return kill(sig);
+      };
+      child.once('close', () => {
+        rec.answeredAtClose = rec.answer?.settled ?? null;
+        close.done();
+      });
+      // Set after the spawn, so it fires after execFile's own 1 ms time limit.
+      realSetTimeout(mark.done, 1).unref();
+      holdLoopUntil(readyFile, 'the surrogate');
+      return pending;
+    } catch (error) {
+      rec.error = error;
+      mark.done();
+      close.done();
+      throw error;
+    }
+  };
+  return rec;
+}
+
 test('copilotSend gives \'unknown\' at its time limit even when the child traps SIGTERM and exits 0 (a real surrogate child)', { timeout: 20_000 }, async (t) => {
   const { copilotSend } = W();
-  const timeoutMs = 500;
+  const timeoutMs = 1;
   const cases = [
-    ['exits 0 at once on SIGTERM', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);"],
-    ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);"],
+    ['exits 0 at once on SIGTERM', TRAP_EXIT_AT_ONCE],
+    ['exits 0 a few event-loop turns after SIGTERM', TRAP_EXIT_TURNS_LATER],
   ];
   for (const [what, script] of cases) {
     await t.test(what, async (st) => {
-      const children = [];
-      st.after(() => {
-        for (const child of children) {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        }
-      });
-      const seen = [];
-      const run = (file, args, options) => {
-        seen.push([file, args, options]);
-        const pending = realExecFile(process.execPath, ['-e', script], options);
-        children.push(pending.child);
-        return pending;
-      };
-      const started = Date.now();
-      const answer = await copilotSend(APP, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
-      const elapsed = Date.now() - started;
-      assert.equal(seen.length, 1, 'run once');
-      assert.equal(seen[0][0], APP);
-      assert.deepEqual(seen[0][1], ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kq']);
-      assert.equal(answer, 'unknown', `${what}: a time-out is never a success`);
-      assert.ok(elapsed < timeoutMs + 2000, `resolved near the time limit (${elapsed} ms), not when the child chose to exit`);
+      const s = scratch(st, 'issue88-trap-');
+      const child = trapChild(st, s.dir, script, timeoutMs);
+      holdTimers(st);
+      const answer = child.track(copilotSend(APP, { run: child.run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq'));
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
+      if (child.error) throw child.error;
+      assert.equal(child.children.length, 1, 'set-up: the child started');
+      await child.marked;
+      assert.deepEqual(child.kills, ['SIGKILL'], 'the time limit killed the child with SIGKILL, which it cannot trap');
+      await child.closed;
+      if (child.error) throw child.error;
+      assert.equal(child.answeredAtClose, false, 'no answer before the child has ended');
+      await settled();
+      assert.equal(child.answer.settled, true, 'the answer comes once the child has closed, with no further delay');
+      assert.equal(await answer, 'unknown', `${what}: a time-out is never a success`);
+      assert.equal(child.seen.length, 1, 'run once');
+      assert.equal(child.seen[0][0], APP);
+      assert.deepEqual(child.seen[0][1], ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kq']);
+      assert.equal(child.children[0].signalCode, 'SIGKILL', 'resolved at the time limit, by its SIGKILL, not when the child chose to exit');
     });
   }
 });
@@ -1059,7 +1211,7 @@ test('a lease another process took over before the round: nothing sent, nothing 
   await w.take('chat-1', 'kq');
   const [a] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const { intruder } = intruderOn(w.s, w.ctx.file);
-  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
+  assert.equal(intruder.tryAcquire(), true, 'set-up: the intruder takes the lease');
   const before = snapshot(w.store);
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send), []);
@@ -1183,7 +1335,7 @@ async function lossInFlight(t, answer, { reacquire = false } = {}) {
   const first = q.calls[0][0];
   const second = first === 'chat-a' ? 'chat-z' : 'chat-a';
   const generation = lease.generation;
-  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, intervalMs: 2, what: 'the intruder to take the lease' });
+  assert.equal(intruder.tryAcquire(), true, 'set-up: the intruder takes the lease while the send is in flight');
   if (reacquire) {
     intruder.release();
     assert.equal(lease.check(), false, 'set-up: the round\'s Lease sees the takeover');
@@ -1361,48 +1513,114 @@ test('fallback given as a function is read each round: a live config change rout
 // ============================================================ startWaker
 
 test('startWaker runs a round at once, before everyMs has passed', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const q = sendRecorder(true);
   const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 60_000, clock: () => NOW, log: () => {} });
-  t.after(() => running.stop());
-  await waitFor(() => q.calls.length >= 1, { timeoutMs: 3000, what: 'the first round' });
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
+  await settled(); // no timer has fired: the mocked clock has not moved
   assert.deepEqual(q.calls, [['chat-1', fixedLine('kq', 1)]]);
 });
 
+// The rounds are counted by the round's commits (a round with nothing to send
+// makes one for the list of chats and one selection for each chat, here three),
+// on mocked timers, with a send that ends when the test says so (2027-01-01).
+// A notice for ops comes while the send to kq is in flight: no round runs
+// during either send, and ops is woken once the send to kq has ended. The
+// rounds every everyMs are counted once no send is in flight.
 test('startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-kq', 'kq');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
+  let commits = 0;
+  const lease = watchLease(w.ctx.lease, { afterCommit: () => { commits += 1; } });
   let inFlight = 0;
   let maxInFlight = 0;
   const calls = [];
+  const ends = []; // one for each send: it ends that send with true
   const send = async (chat, message) => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
     calls.push([chat, message]);
-    await sleep(300); // a slow send: rounds every 10 ms would overlap it
+    await new Promise((resolve) => ends.push(resolve)); // a slow send: rounds every 10 ms would overlap it
     inFlight -= 1;
     return true;
   };
-  const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send, everyMs: 10, clock: () => NOW, log: () => {} });
+  const running = W().startWaker({ store: w.store, lease, send, everyMs: 10, clock: () => NOW, log: () => {} });
   let stopped = false;
-  t.after(() => { if (!stopped) running.stop(); });
-  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the wake of kq' });
+  t.after(() => {
+    for (const end of ends) end();
+    if (!stopped) running.stop();
+  });
+  await settled();
+  assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq'], 'the first round, run at once, is in the wake of kq');
+  const during = commits;
+  for (let i = 1; i <= 50; i += 1) {
+    t.mock.timers.tick(10);
+    await settled();
+  }
+  assert.equal(commits, during, 'no other round while that send runs: 50 rounds\' worth of ticks');
+  assert.equal(calls.length, 1);
+  // A notice for ops comes while the send to kq is still in flight.
   await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
-  await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'the wake of ops' });
+  for (let i = 1; i <= 10; i += 1) {
+    t.mock.timers.tick(10);
+    await settled();
+  }
+  assert.equal(commits, during, 'no round for it while the send to kq runs');
+  assert.equal(calls.length, 1);
+  ends[0]();
+  await settled(); // that round goes on: the record of kq, then the wake of ops
+  assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'ops is woken once the send to kq has ended');
+  const duringOps = commits;
+  for (let i = 1; i <= 50; i += 1) {
+    t.mock.timers.tick(10);
+    await settled();
+  }
+  assert.equal(commits, duringOps, 'no other round while the send to ops runs');
+  assert.equal(calls.length, 2);
+  ends[1]();
+  await settled(); // that round ends with the record of ops
+  for (let i = 1; i <= 3; i += 1) {
+    const before = commits;
+    t.mock.timers.tick(9);
+    await settled();
+    assert.equal(commits, before, `no round before everyMs (${i})`);
+    t.mock.timers.tick(1);
+    await settled();
+    assert.equal(commits, before + 3, `a round at everyMs (${i})`);
+  }
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops']);
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
-  running.stop();
+  // stop() gives the promise of the round that runs, here none: it must settle
+  // in promise steps alone, with no tick. It is followed with no await until
+  // it has, so that a stop() put off on the held clock fails an assertion and
+  // does not hang the case (2027-01-01).
+  let done = false;
+  let failed = false;
+  let error = null;
+  const stopping = running.stop();
   stopped = true;
-  await sleep(350); // let a round already in flight end
+  stopping.then(() => { done = true; }, (reason) => { done = true; failed = true; error = reason; });
+  for (let i = 0; i < 3 && !done; i += 1) await settled();
+  assert.equal(done, true, 'stop() settles with no tick when no round runs');
+  if (failed) throw error;
+  await stopping;
+  const at = commits;
   await w.take('chat-late', 'late');
   await w.ctx.seed([{ n: 3, toBot: 'late', wake: true }], { now: NOW });
-  await sleep(500); // 50 rounds' worth
+  for (let i = 1; i <= 50; i += 1) {
+    t.mock.timers.tick(10); // 50 rounds' worth
+    await settled();
+  }
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'nothing after stop()');
+  assert.equal(commits, at, 'no round after stop()');
 });
 
 // Since 2026-12-28 the retry comes 5 minutes after the first wake, not after
@@ -1414,16 +1632,17 @@ test('startWaker runs rounds every everyMs, never two at once, until stop()', { 
 // makes two, the list of chats and the selection) and the send's own call.
 // No real time passes between them; the test's timeout is only containment.
 test('startWaker measures the time to the retry with its injected clock', { timeout: 20_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let commits = 0;
   const lease = watchLease(w.ctx.lease, { afterCommit: () => { commits += 1; } });
   let time = NOW;
   const q = sendRecorder(true);
   const running = W().startWaker({ store: w.store, lease, send: q.send, everyMs: 10, clock: () => time, holdMs: 1000, log: () => {} });
-  t.after(() => running.stop());
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
   assert.equal(q.calls.length, 1, 'the first round, run at once, made the first wake');
   await settled();
   assert.deepEqual(kept(w.store, 'chat-1').map((r) => r.at), [NOW], 'at is the injected clock\'s time');
@@ -1456,6 +1675,7 @@ test('startWaker gives a round\'s error to onError; a throwing onError stops not
       return true;
     },
   };
+  holdTimers(t);
   const s = scratch(t, 'issue88-onerror-');
   const ctx = codexStore(s, path.join(s.dir, 'home'));
   const errors = [];
@@ -1473,17 +1693,25 @@ test('startWaker gives a round\'s error to onError; a throwing onError stops not
   });
   let stopped = false;
   t.after(() => { if (!stopped) running.stop(); });
-  await waitFor(() => errors.length >= 3, { timeoutMs: 5000, what: 'three rounds with errors' });
-  assert.equal(errors[0]?.message, 'boom', 'the round\'s own error');
+  await settled();
+  assert.equal(errors.length, 1, 'the first round, run at once, gave its error');
+  for (let i = 2; i <= 3; i += 1) {
+    t.mock.timers.tick(10);
+    await settled();
+    assert.equal(errors.length, i, `round ${i} ran although onError threw`);
+  }
+  assert.deepEqual(errors.map((error) => error?.message), ['boom', 'boom', 'boom'], 'the round\'s own error');
   running.stop();
   stopped = true;
-  await sleep(30);
+  await settled();
   const at = commits;
-  await sleep(200);
+  t.mock.timers.tick(200);
+  await settled();
   assert.equal(commits, at, 'no round after stop()');
 });
 
 test('startWaker follows a live fallback change through a fallback function', { timeout: 20_000 }, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-triage', 'triage');
   await w.take('chat-ops', 'ops');
@@ -1494,14 +1722,18 @@ test('startWaker follows a live fallback change through a fallback function', { 
     store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 10, clock: () => NOW + 1000,
     fallback: () => current, log: () => {},
   });
-  t.after(() => running.stop());
+  // Not awaited: a stop() that waits on the held clock must not hold the run (2027-01-01).
+  t.after(() => { running.stop(); });
+  await settled(); // the first round, run at once, found nothing to send
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }], { now: NOW });
-  await waitFor(() => q.calls.length >= 1, { timeoutMs: 5000, what: 'the wake of triage' });
+  t.mock.timers.tick(10);
+  await settled();
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage']);
 
   current = 'intake';
   await w.ctx.seed([{ n: 2, toBot: 'ky', wake: true }], { now: NOW + 1000 });
-  await waitFor(() => q.calls.length >= 2, { timeoutMs: 5000, what: 'the wake of intake' });
+  t.mock.timers.tick(10);
+  await settled();
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage', 'chat-intake']);
   assert.ok(q.calls[1][1].includes(' unread for intake.'), q.calls[1][1]);
 });

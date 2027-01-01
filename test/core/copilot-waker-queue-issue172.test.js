@@ -12,18 +12,30 @@
 //
 // run is a stand-in, or starts Node itself as a harmless child: no test runs
 // the GitHub Copilot app or its `github`.
+//
+// No real time decides a result (2027-01-01). A step that takes time waits on
+// an explicit event (underWay: the test ends it). A look for something that
+// must not have happened yet, or that must have happened by now, comes after
+// idle(): the promise steps that are due, and a few minutes on the mocked
+// clock (node:test mock.timers, setTimeout and setInterval), so that a step
+// the code under test puts off on a timer of its own shows too. A real child
+// must be up after the promise steps alone, with no tick. A test awaits only
+// what it has seen is sure to settle, so no break makes it hang. The real
+// children are set out above their tests.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { getEventListeners } from 'node:events';
 import { promisify } from 'node:util';
 import * as waker from '../../core/copilot-waker.js';
 import { attemptCount } from '../../core/notices.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 import { T0, MINUTE } from './helpers/messages.js';
-import { codexStore, setIdentity, within } from '../plugins/codex/helpers.js';
+import { codexStore, setIdentity } from '../plugins/codex/helpers.js';
 import { APP, runRecorder, exitError, spawnError, timeoutError, claimedIds, logRecorder } from '../plugins/copilot/waker-helpers.js';
 
 const { copilotSend, wakeDue, startWaker } = waker;
@@ -101,6 +113,41 @@ const before = (sent, started, what) =>
 
 const abortListeners = (signal) => getEventListeners(signal, 'abort').length;
 
+// Lets the promise callbacks that are already due run, and nothing else
+// (setImmediate is not mocked where mock.timers is used here).
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+// setTimeout and setInterval on a clock that moves only on tick. A case with a
+// store holds them before it sets the store up: the store's lease starts its
+// renewal timer when it is taken, and node:test puts the real timers back only
+// after the after hooks have released that lease, so the timer must be made
+// and cleared on the same mocked clock, or a real one stays live (2027-01-01).
+const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+
+// All that the code under test can do by itself now, with no event from the
+// test: the promise steps that are due, then, a few times over, a minute on
+// the mocked clock (holdTimers first) and the promise steps that those timers
+// lead to. Each step of copilotSend may put off the next on a timer of its
+// own; the count bounds it, not a clock. With done(), it stops as soon as
+// done() is true, so that no tick comes after that: a delay that the code adds
+// later then never ends (2027-01-01).
+async function idle(t, done = () => false) {
+  await settled();
+  for (let i = 0; i < 4 && !done(); i += 1) {
+    t.mock.timers.tick(MINUTE);
+    await settled();
+  }
+}
+
+// The promise steps that are due, over a few setImmediate turns, with no tick:
+// it stops as soon as done() is true. What copilotSend does before a step's
+// child starts is promise steps only, so the child must be up after this; a
+// wait on a timer before the launch then fails the assertion that follows,
+// at once (2027-01-01).
+async function promiseSteps(done) {
+  for (let i = 0; i < 3 && !done(); i += 1) await settled();
+}
+
 // ============================================================ the move
 
 test('after a send that ended well, the chat\'s queue is read once and our one item is moved into the turn by its id, once', async () => {
@@ -125,20 +172,22 @@ test('the queue read and the move get the options of the send: no shell, the sam
   }
 });
 
-test('the queue is not read before the send has ended, and nothing is moved before the queue is read', async () => {
+test('the queue is not read before the send has ended, and nothing is moved before the queue is read', async (t) => {
+  holdTimers(t);
   const send = underWay();
   const queue = underWay();
   const a = app({ send: send.run, queue: queue.run });
-  const sent = copilotSend(APP, { run: a.run })(CHAT, OURS);
-  await send.started;
-  await sleep(20);
+  let answer = 'pending';
+  copilotSend(APP, { run: a.run })(CHAT, OURS).then((value) => (answer = value));
+  await idle(t);
   assert.deepEqual(a.args(), [SEND()]);
   send.end(out(''));
-  await before(sent, queue.started, 'the queue was read');
-  await sleep(20);
+  await idle(t);
   assert.deepEqual(a.args(), [SEND(), READ()]);
+  assert.equal(answer, 'pending', 'the send waits for the queue read');
   queue.end(listing(item('2', OURS)));
-  assert.equal(await sent, true);
+  await idle(t);
+  assert.equal(answer, true);
   assert.deepEqual(a.args(), [SEND(), READ(), MOVE('2')]);
 });
 
@@ -330,34 +379,42 @@ test('after a send that failed or is uncertain, the queue is not read', async (t
 
 test('aborted when the send has just ended well: the queue is not read, the answer stays true', async () => {
   const stop = new AbortController();
+  let end = null; // ends the send, when the test says so
   const a = app({
     send: () => {
-      const ended = sleep(5).then(() => out(''));
+      const ended = new Promise((resolve) => { end = resolve; }).then(() => out(''));
       ended.then(() => stop.abort()); // before the code under test sees the end
       return ended;
     },
     queue: async () => listing(item('2', OURS)),
   });
-  assert.equal(await copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal }), true);
+  const sent = copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal });
+  await settled();
+  assert.equal(typeof end, 'function', 'set-up: the send ran');
+  end();
+  assert.equal(await sent, true);
   assert.deepEqual(a.args(), [SEND()]);
   assert.equal(abortListeners(stop.signal), 0);
 });
 
-test('aborted while the queue is read: its child gets SIGKILL, nothing is moved, and the send gives true only after the child has ended', T, async () => {
+test('aborted while the queue is read: its child gets SIGKILL, nothing is moved, and the send gives true only after the child has ended', T, async (t) => {
+  holdTimers(t);
   const stop = new AbortController();
   const queue = underWay();
   const a = app({ queue: queue.run });
   let answer = 'pending';
-  const sent = copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal }).then((value) => (answer = value));
-  await before(sent, queue.started, 'the queue was read');
-  await sleep(10);
+  copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal }).then((value) => (answer = value));
+  await idle(t, () => a.runs.length >= 2);
+  assert.deepEqual(a.args(), [SEND(), READ()], 'set-up: the queue is being read');
+  await idle(t);
   assert.deepEqual(queue.kills, [], 'not killed without an abort');
   stop.abort();
-  await sleep(30);
+  await idle(t);
   assert.deepEqual(queue.kills, ['SIGKILL']);
   assert.equal(answer, 'pending', 'it waits for the end of its child');
   queue.killed();
-  assert.equal(await sent, true);
+  await settled();
+  assert.equal(answer, true, 'the send gives true once its child has ended, with no further delay');
   assert.deepEqual(a.args(), [SEND(), READ()]);
   assert.equal(abortListeners(stop.signal), 0);
 });
@@ -379,21 +436,24 @@ test('aborted while the queue is read, but the read still ends well (the kill ca
   }
 });
 
-test('aborted while the item is moved: its child gets SIGKILL, and the send gives true only after the child has ended', T, async () => {
+test('aborted while the item is moved: its child gets SIGKILL, and the send gives true only after the child has ended', T, async (t) => {
+  holdTimers(t);
   const stop = new AbortController();
   const move = underWay();
   const a = app({ queue: async () => listing(item('2', OURS)), move: move.run });
   let answer = 'pending';
-  const sent = copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal }).then((value) => (answer = value));
-  await before(sent, move.started, 'the item was moved');
-  await sleep(10);
+  copilotSend(APP, { run: a.run })(CHAT, OURS, { signal: stop.signal }).then((value) => (answer = value));
+  await idle(t, () => a.runs.length >= 3);
+  assert.deepEqual(a.args(), [SEND(), READ(), MOVE('2')], 'set-up: the item is being moved');
+  await idle(t);
   assert.deepEqual(move.kills, [], 'not killed without an abort');
   stop.abort();
-  await sleep(30);
+  await idle(t);
   assert.deepEqual(move.kills, ['SIGKILL']);
   assert.equal(answer, 'pending', 'it waits for the end of its child');
   move.killed();
-  assert.equal(await sent, true);
+  await settled();
+  assert.equal(answer, true, 'the send gives true once its child has ended, with no further delay');
   assert.deepEqual(a.args(), [SEND(), READ(), MOVE('2')]);
   assert.equal(abortListeners(stop.signal), 0);
 });
@@ -423,43 +483,168 @@ test('with a signal that is never aborted: the item is moved, and no abort liste
 
 // ============================================================ real children
 
-// A step as a real Node child that ignores SIGTERM and never ends by itself.
-// It runs through the real execFile with the options it was given.
-function hangingChild(t) {
-  const children = [];
-  t.after(() => {
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  });
-  let entered;
-  const started = new Promise((resolve) => { entered = resolve; });
-  const script = "process.on('SIGTERM', () => {}); process.stdout.write('up'); setInterval(() => {}, 1000);";
-  const run = (file, args, options) => {
-    const pending = realExecFile(process.execPath, ['-e', script], options);
-    children.push(pending.child);
-    pending.child.stdout.once('data', entered);
-    return pending;
-  };
-  return { children, started, run };
+// No real time decides these cases either (2027-01-01; the pattern of
+// test/plugins/antigravity/waker-issue98.test.js). The step runs a real Node
+// child through the real execFile with the options it was given. The child
+// ignores SIGTERM, sets that trap first, then writes a ready file and stays
+// alive on its open stdin, with no timer of its own: it never ends by itself.
+// Right after the spawn the step holds this process's event loop until that
+// file is there, so any kill comes after the trap is set. The options are
+// checked before the child starts, so a wrong or missing timeout or killSignal
+// fails on an assertion, not by hanging. The steps before the child are
+// promise steps only, so the test lets those run, with no tick, and asserts
+// that the child started before it awaits anything of it: a wait on a timer
+// before the launch fails that assertion, and nothing awaits the call that
+// waits (2027-01-01).
+//
+// The time limit is execFile's real one, at 1 ms. A real 1 ms timer set right
+// after the spawn fires after execFile's own kill, and there the test asserts
+// which signal that kill sent, before it awaits anything that a wrong signal
+// (a SIGTERM that this child ignores) would leave pending; after such a failed
+// assertion the test's after hook kills the child. An abort is looked at the
+// same way, on the next setImmediate turn. setTimeout and setInterval are held
+// on a mocked clock (it does not reach execFile's own timer), and no tick comes
+// after the spawn: the send must give no answer before the child has closed,
+// and must have given it one setImmediate turn after, so a delay added after
+// the child ended never ends and fails that assertion.
+// The abort cases use a time limit that no run reaches.
+
+// A time limit that no run of this file reaches (ten times the longest test limit).
+const NEVER_MS = 10 * 30_000;
+// The real setTimeout, taken at load: the tests below mock the global one.
+const realSetTimeout = setTimeout;
+
+// Holds this process's event loop until `file` exists, polling synchronously.
+// While it holds, no timer of this process can fire. The bound is only a safety
+// limit: a child that never gets ready gives the run no result.
+function holdLoopUntil(file, what) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 2000; i += 1) {
+    if (fs.existsSync(file)) return;
+    Atomics.wait(cell, 0, 0, 5);
+  }
+  throw new Error(`${what}: the child never wrote its ready file ${file}; this run has no result`);
 }
 
-const stepsWith = (step, hanging) =>
+// Child code (CommonJS, for node -e). It is static text: the ready file's path
+// comes in as the child's first argument. The ready file is written whole (a
+// temp file renamed to it), so its existence means it is complete.
+const IGNORE_SIGTERM = [
+  "process.on('SIGTERM', () => {});",
+  'process.stdin.resume();',
+  "const fs = process.getBuiltinModule('node:fs');",
+  'const ready = process.argv[1];',
+  "fs.writeFileSync(ready + '.tmp', '');",
+  "fs.renameSync(ready + '.tmp', ready);",
+].join(' ');
+
+// A signal as a name: child.kill() gets a name from copilotSend's own kill
+// and a number from execFile's time limit; no signal at all is SIGTERM.
+const signalName = (signal) =>
+  typeof signal === 'number' ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal) : signal ?? 'SIGTERM';
+
+function assertRunOptions(options, timeoutMs) {
+  assert.equal(options?.timeout, timeoutMs, `the child gets timeout: ${timeoutMs}`);
+  assert.equal(options?.killSignal, 'SIGKILL', 'the child gets killSignal: SIGKILL');
+  assert.equal(options?.shell, false, 'the child gets shell: false');
+}
+
+// A step as the real child above, for a copilotSend with time limit timeoutMs.
+// kills: each signal sent to it, by name. error: an error thrown inside the
+// step (copilotSend turns it into "the line may still wait", so the test
+// throws it again). children: the child, once spawned; run returns only once
+// it is up with its trap set. marked: the 1 ms timer after the spawn has fired
+// (or the step threw). closed: the child's 'close' event (or the step threw).
+// track(promise): the answer to watch, so that `answeredAtClose` says whether
+// it had settled when the child closed.
+function ignoringChild(t, dir, timeoutMs) {
+  const readyFile = path.join(dir, 'child.ready');
+  const rec = { children: [], kills: [], error: null, answer: null, answeredAtClose: null };
+  const deferred = () => {
+    let done;
+    const promise = new Promise((resolve) => { done = resolve; });
+    return { promise, done: () => done() };
+  };
+  const mark = deferred();
+  const close = deferred();
+  rec.marked = mark.promise;
+  rec.closed = close.promise;
+  t.after(() => {
+    for (const child of rec.children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  rec.track = (promise) => {
+    const answer = { settled: false };
+    const settle = () => { answer.settled = true; };
+    promise.then(settle, settle);
+    rec.answer = answer;
+    return promise;
+  };
+  rec.run = (file, args, options) => {
+    try {
+      assertRunOptions(options, timeoutMs);
+      const pending = realExecFile(process.execPath, ['-e', IGNORE_SIGTERM, readyFile], options);
+      pending.catch(() => {}); // copilotSend awaits it; this keeps a failed set-up quiet
+      const { child } = pending;
+      rec.children.push(child);
+      const kill = child.kill.bind(child);
+      child.kill = (sig) => {
+        rec.kills.push(signalName(sig));
+        return kill(sig);
+      };
+      child.once('close', () => {
+        rec.answeredAtClose = rec.answer?.settled ?? null;
+        close.done();
+      });
+      // Set after the spawn, so it fires after execFile's own 1 ms time limit.
+      realSetTimeout(mark.done, 1).unref();
+      holdLoopUntil(readyFile, 'the step');
+      return pending;
+    } catch (error) {
+      rec.error = error;
+      mark.done();
+      close.done();
+      throw error;
+    }
+  };
+  return rec;
+}
+
+// Asserts that the tracked answer (the send's, or stop()'s) had not settled
+// when the child closed, and had one setImmediate turn after. The code's own
+// steps after that event are promise steps only, and all promise steps run
+// before the next setImmediate turn; a delay on the held clock does not.
+async function assertSettlesOnClose(rec, what) {
+  await rec.closed;
+  if (rec.error) throw rec.error;
+  assert.equal(rec.answeredAtClose, false, `${what} gives no answer before its child has ended`);
+  await settled();
+  assert.equal(rec.answer.settled, true, `${what} settles once the child has closed, with no further delay`);
+}
+
+const stepsWith = (step, child) =>
   step === 'queue'
-    ? { steps: { queue: hanging.run }, args: [SEND(), READ()] }
-    : { steps: { queue: async () => listing(item('2', OURS)), move: hanging.run }, args: [SEND(), READ(), MOVE('2')] };
+    ? { steps: { queue: child.run }, args: [SEND(), READ()] }
+    : { steps: { queue: async () => listing(item('2', OURS)), move: child.run }, args: [SEND(), READ(), MOVE('2')] };
 
 test('a real child that ignores SIGTERM and never ends: the time limit ends the queue read, and the move, and the send gives true', T, async (t) => {
   for (const step of ['queue', 'move']) {
     await t.test(step, async (st) => {
-      const hanging = hangingChild(st);
-      const { steps, args } = stepsWith(step, hanging);
+      const s = scratch(st, 'issue172-child-');
+      const child = ignoringChild(st, s.dir, 1);
+      const { steps, args } = stepsWith(step, child);
       const a = app(steps);
-      const started = performance.now();
-      assert.equal(await copilotSend(APP, { run: a.run, timeoutMs: 500 })(CHAT, OURS), true);
-      const elapsed = performance.now() - started;
+      holdTimers(st);
+      const sent = child.track(copilotSend(APP, { run: a.run, timeoutMs: 1 })(CHAT, OURS));
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
+      if (child.error) throw child.error;
+      assert.equal(child.children.length, 1, `set-up: the ${step} step started its child`);
+      await child.marked;
+      assert.deepEqual(child.kills, ['SIGKILL'], 'the time limit killed the child, with SIGKILL');
+      await assertSettlesOnClose(child, 'the send');
+      assert.equal(await sent, true);
       assert.deepEqual(a.args(), args);
-      assert.equal(hanging.children.length, 1);
-      assert.equal(hanging.children[0].signalCode, 'SIGKILL', 'the child has ended, by SIGKILL');
-      assert.ok(elapsed < 5000, `near the time limit (${elapsed} ms)`);
+      assert.equal(child.children.length, 1);
+      assert.equal(child.children[0].signalCode, 'SIGKILL', 'the child has ended, by SIGKILL');
     });
   }
 });
@@ -467,15 +652,23 @@ test('a real child that ignores SIGTERM and never ends: the time limit ends the 
 test('a real child that ignores SIGTERM: an abort ends the queue read, and the move, long before the time limit, and the child is gone when the send gives true', T, async (t) => {
   for (const step of ['queue', 'move']) {
     await t.test(step, async (st) => {
-      const hanging = hangingChild(st);
-      const { steps, args } = stepsWith(step, hanging);
+      const s = scratch(st, 'issue172-child-');
+      const child = ignoringChild(st, s.dir, NEVER_MS);
+      const { steps, args } = stepsWith(step, child);
       const a = app(steps);
       const stop = new AbortController();
-      const sent = copilotSend(APP, { run: a.run, timeoutMs: 20_000 })(CHAT, OURS, { signal: stop.signal });
-      await before(sent, hanging.started, `the ${step} child was up`);
+      holdTimers(st);
+      const sent = child.track(copilotSend(APP, { run: a.run, timeoutMs: NEVER_MS })(CHAT, OURS, { signal: stop.signal }));
+      await promiseSteps(() => child.children.length > 0 || child.error !== null);
+      if (child.error) throw child.error;
+      assert.equal(child.children.length, 1, `set-up: the ${step} child is up`);
+      assert.deepEqual(child.kills, [], 'set-up: not killed before the abort');
       stop.abort();
-      assert.equal(await within(sent, 8000, 'the send after the abort'), true);
-      assert.equal(hanging.children[0].signalCode, 'SIGKILL', 'the child has ended, by SIGKILL');
+      await settled();
+      assert.deepEqual(child.kills, ['SIGKILL'], 'the abort killed the child, with SIGKILL');
+      await assertSettlesOnClose(child, 'the send');
+      assert.equal(await sent, true);
+      assert.equal(child.children[0].signalCode, 'SIGKILL', 'the child has ended, by SIGKILL');
       assert.deepEqual(a.args(), args);
       assert.equal(abortListeners(stop.signal), 0);
     });
@@ -488,6 +681,7 @@ function world(t) {
   const s = scratch(t, 'issue172-wake-');
   const ctx = codexStore(s, path.join(s.dir, 'home'));
   return {
+    s,
     ctx,
     store: ctx.store,
     take: (chat, bot) => setIdentity(ctx.store, chat, bot, 'home'),
@@ -566,26 +760,34 @@ test('wakeDue: a queue that cannot be read for one chat does not keep the next c
 });
 
 test('startWaker.stop() while the queue is read: the child is killed and has ended before stop() resolves; the wake counts as sent, with no log line', T, async (t) => {
+  holdTimers(t);
   const w = world(t);
   await w.take('chat-1', 'kq');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  const hanging = hangingChild(t);
-  const a = app({ queue: hanging.run });
+  const child = ignoringChild(t, w.s.dir, NEVER_MS);
+  const a = app({ queue: child.run });
   const logged = logRecorder();
   const errors = [];
   const waker = startWaker({
-    store: w.store, lease: w.ctx.lease, send: copilotSend(APP, { run: a.run, timeoutMs: 20_000 }),
+    store: w.store, lease: w.ctx.lease, send: copilotSend(APP, { run: a.run, timeoutMs: NEVER_MS }),
     everyMs: 20, clock: () => NOW, log: logged.log, onError: (error) => errors.push(error),
   });
-  try {
-    await waitFor(() => a.runs.length > 0, { what: 'the send' });
-    await sleep(50);
-    assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), READ('chat-1')], 'set-up: the queue is being read');
-    await within(hanging.started, 8000, 'the child to be up');
-  } finally {
-    await within(Promise.resolve(waker.stop()), 8000, 'stop()');
-  }
-  assert.equal(hanging.children[0].signalCode, 'SIGKILL');
+  // Not awaited: after a failed assertion the round may wait on a step that
+  // never ends on the held clock, and it must not hold the run.
+  t.after(() => { waker.stop(); });
+  // The first round, run at once: the send, then the queue read with its child
+  // up, in promise steps alone.
+  await promiseSteps(() => child.children.length > 0 || child.error !== null);
+  if (child.error) throw child.error;
+  assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), READ('chat-1')], 'set-up: the queue is being read');
+  assert.equal(child.children.length, 1, 'set-up: its child is up');
+  assert.deepEqual(child.kills, [], 'set-up: not killed before stop()');
+  const stopped = child.track(waker.stop());
+  await settled();
+  assert.deepEqual(child.kills, ['SIGKILL'], 'stop() killed the child, with SIGKILL');
+  await assertSettlesOnClose(child, 'stop()');
+  await stopped;
+  assert.equal(child.children[0].signalCode, 'SIGKILL');
   assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), READ('chat-1')], 'nothing moved, nothing sent again');
   assert.equal(w.attempts(made, 'chat-1'), 1);
   assert.deepEqual(claimedIds(w.store, 'chat-1'), [made.id]);

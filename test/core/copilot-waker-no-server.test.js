@@ -15,13 +15,21 @@
 // A real store under <repo>/.tmp with notices stored through receiveBatch
 // (codexStore: the file name is cosmetic), the real Lease, `send` and
 // `serverRuns` stand-ins. No program runs. The line is written out here.
+//
+// No real time decides a result (2027-01-01): every case runs on mocked timers
+// (node:test mock.timers, setTimeout and setInterval), held before the store
+// is set up. The first round runs at once, the check's timer fires only on
+// tick, and each look follows an explicit event: the send's call, the round's
+// end (the promise steps done one setImmediate turn later) or a tick. A
+// stop() is followed with no await until it has settled. The tests' timeout is
+// only containment.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attemptCount } from '../../core/notices.js';
-import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
+import { scratch, repoRoot } from './helpers/procs.js';
 import { T0, MINUTE } from './helpers/messages.js';
 import { codexStore, setIdentity } from '../plugins/codex/helpers.js';
 import { sendRecorder, snapshot, logRecorder } from '../plugins/copilot/waker-helpers.js';
@@ -40,6 +48,29 @@ const isNoServerLine = (line) => line.includes('did not start Heyfleet');
 // Lets the promise callbacks that are already due run, and nothing else
 // (setImmediate is not mocked where mock.timers is used here).
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+// setTimeout and setInterval on a clock that moves only on tick. A case holds
+// them before it sets up the store: the store's lease starts its renewal timer
+// when it is taken, and node:test puts the real timers back only after the
+// after hooks have released that lease, so the timer must be made and cleared
+// on the same mocked clock, or a real one stays live (2027-01-01).
+const holdTimers = (t) => t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+
+// stop() gives the promise of the round that runs. Once that round has ended
+// it must settle in promise steps alone, with no tick. This follows it with
+// no await over a few setImmediate turns, asserts that it has settled, and
+// only then awaits it, so that a stop() put off on the held clock fails an
+// assertion and does not hang the case (2027-01-01).
+async function stopsNow(stopping) {
+  let done = false;
+  let failed = false;
+  let error = null;
+  stopping.then(() => { done = true; }, (reason) => { done = true; failed = true; error = reason; });
+  for (let i = 0; i < 3 && !done; i += 1) await settled();
+  assert.equal(done, true, 'stop() settles once its round has ended, with no tick');
+  if (failed) throw error;
+  await stopping;
+}
 
 const rows = (store) => {
   const { totalChanges, ...rest } = snapshot(store);
@@ -92,7 +123,9 @@ async function world(t, chats = [['chat-1', 'kq']]) {
   const log = logRecorder();
   const start = (opts) => {
     const waker = startWaker({ store, lease, everyMs: ONE_ROUND, clock: () => NOW, log: log.log, ...opts });
-    t.after(() => waker.stop());
+    // Not awaited: after a failed assertion a round that waits on the held
+    // clock must not hold the run (2027-01-01).
+    t.after(() => { waker.stop(); });
     return waker;
   };
   const attempts = (id, chat = 'chat-1') => attemptCount(store, { messageId: id, chat, channel: 'send' });
@@ -102,54 +135,80 @@ async function world(t, chats = [['chat-1', 'kq']]) {
 // ============================================================ the line
 
 test('a sent wake and no server of that chat: exactly one line, after checkAfterMs, with that exact text', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
   const q = sendRecorder(true);
   const r = serverRunsRecorder(false);
   const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
-  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-  await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
+  assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+  await settled();
+  t.mock.timers.tick(CHECK - 1);
+  assert.deepEqual(r.calls, [], 'not asked before checkAfterMs');
+  assert.deepEqual(w.log.lines, [], 'no line before checkAfterMs');
+  t.mock.timers.tick(1);
   assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')]);
   assert.deepEqual(r.calls, ['chat-1'], 'asked once, about that chat');
-  await sleep(4 * CHECK);
+  t.mock.timers.tick(4 * CHECK);
+  await settled();
   assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')], 'still one line: one timer per wake');
   assert.deepEqual(r.calls, ['chat-1']);
   assert.equal(q.calls.length, 1, 'no further send');
-  await waker.stop();
+  await stopsNow(waker.stop());
 });
 
 test('the line comes no sooner than checkAfterMs after the send', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
+  let elapsed = 0; // the mocked time, moved by tick() below
+  const tick = (ms) => {
+    elapsed += ms;
+    t.mock.timers.tick(ms);
+  };
   const sentAt = [];
-  const send = async () => { sentAt.push(performance.now()); return true; };
+  const send = async () => { sentAt.push(elapsed); return true; };
   const r = serverRunsRecorder(false);
   const askedAt = [];
-  w.start({ send, serverRuns: (chat) => { askedAt.push(performance.now()); return r.serverRuns(chat); }, checkAfterMs: 300 });
-  await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
+  w.start({ send, serverRuns: (chat) => { askedAt.push(elapsed); return r.serverRuns(chat); }, checkAfterMs: 300 });
+  await settled();
+  tick(299);
+  assert.deepEqual(askedAt, [], 'not asked before checkAfterMs');
+  assert.deepEqual(w.log.lines, []);
+  tick(1);
   assert.equal(sentAt.length, 1);
-  assert.ok(askedAt[0] - sentAt[0] >= 250, `asked ${Math.round(askedAt[0] - sentAt[0])} ms after the send, not before checkAfterMs`);
+  assert.deepEqual(askedAt.map((at) => at - sentAt[0]), [300], 'asked once, checkAfterMs after the send, not before');
   assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')]);
 });
 
 test('the default checkAfterMs is not short: no check within the first 300 ms', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
   const q = sendRecorder(true);
   const r = serverRunsRecorder(false);
   const waker = w.start({ send: q.send, serverRuns: r.serverRuns });
-  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-  await sleep(300);
+  assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+  await settled();
+  t.mock.timers.tick(300);
   assert.deepEqual(r.calls, [], 'not asked yet');
   assert.deepEqual(w.log.lines, []);
-  await waker.stop();
+  // The contrast: the check is there, and by the default of 10 s it has run,
+  // so the no above is not for want of a timer (2027-01-01).
+  t.mock.timers.tick(10_000 - 300);
+  assert.deepEqual(r.calls, ['chat-1'], 'asked by the default 10 s');
+  await stopsNow(waker.stop());
 });
 
 test('two chats woken, only one without a server: one line, for that chat and its name', T, async (t) => {
+  holdTimers(t);
   const w = await world(t, [['chat-1', 'kq'], ['chat-2', 'ops']]);
   const q = sendRecorder(true);
   const r = serverRunsRecorder((chat) => chat !== 'chat-2');
   w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
-  await waitFor(() => q.calls.length === 2, { what: 'both wakes' });
-  await waitFor(() => r.calls.length === 2, { timeoutMs: 5000, what: 'both checks' });
-  await sleep(2 * CHECK);
+  await settled();
+  assert.equal(q.calls.length, 2, 'set-up: the first round woke both chats');
+  t.mock.timers.tick(CHECK);
+  assert.equal(r.calls.length, 2, 'both checks ran at checkAfterMs');
+  t.mock.timers.tick(2 * CHECK);
+  await settled();
   assert.deepEqual([...r.calls].sort(), ['chat-1', 'chat-2']);
   assert.deepEqual(w.log.lines, [noServerLine('ops', 'chat-2')]);
 });
@@ -163,54 +222,70 @@ for (const [what, answer] of [
   ['an error', () => { throw new Error('cannot read servers/'); }],
 ]) {
   test(`serverRuns answers ${what}: no line`, T, async (t) => {
+    holdTimers(t);
     const w = await world(t);
     const q = sendRecorder(true);
     const r = serverRunsRecorder(answer);
     const errors = [];
     const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK, onError: (e) => errors.push(e) });
-    await waitFor(() => r.calls.length === 1, { timeoutMs: 5000, what: 'the check' });
-    await sleep(2 * CHECK);
+    assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+    await settled();
+    // The check runs inside this tick: an error it lets out would come out here.
+    assert.doesNotThrow(() => t.mock.timers.tick(CHECK), 'the check lets no error of serverRuns out');
+    assert.deepEqual(r.calls, ['chat-1'], 'set-up: the check ran');
+    t.mock.timers.tick(2 * CHECK);
+    await settled();
     assert.deepEqual(w.log.lines, []);
     assert.deepEqual(r.calls, ['chat-1']);
     assert.equal(q.calls.length, 1);
-    await waker.stop();
+    await stopsNow(waker.stop());
   });
 }
 
 test('no serverRuns given: no line', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
   const q = sendRecorder(true);
   const waker = w.start({ send: q.send, checkAfterMs: CHECK });
-  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-  await sleep(4 * CHECK);
+  assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+  await settled();
+  t.mock.timers.tick(4 * CHECK);
+  await settled();
   assert.deepEqual(w.log.lines, []);
-  await waker.stop();
+  await stopsNow(waker.stop());
 });
 
 for (const [what, outcome] of [['failed (false)', false], ["uncertain ('unknown')", 'unknown'], ['thrown', () => { throw new Error('spawn failed'); }]]) {
   test(`a send that ${what}: no check and no such line`, T, async (t) => {
+    holdTimers(t);
     const w = await world(t);
     const q = sendRecorder(outcome);
     const r = serverRunsRecorder(false);
     const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
-    await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-    await sleep(4 * CHECK);
+    assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, tried the wake');
+    await settled();
+    t.mock.timers.tick(4 * CHECK);
+    await settled();
     assert.deepEqual(r.calls, [], 'not asked');
     assert.deepEqual(w.log.lines.filter(isNoServerLine), [], JSON.stringify(w.log.lines));
-    await waker.stop();
+    await stopsNow(waker.stop());
   });
 }
 
 test('stop() before the timer fires: no check and no line', T, async (t) => {
+  holdTimers(t);
   const w = await world(t);
   const q = sendRecorder(true);
   const r = serverRunsRecorder(false);
   const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: 300 });
-  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-  await waitFor(() => w.attempts(w.made[0].id) === 1, { what: 'the attempt' });
-  await sleep(20); // the send's outcome is handled
-  await waker.stop();
-  await sleep(600);
+  assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+  await settled(); // the send's outcome is handled
+  assert.equal(w.attempts(w.made[0].id), 1, 'set-up: the attempt');
+  t.mock.timers.tick(299);
+  assert.deepEqual(r.calls, [], 'set-up: the timer has not fired yet');
+  await stopsNow(waker.stop());
+  t.mock.timers.tick(600);
+  await settled();
   assert.deepEqual(r.calls, []);
   assert.deepEqual(w.log.lines, []);
 });
@@ -223,8 +298,8 @@ test('stop() before the timer fires: no check and no line', T, async (t) => {
 // send's call, the attempt written, the line logged). No real time passes
 // between them; the test's timeout is only containment.
 test('the check changes no row: announced, attempts, the wake\'s record and the rest are as without it', T, async (t) => {
-  const worlds = { plain: await world(t), checked: await world(t) };
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const worlds = { plain: await world(t), checked: await world(t) };
   const run = async (opts) => {
     const w = opts.check ? worlds.checked : worlds.plain;
     const q = sendRecorder(true);
@@ -241,7 +316,7 @@ test('the check changes no row: announced, attempts, the wake\'s record and the 
     t.mock.timers.tick(4 * CHECK);
     await settled();
     const end = rows(w.store);
-    await waker.stop();
+    await stopsNow(waker.stop());
     return { afterSend, end, sent: q.calls, lines: w.log.lines };
   };
   const plain = await run({ check: false });
