@@ -12,7 +12,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../../core/tools.js';
-import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
+import { assertDupRefusal } from './helpers/same-address.js';
 import { addFriend, isFriend } from '../../core/friends.js';
 import { getCard } from '../../core/directory.js';
 import { setChat } from '../../core/chats.js';
@@ -50,20 +50,6 @@ const record = (val) => {
   recordedOutputs.push(JSON.stringify(val));
   return val;
 };
-
-function assertDupRefusal(out, prefix, label = prefix) {
-  assert.equal(out.status, 'not-sent', label);
-  assert.equal(out.messageId, null, label);
-  assert.equal(typeof out.reason, 'string', label);
-  assert.equal(out.text, `not sent: ${out.reason}`, label);
-  assert.ok(out.reason.includes(prefix), `${label}: names duplicate prefix ${prefix}: ${out.reason}`);
-  assert.match(out.reason, /\bask\s+(?:your|their)\s+agent\b.*\b(?:computers?|machines?)\b.*\banother name\b/i, `${label}: tells user to ask their agent on one of those computers to give it another name: ${out.reason}`);
-  assert.match(out.reason, /\bquit\b.*\b(?:reopen|open)\b/i, `${label}: mentions quitting and reopening the app: ${out.reason}`);
-  assert.match(out.reason, /\bremove\b.*\b(?:re-?add|add)\b/i, `${label}: mentions removing and re-adding that friend: ${out.reason}`);
-  assert.match(out.reason, /\bfriends list\b/i, `${label}: mentions checking friends list: ${out.reason}`);
-  assert.match(out.reason, /\bwait a minute\b/i, `${label}: mentions waiting a minute and repeating: ${out.reason}`);
-  assert.doesNotMatch(out.reason, FORBIDDEN_CLI, `${label}: must not name any CLI command: ${out.reason}`);
-}
 
 const listLine = (entry) => {
   const stateLabel = entry.state === 'added' ? 'added (waiting for their confirmed answer)' : entry.state;

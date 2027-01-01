@@ -25,8 +25,11 @@ export function assertNotSetUp(text, harness, label = harness) {
   assert.doesNotMatch(withoutUrl, /[.!?]\s+\S/, `${label}: must be one sentence: ${text}`);
   const app = APP_NAME[harness] ?? harness;
   assert.ok(text.includes(app), `${label}: must name ${app}: ${text}`);
-  assert.match(withoutUrl, /\bask\b.*\bagent\b/i, `${label}: must tell the user to ask their agent: ${text}`);
-  assert.match(withoutUrl, /\bset\s+(?:it\s+|Heyfleet\s+)?up\b|\bset\s+up\s+Heyfleet\b/i, `${label}: must mention setting up Heyfleet: ${text}`);
+  assert.match(
+    withoutUrl,
+    /\bask\s+(?:your|their|an?)\s+agent\s+to\s+(?:set\s+(?:it|Heyfleet)\s+up|set\s+up\s+Heyfleet)\b/i,
+    `${label}: must tell the user to ask their agent to set Heyfleet up: ${text}`,
+  );
   assert.ok(text.includes(AGENT_SETUP_URL), `${label}: must point the agent to ${AGENT_SETUP_URL}: ${text}`);
   assert.match(withoutUrl, /\bonly\s+(?:if|when)\s+(?:the\s+user|you)\s+asks?\b/i, `${label}: must state the agent follows the guide only if the user asks: ${text}`);
   assert.doesNotMatch(text, FORBIDDEN_CLI, `${label}: must not name a CLI command to type: ${text}`);
