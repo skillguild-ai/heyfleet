@@ -141,10 +141,14 @@ test('directory: network.hosts names the two hosts that the code calls and the f
 });
 
 // Every web address in the code counts as called, unless it stands in a comment
-// or in this one line, which is only compared with a token's issuer. So a new
-// address fails here until its host is listed or someone looks at it.
-const NOT_CALLED = "export const GOOGLE_ISSUER = 'https://accounts.google.com';";
-const hostsIn = (text) => text.replace(NOT_CALLED, '').split('\n')
+// or in one of these exact constant lines, which are never fetched (the token
+// issuer comparison and the docs/agent-setup.md text returned by notSetUpText).
+// Any other address fails here until its host is listed or someone looks at it.
+const NOT_CALLED = [
+  "export const GOOGLE_ISSUER = 'https://accounts.google.com';",
+  "export const AGENT_SETUP_URL = 'https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md';",
+];
+const hostsIn = (text) => NOT_CALLED.reduce((out, line) => out.replace(line, ''), text).split('\n')
   .map((line) => line.replace(/(?:^|\s)\/\/\s.*$/, ''))
   .flatMap((line) => [...line.matchAll(/(?:https?|wss?):\/\/([^\s\/'"`?#]+)/g)].map((m) => m[1]));
 

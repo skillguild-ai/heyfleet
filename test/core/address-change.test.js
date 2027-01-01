@@ -57,6 +57,7 @@ import path from 'node:path';
 import { topicsReader, MESSAGES_TOPIC, DIRECTORY_TOPIC } from '../../core/pubsub.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { createTools } from '../../core/tools.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { setup } from '../../core/setup.js';
 import { main as cliMain } from '../../core/cli.js';
 import {
@@ -797,26 +798,39 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         assert.equal(setChat(ctx.store, { chat: C1, bot: 'kq', name: 'home', now: NOW }).status, 'set');
         corrupt(ctx.dir);
 
+        const assertDamaged = (text, who) => {
+          assert.match(text, /\bconfig\.json\b/i, `${label} ${who}: ${text}`);
+          assert.match(text, /\b(?:could not be read|unreadable|invalid)\b/i, `${label} ${who}: ${text}`);
+          assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, `${label} ${who}: ${text}`);
+          assert.match(text, /\bquit Codex and open it again\b/i, `${label} ${who}: ${text}`);
+          assert.doesNotMatch(text, FORBIDDEN_CLI, `${label} ${who}: ${text}`);
+          assert.ok(!text.includes(ADDRESS_A), `${label} ${who}: ${text}`);
+          assert.ok(!text.includes(RAW_SECRET_MARKER), `${label} ${who}: ${text}`);
+        };
+
         const w1 = await ctx.tools.whoami({}, { chat: C1 });
         assert.equal(w1.status, 'refused');
         assert.equal('address' in w1, false);
         assert.ok(w1.text.startsWith('refused: '), w1.text);
-        assert.ok(!w1.text.includes(ADDRESS_A), w1.text);
-        assert.ok(!w1.text.includes(RAW_SECRET_MARKER), w1.text);
+        assertDamaged(w1.text, 'whoami');
 
         const w2 = await ctx.tools.whoami({ name: 'ops' }, { chat: C2 });
         assert.equal(w2.status, 'refused');
         assert.equal(chatIdentity(ctx.store, C2), null);
-        assert.ok(!w2.text.includes(RAW_SECRET_MARKER), w2.text);
+        assertDamaged(w2.text, 'whoami(name)');
 
         const s1 = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'blocked' }, { chat: C1 });
         assert.equal(s1.status, 'not-sent');
         assert.equal(s1.messageId, null);
         assert.ok(s1.text.startsWith('not sent: '), s1.text);
-        assert.ok(!s1.text.includes(ADDRESS_A), s1.text);
-        assert.ok(!s1.text.includes(RAW_SECRET_MARKER), s1.text);
+        assertDamaged(s1.text, 'send');
         assert.equal(noticeRows(ctx.store).length, 0);
         assert.equal(ctx.kicks.length, 0);
+
+        const panel = await ctx.tools.panel_state();
+        assert.equal(panel.structuredContent.connected, false);
+        assert.equal(panel.structuredContent.address, null);
+        assertDamaged(panel.structuredContent.problem, 'panel_state');
       });
     }
   });

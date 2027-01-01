@@ -29,7 +29,7 @@ import { listUnread } from '../../../core/notices.js';
 import { main as cliMain } from '../../../core/cli.js';
 import { CLOSE } from '../../core/helpers/answers.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
-import { notSetUp } from '../../core/helpers/not-set-up.js';
+import { assertNotSetUp, FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -139,11 +139,7 @@ test('tool server on, not set up: lists 5 tools, the 3 tools of the choice and t
     for (const tool of ON_TOOLS) {
       const res = await client.call(tool, args[tool] ?? {});
       assert.equal(res.isError, true, `${tool}: isError true`);
-      assert.equal(
-        res.content.map((c) => c.text).join(''),
-        notSetUp('antigravity'),
-        `${tool}: exact setup prompt`,
-      );
+      assertNotSetUp(res.content.map((c) => c.text).join(''), 'antigravity', `${tool}: setup prompt`);
     }
   } finally {
     client.end();
@@ -217,6 +213,9 @@ test('sidecar on, not set up: logs one line, creates nothing, waits cleanly, sto
   assert.equal(sc.mailroom, null);
   await sleep(180); // spans multiple setupPollMs ticks without log spam
   assert.equal(logged.length, 1, `logged exactly one line while waiting: ${JSON.stringify(logged)}`);
+  assert.ok(logged[0].startsWith('heyfleet antigravity mailroom: '), logged[0]);
+  assert.match(logged[0], /\bnot set up\b/i, logged[0]);
+  assert.doesNotMatch(logged[0], FORBIDDEN_CLI, `daemon not-set-up log must not order a CLI command: ${logged[0]}`);
   assert.deepEqual(listTree(home), [], 'nothing created while waiting for setup');
   assert.equal(pubsub.calls.length, 0, 'no Google calls');
   await within(sc.stop(), 5000, 'sidecar stop');

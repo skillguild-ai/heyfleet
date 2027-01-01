@@ -30,6 +30,7 @@ import { scratch, sleep, waitFor } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { APP_NAME, FORBIDDEN_CLI } from './helpers/not-set-up.js';
 
 const T = { timeout: 120_000 };
 const LONG = 30_000; // only an upper limit, for a busy machine
@@ -57,11 +58,14 @@ function within(promise, ms, what) {
   ]);
 }
 
-// One whole line: from which program, what to run, and nothing private.
+// One whole line: from which program, names the app, asks the agent to check status, no CLI command, and nothing private.
 function assertLine(text, harness, what) {
   assert.equal(typeof text, 'string', what);
   assert.ok(text.startsWith('heyfleet tool server: '), `${what}: says which program writes: ${text}`);
-  assert.ok(text.includes(`heyfleet doctor --harness ${harness}`), `${what}: names doctor for this app: ${text}`);
+  const app = APP_NAME[harness] ?? harness;
+  assert.ok(text.includes(app), `${what}: names ${app}: ${text}`);
+  assert.match(text, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, `${what}: asks agent to check status: ${text}`);
+  assert.doesNotMatch(text, FORBIDDEN_CLI, `${what}: must not name a CLI command: ${text}`);
   assert.equal(text.indexOf('\n'), text.length - 1, `${what}: is one whole line: ${JSON.stringify(text)}`);
   for (const secret of [ACCOUNT, TOKEN, 'ya29.', NOTICE, MARKER]) {
     assert.ok(!text.includes(secret), `${what}: must not carry "${secret}": ${text}`);

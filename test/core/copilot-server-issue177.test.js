@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { attemptCount } from '../../core/notices.js';
 import { scratch, waitFor, repoRoot } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
-import { notSetUp } from './helpers/not-set-up.js';
+import { assertNotSetUp } from './helpers/not-set-up.js';
 import { TOKENS, TOOL_NAMES } from '../plugins/codex/helpers.js';
 // Since the panel of an app (2026-12-25) and the choice on in GitHub Copilot
 // after the first round of live checks (2026-12-26), Copilot lists the three
@@ -82,7 +82,7 @@ test('startCopilotServer in a home that is not set up: mailroom null, a call say
     const one = await start(openWith, { home, google: googleFor() });
     assert.equal(one.server.mailroom, null);
     await one.client.initialize();
-    assert.equal(await one.client.text('whoami'), notSetUp('copilot'));
+    assertNotSetUp(await one.client.text('whoami'), 'copilot');
     await one.close();
     assert.deepEqual(one.pubsub.calls, []);
     assert.deepEqual(one.sent, []);

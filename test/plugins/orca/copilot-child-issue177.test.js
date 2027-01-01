@@ -24,6 +24,7 @@ import { Lease } from '../../../core/lease.js';
 import { openStore } from '../../../core/store.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { A, certs } from '../../core/helpers/messages.js';
+import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import { CHAT_1, CHAT_2, copilotDir, listTree, snapshot as treeOf, writeConfig } from '../copilot/helpers.js';
 import { sendRecorder, claimedIds, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 import { TOKENS, FAST, messageState, leaseHolder, pluginDir, within } from './helpers.js';
@@ -200,9 +201,14 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
   const second = await start(w.s, w.home, w.google, { pubsub: broken, log });
   await waitFor(() => calls.length > 0, { timeoutMs: LONG, what: 'the error in the log' });
   // Its kind only: the text of an unknown error can hold a secret.
-  const line = 'heyfleet Copilot mailroom: the mailroom has a problem: Error. If notices do not arrive, run heyfleet doctor --harness copilot';
   await waitFor(() => broken.pulls > 3, { timeoutMs: LONG, what: 'more pulls that fail' });
-  assert.deepEqual(calls, [[line]], 'one line, however often it fails');
+  assert.equal(calls.length, 1, `one line, however often it fails: ${JSON.stringify(calls)}`);
+  assert.equal(calls[0].length, 1);
+  const [errLine] = calls[0];
+  assert.ok(errLine.startsWith('heyfleet Copilot mailroom: the mailroom has a problem: Error.'), errLine);
+  assert.ok(errLine.includes('GitHub Copilot'), errLine);
+  assert.match(errLine, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, errLine);
+  assert.doesNotMatch(errLine, FORBIDDEN_CLI, errLine);
   assert.equal(second.isClosed(), false, 'an error of Google ends nothing');
   fail = false;
   const pulls = broken.pulls;

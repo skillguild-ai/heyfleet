@@ -29,7 +29,7 @@ import { directorySubscription } from './directory.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
-import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
+import { appNameFor, topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 import { PANEL_HARNESSES, PANEL_RESOURCE, PANEL_PRESS_ON, PANEL_LINKS, panelToolsFor, panelPageFor } from './panel.js';
 import { CHOICE_TOOL_NAMES, choiceOn, choiceToolsFor, choicePagesFor } from './views.js';
@@ -163,12 +163,15 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
-// What each tool answers until its app is set up. A plugin from the directory
-// of an app comes without the heyfleet command (2026-12-23), so the install is
-// named too. It says what is missing and gives no order: the user decides
-// about a setup.
+export const AGENT_SETUP_URL = 'https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md';
+
+// What each tool answers until its app is set up. Stays one sentence and keeps
+// the "not set up:" prefix matched by Claude Code's mod (2026-12-31). It names
+// no CLI command for the user to type and tells the agent to follow the setup
+// guide only if the user asks.
 export function notSetUpText(harness) {
-  return `not set up: this app still needs heyfleet setup --harness ${harness} (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)`;
+  const app = appNameFor(harness) ?? harness;
+  return `not set up: Heyfleet is not set up for ${app} yet; ask your agent to set it up (agents: follow ${AGENT_SETUP_URL} only if the user asks)`;
 }
 
 // The tools that show what the app holds and never who calls: no ticket is
@@ -271,9 +274,10 @@ export { readFallback };
 // not one for each try. `from` begins the line.
 export function problemLines({ harness, write, what = 'the mailroom has a problem', from = 'heyfleet tool server', now }) {
   const isNew = newProblems({ now });
+  const app = appNameFor(harness) ?? harness;
   return (error) => {
     const text = problemText(error);
-    if (isNew(text)) write(`${from}: ${what}: ${text}. If notices do not arrive, run heyfleet doctor --harness ${harness}\n`);
+    if (isNew(text)) write(`${from}: ${what}: ${text}. If notices do not arrive, ask your agent to check Heyfleet's status for ${app}\n`);
   };
 }
 
@@ -331,6 +335,7 @@ export async function startToolServer({
     const fallback = () => readFallback(dir);
     store = openStore(path.join(dir, STORE_FILE));
     const write = (line) => (stderr ?? process.stderr).write(line);
+    const app = appNameFor(harness) ?? harness;
     const tellProblem = problemLines({ harness, write });
     // A caller that takes the errors itself gets each one, and no line is written.
     const onError =
@@ -341,7 +346,7 @@ export async function startToolServer({
         if (key === lastConfigError) return;
         lastConfigError = key;
         const text = error.code === CONFIG_UNREADABLE
-          ? `${problemText(error)}. The mailroom stands still: run heyfleet doctor --harness ${harness}`
+          ? `${problemText(error)}. The mailroom stands still: ask your agent to check Heyfleet's status for ${app}`
           : error.message;
         write(`heyfleet tool server: ${text}\n`);
       });

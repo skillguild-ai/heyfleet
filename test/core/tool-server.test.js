@@ -41,7 +41,7 @@ import { scratch, repoRoot, waitFor, sleep } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
-import { notSetUp } from './helpers/not-set-up.js';
+import { assertNotSetUp, assertNotSetUpResult } from './helpers/not-set-up.js';
 import { open as openSealed } from '../../core/seal.js';
 import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
@@ -112,10 +112,11 @@ const sentAt = (ms) => {
 
 // ------------------------------------------------------------ not set up
 
-test('notSetUpText names the setup of the harness, and the install for a computer without the command', async () => {
+test('notSetUpText gives one sentence starting with "not set up:", naming the app, asking the agent, pointing to docs/agent-setup.md, and naming no CLI command', async () => {
   const { notSetUpText } = await import('../../core/tool-server.js');
-  assert.equal(notSetUpText('claude-code'), 'not set up: this app still needs heyfleet setup --harness claude-code (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)');
-  for (const harness of ['codex', 'copilot', 'antigravity', 'orca']) assert.equal(notSetUpText(harness), notSetUp(harness));
+  for (const harness of ['claude-code', 'codex', 'copilot', 'antigravity', 'orca', 'custom-app']) {
+    assertNotSetUp(notSetUpText(harness), harness);
+  }
 });
 
 test('not set up: five tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
@@ -171,10 +172,7 @@ test('not set up: five tools listed, every call answers "not set up", nothing cr
       ['friends', { action: 'list' }],
     ]) {
       const result = await client.call(name, args);
-      assert.deepEqual(result, {
-        content: [{ type: 'text', text: notSetUp('claude-code') }],
-        isError: true,
-      }, name);
+      assertNotSetUpResult(result, 'claude-code', name);
     }
     assert.deepEqual(fs.readdirSync(home), [], 'nothing created in the home folder');
     assert.equal(pubsub.calls.length, 0, 'no Google call');
@@ -197,8 +195,32 @@ test('not set up when config.json is missing: no mailroom, and nothing written',
   try {
     assert.equal(server.mailroom, null);
     const result = await client.call('whoami', {});
-    assert.deepEqual(result.content, [{ type: 'text', text: notSetUp('codex') }]);
-    assert.equal(result.isError, true);
+    assertNotSetUpResult(result, 'codex', 'missing config.json');
+    assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
+  } finally {
+    client.end();
+    await within(server.closed, 5000, 'closed');
+  }
+});
+
+test('not set up when identity.json is missing on first install: answers notSetUpText (not damaged-identity diagnostic), no mailroom, nothing written', { timeout: 20_000 }, async (t) => {
+  const s = scratch(t, 'issue14-srv-');
+  const home = path.join(s.dir, 'home');
+  const dir = path.join(home, '.heyfleet', 'codex');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'config.json'),
+    JSON.stringify({ v: 1, harness: 'codex', person: 'owner', machine: 'mac-a', project: PROJECT, account: 'a-msg@example.com', robot: null }, null, 2) + '\n',
+  );
+  const before = fs.readdirSync(dir).sort();
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output);
+  const server = await startToolServer({ harness: 'codex', home, input, output, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: FAST });
+  try {
+    assert.equal(server.mailroom, null);
+    const result = await client.call('whoami', {});
+    assertNotSetUpResult(result, 'codex', 'missing identity.json on first install');
+    assert.ok(!result.content[0].text.includes('identity.json'), result.content[0].text);
     assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
   } finally {
     client.end();
@@ -386,8 +408,7 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
     const list = (await client.request('tools/list')).result.tools;
     assert.deepEqual(list.map((x) => x.name).sort(), NAMES);
     const result = await client.call('whoami', {});
-    assert.equal(result.isError, true);
-    assert.equal(result.content[0].text, notSetUp('claude-code'));
+    assertNotSetUpResult(result, 'claude-code', 'cli tool-server whoami');
   } catch (error) {
     error.message += `\nstderr: ${stderr}`;
     throw error;

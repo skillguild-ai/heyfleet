@@ -30,7 +30,9 @@ import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { main, startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { openStore } from '../../../core/store.js';
+import { LOGIN_PROBLEM } from '../../../core/login.js';
 import { LAST_MAIL, split } from '../../core/helpers/answers.js';
+import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE, certs } from '../../core/helpers/messages.js';
 import { PROBLEM } from '../../core/helpers/login-issue173.js';
@@ -53,9 +55,6 @@ const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
 // assertion instead of hanging.
 const STOP_LIMIT_MS = 15_000;
 const APPS = ['Claude Code', 'Codex', 'Antigravity', 'GitHub Copilot', 'Orca', 'another app'];
-const INSTALL = 'npm install -g @skillguild/heyfleet';
-const SETUP = 'heyfleet setup --harness orca';
-const DOCTOR = 'heyfleet doctor --harness orca';
 const STUCK = { state: 'problem' };
 const BODY = 'the secret words of the sender';
 
@@ -140,12 +139,18 @@ function assertForm(params, status) {
   assert.ok(tooltip.length > 0 && tooltip.length <= 256, `${tooltip.length} characters`);
   assert.doesNotMatch(tooltip, /\n|[.!?]\s+\S/, `one sentence: ${tooltip}`);
   if (status.state === 'setup') {
-    assert.ok(tooltip.includes(INSTALL) && tooltip.includes(SETUP), tooltip);
+    assert.match(tooltip, /\bnot set up\b/i, tooltip);
+    assert.match(tooltip, /\bHeyfleet panel\b/i, tooltip);
+    assert.match(tooltip, /\bask an Orca bot\b.*\bset up\b/i, tooltip);
+    assert.doesNotMatch(tooltip, FORBIDDEN_CLI, tooltip);
   } else if (status.state === 'login') {
     assert.equal(tooltip, `Heyfleet: ${status.problem}`);
+    assert.ok(tooltip.includes('gcloud auth login'), `Google login tooltip keeps gcloud auth login: ${tooltip}`);
   } else if (status.state === 'problem') {
-    assert.match(tooltip, /\bno notices\b/i);
-    assert.ok(tooltip.includes(DOCTOR), tooltip);
+    assert.match(tooltip, /\bno notices\b/i, tooltip);
+    assert.match(tooltip, /\bask an Orca bot\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, tooltip);
+    assert.match(tooltip, /\bquit Orca and open it again\b/i, tooltip);
+    assert.doesNotMatch(tooltip, FORBIDDEN_CLI, tooltip);
   } else {
     assertNumber(tooltip, status.today);
     assert.match(tooltip, /\btoday\b/);
@@ -284,6 +289,18 @@ test('each status has its icon, text, tone and one-sentence tooltip, and is answ
   });
 });
 
+test('Google login exception stays unchanged: core/login.js LOGIN_PROBLEM and Orca login tooltip still name gcloud auth login', T, async (t) => {
+  assert.equal(LOGIN_PROBLEM, PROBLEM);
+  assert.ok(LOGIN_PROBLEM.includes('gcloud auth login'), LOGIN_PROBLEM);
+  const clock = ownClock(t);
+  await withWorker(t, clock, {}, async (w) => {
+    const child = w.child(1);
+    assert.equal((await w.ask(child, { op: 'status', state: 'login', problem: LOGIN_PROBLEM })).ok, true);
+    assert.equal(w.updates.length, 1);
+    assertForm(w.updates[0], { state: 'login', problem: LOGIN_PROBLEM });
+  });
+});
+
 test('an update that Orca never answers holds up no other request: a terminal is still opened', T, async (t) => {
   const clock = ownClock(t);
   const bot = '/Users/someone/.orca/bots/kq';
@@ -336,6 +353,9 @@ test('not set up: the worker itself says so at the start and at each check; call
     assert.equal(w.updates.length, count, 'not said any more');
     for (const params of w.updates) assertForm(params, { state: 'setup' });
     assert.equal(w.logs.length, 1, `one line: ${JSON.stringify(w.logs)}`);
+    assert.match(w.logs[0], /\bnot set up\b/i, w.logs[0]);
+    assert.match(w.logs[0], /\bOrca\b/, w.logs[0]);
+    assert.doesNotMatch(w.logs[0], FORBIDDEN_CLI, `worker not-set-up log must not order a CLI command: ${w.logs[0]}`);
   });
 });
 
@@ -1232,17 +1252,21 @@ describe('with a real notice', () => {
     });
   });
 
-  test('not set up: showStatus is told before startOrcaMailroom fails as it always did', T, async (t) => {
+  test('not set up: showStatus is told before startOrcaMailroom fails with plain not-set-up message (no CLI command)', T, async (t) => {
     const s = scratch(t, 'orca-status-setup-');
     const shown = [];
     await assert.rejects(
       startOrcaMailroom({ home: s.dir, orca: fakeOrca().orca, showStatus: (status) => shown.push(status), log: () => {} }),
-      { message: 'not set up: run heyfleet setup --harness orca' },
+      (error) => {
+        assert.match(error.message, /\bnot set up\b/i, error.message);
+        assert.doesNotMatch(error.message, FORBIDDEN_CLI, error.message);
+        return true;
+      },
     );
     assert.deepEqual(shown, [{ state: 'setup' }]);
   });
 
-  test('not set up: the real mailroom program sends the worker one line about it before it ends', T, async (t) => {
+  test('not set up: the real mailroom program sends the worker one line about it before it ends, with plain stderr (no CLI command)', T, async (t) => {
     const s = scratch(t, 'orca-status-setup-');
     const child = spawnProgram(process.execPath, [path.join(pluginDir, 'bin', 'mailroom.js')], {
       cwd: s.dir, env: { HOME: s.dir, USERPROFILE: s.dir, PATH: '' }, stdio: ['pipe', 'pipe', 'pipe'],
@@ -1254,7 +1278,9 @@ describe('with a real notice', () => {
     child.stderr.on('data', (d) => { stderr += d; });
     try {
       assert.equal(await realWithin(closed, LONG, 'the end of the program'), 1);
-      assert.equal(stderr, 'heyfleet orca mailroom: not set up: run heyfleet setup --harness orca\n');
+      assert.ok(stderr.startsWith('heyfleet orca mailroom: ') && stderr.endsWith('\n'), JSON.stringify(stderr));
+      assert.match(stderr, /\bnot set up\b/i, stderr);
+      assert.doesNotMatch(stderr, FORBIDDEN_CLI, stderr);
       const lines = stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line));
       assert.equal(lines.length, 1, stdout);
       const { id, ...request } = lines[0];

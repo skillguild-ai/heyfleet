@@ -48,7 +48,7 @@ import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs, HOUR } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
-import { notSetUp } from '../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
 import { APP_CODEX } from './codex/helpers.js';
@@ -264,7 +264,7 @@ for (const harness of PANEL_APPS) {
     for (const [name, args] of [['open_panel', {}], ['panel_state', {}], ['panel_change', { action: 'open', mailbox: 'kq/home' }]]) {
       const r = await call(client, name, args);
       assert.equal(r.isError, true, `${name}: isError`);
-      assert.equal(textOf(r), notSetUp(harness), name);
+      assertNotSetUp(textOf(r), harness, name);
     }
   });
 }

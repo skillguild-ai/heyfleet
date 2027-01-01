@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readClaudeWaiter } from '../../core/chats.js';
-import { notSetUp } from '../core/helpers/not-set-up.js';
+import { assertNotSetUpResult } from '../core/helpers/not-set-up.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
   promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
@@ -44,7 +44,7 @@ test('scripts/server.js on, not set up: five tools, each call says to run setup,
     // tools for the plugin's mod (step 9, 2026-12-25).
     assert.deepEqual(tools.map((x) => x.name).sort(), ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami']);
     const result = await client.call('whoami', { bot: 'kq' });
-    assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
+    assertNotSetUpResult(result, 'claude-code');
   } catch (error) {
     error.message += `\nstderr: ${child.stderr}`;
     throw error;

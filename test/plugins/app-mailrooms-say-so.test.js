@@ -25,6 +25,7 @@ import { startOrcaMailroom } from '../../plugins/orca/bin/mailroom.js';
 import { startCopilotMailroom } from '../../plugins/orca/bin/copilot.js';
 import { startAntigravityMailroom } from '../../plugins/antigravity/sidecars/mailroom/main.js';
 import { A, C, ACCOUNT_B, DAY, HOUR, addOnly, certs as goodCerts, makeMessage, makeToken, mid, storeCardOf } from '../core/helpers/messages.js';
+import { APP_NAME, FORBIDDEN_CLI } from '../core/helpers/not-set-up.js';
 import { repoRoot, scratch, sleep, waitFor } from '../core/helpers/procs.js';
 import { FAST, KQ_ID, HOME_S, TOKENS, botHome, fakeOrca, fakeOrcaBin, makeBotFolder, ownChat, psOf, terminals } from './orca/helpers.js';
 import { ACCOUNT, BROKEN_WRITE, INBOX, NOTICE, QUOTE, TOKEN, appHome, assertNothingPrivate, brokenCerts, countBrokenCommits } from './app-home.js';
@@ -78,8 +79,25 @@ const PROGRAMS = {
 };
 const APP = { Orca: 'Orca', Antigravity: 'Antigravity' };
 
-const lineOf = (program, text, what = 'the mailroom has a problem') =>
-  `${program.from}: ${what}: ${text}. If notices do not arrive, run heyfleet doctor --harness ${program.harness}`;
+function assertProblemLine(line, program, text, what = 'the mailroom has a problem') {
+  assert.equal(typeof line, 'string');
+  assert.ok(line.startsWith(`${program.from}: ${what}: ${text}.`), line);
+  const app = APP_NAME[program.harness] ?? program.harness;
+  assert.ok(line.includes(app), `names ${app}: ${line}`);
+  assert.match(line, /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, line);
+  assert.doesNotMatch(line, FORBIDDEN_CLI, `no CLI command: ${line}`);
+}
+
+function assertProblemLines(lines, program, expected) {
+  assert.equal(lines.length, expected.length, `expected ${expected.length} line(s), got:\n${lines.join('\n')}`);
+  const remaining = [...lines];
+  for (const [text, what = 'the mailroom has a problem'] of expected) {
+    const idx = remaining.findIndex((l) => l.startsWith(`${program.from}: ${what}: ${text}.`));
+    assert.ok(idx >= 0, `expected line for "${what}: ${text}" in:\n${lines.join('\n')}`);
+    const [matched] = remaining.splice(idx, 1);
+    assertProblemLine(matched, program, text, what);
+  }
+}
 
 function world(t, program) {
   const s = scratch(t, 'say-so-');
@@ -164,7 +182,7 @@ describe('Google refuses the pulls', { concurrency: true }, () => {
       const google = await refusingGoogle(t, program.core);
       await run(program, w, { pubsub: google.pubsub }, async ({ lines }) => {
         await waitFor(() => [INBOX, DIRECTORY].every((sub) => google.tries(sub) >= 3), { timeoutMs: LONG, what: 'three refused pulls of each subscription' });
-        assert.deepEqual([...lines].sort(), [DIRECTORY, INBOX].map((sub) => lineOf(program, `pull ${sub}: HTTP 403 PERMISSION_DENIED`)).sort());
+        assertProblemLines(lines, program, [DIRECTORY, INBOX].map((sub) => [`pull ${sub}: HTTP 403 PERMISSION_DENIED`]));
       });
     });
 
@@ -180,7 +198,7 @@ describe('Google refuses the pulls', { concurrency: true }, () => {
       });
       await run(program, w, { pubsub }, async ({ lines }) => {
         await waitFor(() => tries >= 3, { timeoutMs: LONG, what: 'a third failed pull' });
-        assert.deepEqual(lines, [lineOf(program, 'RangeError')]);
+        assertProblemLines(lines, program, [['RangeError']]);
       });
     });
   }
@@ -196,7 +214,7 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
         await active(one.mailroom);
         fs.writeFileSync(w.file('identity.json'), `{ "xwingSeed": "${QUOTE}`);
         await several(reads, 'several looks at identity.json');
-        assert.deepEqual(one.lines, [lineOf(program, 'identity.json is damaged or cannot be read')]);
+        assertProblemLines(one.lines, program, [['identity.json is damaged or cannot be read']]);
         fs.writeFileSync(w.file('identity.json'), whole);
         await pullsAgain(one);
         assert.equal(one.lines.length, 1, one.lines.join('\n'));
@@ -218,7 +236,7 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
         await waitFor(() => waiting() === 'waiting-hello', { timeoutMs: LONG, what: 'the hello to wait for its card' });
         storeCardOf(w.store, C, { now: now - DAY });
         await waitFor(() => down.tries() >= TRIES, { timeoutMs: LONG, what: 'several failed checks' });
-        assert.deepEqual(lines, [lineOf(program, "could not fetch Google's certs: no connection")]);
+        assertProblemLines(lines, program, [["could not fetch Google's certs: no connection"]]);
         down.repair();
         await waitFor(() => isFriend(w.store, C.id), { timeoutMs: LONG, what: 'the friendship after the repair' });
         assert.equal(lines.length, 1, lines.join('\n'));
@@ -234,7 +252,7 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
         fs.writeFileSync(w.file('config.json'), `{ "account": "${ACCOUNT}", ${NOTICE}`);
         await waitFor(() => one.mailroom.state === 'standby', { timeoutMs: LONG, what: 'the mailroom to stand still' });
         await several(reads, 'several looks at config.json');
-        assert.deepEqual(one.lines, [lineOf(program, 'config.json could not be read or is not valid JSON')]);
+        assertProblemLines(one.lines, program, [['config.json could not be read or is not valid JSON']]);
         fs.writeFileSync(w.file('config.json'), whole);
         await pullsAgain(one);
         assert.equal(one.lines.length, 1, one.lines.join('\n'));
@@ -254,7 +272,7 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
         const failed = countBrokenCommits(mailroom.lease);
         await waitFor(() => failed() >= 10, { timeoutMs: LONG, what: 'ten failed rounds' });
         assert.equal(woken(), 0, 'set-up: no wake went out');
-        assert.deepEqual(lines, [lineOf(program, BROKEN_WRITE, 'waking chats failed')]);
+        assertProblemLines(lines, program, [[BROKEN_WRITE, 'waking chats failed']]);
         w.repairWrites('attempts');
         await waitFor(() => woken() === 1, { timeoutMs: LONG, what: 'the wake after the repair' });
         assert.equal(lines.length, 1, lines.join('\n'));
@@ -270,7 +288,7 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       const { options } = program.waking(t, w.s, w);
       await run(program, w, options, async ({ lines }) => {
         await waitFor(() => lines.some((line) => line.includes('the mailroom')) && lines.some((line) => line.includes('waking')), { timeoutMs: SOON, what: 'both lines' });
-        assert.deepEqual([...lines].sort(), [lineOf(program, BROKEN_WRITE), lineOf(program, BROKEN_WRITE, 'waking chats failed')].sort());
+        assertProblemLines(lines, program, [[BROKEN_WRITE], [BROKEN_WRITE, 'waking chats failed']]);
       });
     });
   });
@@ -288,7 +306,7 @@ for (const [name, app] of Object.entries(APP)) {
         fs.writeFileSync(w.file('config.json'), JSON.stringify({ ...config, machine: 'mac-new' }));
         await waitFor(() => mailroom.state === 'standby', { timeoutMs: LONG, what: 'the mailroom to stop' });
         await several(reads, 'several looks at config.json');
-        assert.deepEqual(lines, [lineOf(program, `config.json changed address (machine); quit ${app} and open it again to restart it`)]);
+        assertProblemLines(lines, program, [[`config.json changed address (machine); quit ${app} and open it again to restart it`]]);
         assert.ok(!lines[0].includes('mac-new'), 'no value');
       });
     });
@@ -403,7 +421,12 @@ describe('Copilot in the Orca plugin: other settings, or none, end it without a 
 
 describe('Antigravity: set up only after its start, and it cannot start with that', () => {
   const program = PROGRAMS.Antigravity;
-  const NOT_YET = 'heyfleet antigravity mailroom: not set up yet; run heyfleet setup --harness antigravity';
+  const assertNotYet = (line) => {
+    assert.equal(typeof line, 'string');
+    assert.ok(line.startsWith('heyfleet antigravity mailroom: '), line);
+    assert.match(line, /\bnot set up\b/i, line);
+    assert.doesNotMatch(line, FORBIDDEN_CLI, `not-set-up log must not name a CLI command: ${line}`);
+  };
 
   // Each: damages the set-up, and gives its repair.
   const damageFile = (name, text) => (w) => {
@@ -412,12 +435,12 @@ describe('Antigravity: set up only after its start, and it cannot start with tha
     return () => fs.writeFileSync(w.file(name), whole);
   };
   const FAULTS = [
-    ['identity.json is damaged', damageFile('identity.json', `{ "xwingSeed": "${QUOTE}`), lineOf(program, 'identity.json is damaged or cannot be read')],
+    ['identity.json is damaged', damageFile('identity.json', `{ "xwingSeed": "${QUOTE}`), 'identity.json is damaged or cannot be read'],
     ['store.db is no database', (w) => {
       w.store.close();
       for (const end of ['-wal', '-shm']) fs.rmSync(w.file(`store.db${end}`), { force: true });
       return damageFile('store.db', QUOTE.repeat(20))(w);
-    }, lineOf(program, 'store.db: file is not a database')],
+    }, 'store.db: file is not a database'],
     // Which words name it is open; what it quotes may not come through.
     ['config.json is no JSON', damageFile('config.json', `{ "account": "${ACCOUNT}", ${NOTICE}`), null],
   ];
@@ -431,7 +454,8 @@ describe('Antigravity: set up only after its start, and it cannot start with tha
     const reads = countReads(t, w.file('config.json'));
     await run(program, w, { setupPollMs: 20, ...options }, async ({ running, lines }) => {
       assert.equal(running.ready, false, 'set-up: it waits');
-      assert.deepEqual(lines, [NOT_YET]);
+      assert.equal(lines.length, 1, JSON.stringify(lines));
+      assertNotYet(lines[0]);
       fs.renameSync(w.file('later.json'), w.file('config.json'));
       await several(reads, 'several tries to start');
       await body({ running, lines });
@@ -441,13 +465,15 @@ describe('Antigravity: set up only after its start, and it cannot start with tha
     });
   }
 
-  for (const [what, damage, line] of FAULTS) {
+  for (const [what, damage, expectedText] of FAULTS) {
     test(`${what}: one line over several tries; the mailroom starts after the repair`, T, async (t) => {
       await later(t, damage, {}, async ({ lines }) => {
         assert.equal(lines.length, 2, `one more line, got:\n${lines.join('\n')}`);
-        if (line !== null) assert.equal(lines[1], line);
+        if (expectedText !== null) assertProblemLine(lines[1], program, expectedText);
         assert.ok(lines[1].startsWith(`${program.from}: the mailroom has a problem: `), lines[1]);
-        assert.ok(lines[1].endsWith('. If notices do not arrive, run heyfleet doctor --harness antigravity'), lines[1]);
+        assert.ok(lines[1].includes('Antigravity'), lines[1]);
+        assert.match(lines[1], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, lines[1]);
+        assert.doesNotMatch(lines[1], FORBIDDEN_CLI, lines[1]);
       });
     });
   }
@@ -457,7 +483,8 @@ describe('Antigravity: set up only after its start, and it cannot start with tha
     await later(t, FAULTS[0][1], { mailroom: { ...STEADY, onError: (error) => errors.push(error) } }, async ({ lines }) => {
       assert.ok(errors.length >= 2, `each try: ${errors.length}`);
       for (const error of errors) assert.equal(error.code, 'HEYFLEET_IDENTITY');
-      assert.deepEqual(lines, [NOT_YET]);
+      assert.equal(lines.length, 1, JSON.stringify(lines));
+      assertNotYet(lines[0]);
     });
   });
 

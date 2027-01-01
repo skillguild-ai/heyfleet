@@ -117,14 +117,14 @@ function statusItem({ state, app, problem, today }) {
         icon: 'wrench',
         text: 'Set up Heyfleet',
         tone: 'accent',
-        tooltip: 'Heyfleet is not set up yet: in a terminal, run npm install -g @skillguild/heyfleet and then heyfleet setup --harness orca',
+        tooltip: "Heyfleet is not set up yet: open the Heyfleet panel in Orca's sidebar or ask an Orca bot to set up Heyfleet for you.",
       };
     case 'problem':
       return {
         icon: 'warning',
         text: 'Heyfleet problem',
         tone: 'warning',
-        tooltip: 'Heyfleet: no notices come in now; to see why, run heyfleet doctor --harness orca in a terminal, and if it finds nothing, quit Orca and open it again',
+        tooltip: "Heyfleet: no notices come in now; ask an Orca bot to check Heyfleet's status, and if it finds nothing, quit Orca and open it again.",
       };
     case 'login':
       return { icon: 'warning', text: 'Google login', tone: 'warning', tooltip: `Heyfleet: ${problem}` };
@@ -221,7 +221,7 @@ export function startWorker({
     if (stopped) return;
     const node = readNodePath(home);
     if (!node) {
-      if (!toldMissing) log('heyfleet: not set up for Orca (no node-path): run heyfleet setup --harness orca');
+      if (!toldMissing) log('heyfleet: not set up for Orca yet (no node-path)');
       toldMissing = true;
       ends = 0;
       show({ state: 'setup' });

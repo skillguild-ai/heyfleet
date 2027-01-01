@@ -12,6 +12,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../../core/tools.js';
+import { assertDupRefusal } from './helpers/same-address.js';
 import { addFriend, isFriend } from '../../core/friends.js';
 import { getCard } from '../../core/directory.js';
 import { setChat } from '../../core/chats.js';
@@ -49,10 +50,6 @@ const record = (val) => {
   recordedOutputs.push(JSON.stringify(val));
   return val;
 };
-
-const dupReason = (prefix, harness) =>
-  `more than one friend holds ${prefix}; give one of those machines another name (heyfleet setup --harness ${harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`;
-const dupText = (prefix, harness) => `not sent: ${dupReason(prefix, harness)}`;
 
 const listLine = (entry) => {
   const stateLabel = entry.state === 'added' ? 'added (waiting for their confirmed answer)' : entry.state;
@@ -227,10 +224,7 @@ test('fresh send runs recipient lookup inside an immediate transaction, preventi
   assert.equal(firstFriendsReadInTx, true, 'recipient lookup must run inside an active SQLite transaction');
   assert.equal(interleaveBlockedByLock, true, 'second connection write must be blocked by BEGIN IMMEDIATE lock');
   assert.equal(interleaveCommitted, false, 'second connection must not commit mid-lookup');
-  assert.equal(out.status, 'not-sent', `send must refuse instead of publishing (${out.text})`);
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(out.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(out, SAME_ADDR, `send must refuse instead of publishing (${out.text})`);
   assert.equal(noticeRows(ctx.store).length, 0, 'refusal inside transaction queues nothing');
   assert.equal(ctx.kicks.length, 0, 'refusal kicks nothing');
 });
@@ -320,10 +314,7 @@ test('confirmed friend with missing usable keys still collides with another conf
   assertMarkedDuplicate(listed, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: null });
 
   const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'must refuse, not publish to P1' }, { chat: C1 });
-  assert.equal(out.status, 'not-sent', out.text);
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(out.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(out, SAME_ADDR, out.text);
   assert.equal(noticeRows(ctx.store).length, 0);
   assert.equal(ctx.kicks.length, 0);
 });
@@ -470,10 +461,7 @@ test('when acceptance arrives before renamed card, collision persists and refusa
   assertMarkedDuplicate(stuckList, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P2) });
 
   const stuckSend = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'still stuck' }, { chat: C1 });
-  assert.equal(stuckSend.status, 'not-sent');
-  assert.equal(stuckSend.messageId, null);
-  assert.equal(stuckSend.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(stuckSend.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(stuckSend, SAME_ADDR, 'still stuck');
   assert.equal(noticeRows(ctx.store).length, 0);
 
   const renamedNotYet = await ctx.tools.send({ to: `${RENAMED_ADDR}/kq`, body: 'not pinned yet' }, { chat: C1 });
@@ -550,10 +538,7 @@ test('legacy unpinned friend with expired matching card at same address as pinne
   assertMarkedDuplicate(listed, codeOf(P_LEGACY), { address: SAME_ADDR, state: 'friend' });
 
   const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'legacy collision' }, { chat: C1 });
-  assert.equal(out.status, 'not-sent', out.text);
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(out.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(out, SAME_ADDR, out.text);
   assert.equal(noticeRows(ctx.store).length, 0);
   assert.equal(ctx.kicks.length, 0);
 });

@@ -33,7 +33,7 @@ import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs, MINUTE, HOUR, DAY } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
-import { notSetUp } from '../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
 import { CHOICE_TOOL_NAMES, JOB_CHOICE_TOLD, JOB_CHOICE } from '../core/helpers/choice-page.js';
 import { TOKENS } from './antigravity/helpers.js';
@@ -190,7 +190,7 @@ test('claude-code: not set up, panel_state and panel_change answer the not-set-u
   for (const [name, args] of [['panel_state', {}], ['panel_change', { action: 'open', mailbox: 'kq/home' }]]) {
     const r = await client.call(name, args);
     assert.equal(r.isError, true, `${name}: isError`);
-    assert.equal(textOf(r), notSetUp(HARNESS), name);
+    assertNotSetUp(textOf(r), HARNESS, name);
   }
 });
 

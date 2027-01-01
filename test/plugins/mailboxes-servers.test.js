@@ -32,7 +32,7 @@ import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs, MINUTE, HOUR, DAY } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
-import { notSetUp } from '../core/helpers/not-set-up.js';
+import { assertNotSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
 import {
@@ -92,7 +92,7 @@ for (const harness of [...HARNESSES, 'orca']) {
     assertMailboxesInEnum((await client.request('tools/list')).result.tools, harness);
     const r = await client.call('friends', { action: 'mailboxes' });
     assert.equal(r.isError, true, `${harness}: isError`);
-    assert.equal(textOf(r), notSetUp(harness));
+    assertNotSetUp(textOf(r), harness);
   });
 }
 

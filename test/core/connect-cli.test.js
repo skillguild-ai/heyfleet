@@ -17,6 +17,7 @@ import { main } from '../../core/cli.js';
 import { connectFriend } from '../../core/friends.js';
 import { SKIP, sink } from './helpers/setup-fakes.js';
 import { connectHome, editConfig } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { afterFriendWrites, rotateInChild, harnessOf } from './helpers/stop-points.js';
 
 const T = { timeout: 60_000, skip: SKIP };
@@ -118,7 +119,11 @@ describe('heyfleet connect', () => {
       assert.equal(linesOf(rest, ...pair).length, 1, `one line for ${pair.join(' and ')}:\n${r.out}`);
     }
     assert.equal(linesOf(rest, CP).length, 1, 'one line for the one left out');
-    assert.ok(linesOf(rest, CP)[0].includes('heyfleet setup --harness copilot'));
+    const cpLine = linesOf(rest, CP)[0];
+    assert.match(cpLine, /copilot: left out:.*setup has not finished/i, cpLine);
+    assert.match(cpLine, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, cpLine);
+    assert.ok(cpLine.includes(AGAIN), cpLine);
+    assert.doesNotMatch(cpLine, FORBIDDEN_CLI, cpLine);
     assert.equal(linesOf(rest, CC, CX).length, 0, 'no line for the pair that is already friends');
     h.assertFriends(CC, OR);
     h.assertFriends(OR, AG);
@@ -155,7 +160,11 @@ describe('heyfleet connect', () => {
     fs.writeFileSync(h.file(CX), 'not a database '.repeat(100));
     const r = await cli(h, ['connect']);
     assert.equal(r.code, 1);
-    assert.equal(linesOf(r.errLines, CX).filter((l) => l.startsWith('problem: ')).length, 1, r.err);
+    const unreadable = linesOf(r.errLines, CX).filter((l) => l.startsWith('problem: '));
+    assert.equal(unreadable.length, 1, r.err);
+    assert.match(unreadable[0], /\bstore could not be read\b/i, unreadable[0]);
+    assert.match(unreadable[0], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, unreadable[0]);
+    assert.doesNotMatch(unreadable[0], FORBIDDEN_CLI, unreadable[0]);
     h.assertFriends(CC, OR);
   });
 

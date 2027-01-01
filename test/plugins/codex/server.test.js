@@ -42,7 +42,7 @@ import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { notSetUp } from '../../core/helpers/not-set-up.js';
+import { assertNotSetUpResult } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, within, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
 // Since the panel of an app (2026-12-25) and the choice on in Codex after the
@@ -142,7 +142,7 @@ test('on but not set up: the five tools, the three panel tools and the three cho
     await client.initialize();
     assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     for (const tool of TOOL_NAMES) {
-      assert.deepEqual(await client.call(tool, {}), { content: [{ type: 'text', text: notSetUp('codex') }], isError: true }, tool);
+      assertNotSetUpResult(await client.call(tool, {}), 'codex', tool);
     }
   } finally {
     client.end();

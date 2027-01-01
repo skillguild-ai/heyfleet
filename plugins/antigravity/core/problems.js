@@ -5,7 +5,7 @@
 
 import { performance } from 'node:perf_hooks';
 import { IDENTITY_FILE } from './identity.js';
-import { CONFIG_CHANGED, CONFIG_UNREADABLE } from './pubsub.js';
+import { appNameFor, CONFIG_CHANGED, CONFIG_UNREADABLE } from './pubsub.js';
 import { STORE_FILE } from './setup.js';
 
 // Known by name: each plugin has its own copy of these classes.
@@ -34,7 +34,10 @@ export function problemText(error) {
 // damaged config.json or identity.json gets the safe words and the step; any
 // other error is said as it is.
 export function startProblem(error, harness) {
-  if (error?.code === CONFIG_UNREADABLE || error?.code === IDENTITY_PROBLEM) return `${problemText(error)}. Run heyfleet doctor --harness ${harness}`;
+  if (error?.code === CONFIG_UNREADABLE || error?.code === IDENTITY_PROBLEM) {
+    const app = appNameFor(harness) ?? harness;
+    return `${problemText(error)}. Ask your agent to check Heyfleet's status for ${app}`;
+  }
   return error?.message ?? String(error);
 }
 

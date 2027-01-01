@@ -18,7 +18,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HARNESSES, STORE_FILE, readConfig, recordedCard, validProject } from './setup.js';
 import { heyfleetDir, readIdentity } from './identity.js';
-import { topicsFromConfig } from './pubsub.js';
+import { appNameFor, topicsFromConfig } from './pubsub.js';
 import { cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { connectFriend, connectOutcome, rotationPending } from './friends.js';
@@ -50,9 +50,9 @@ function writeStore(file, fn) {
 }
 
 const setUpAgain = (harness) =>
-  `heyfleet setup has not finished for ${harness}; run heyfleet setup --harness ${harness}, then ${AGAIN}`;
+  `setup has not finished for ${harness}; ask your agent to finish setting it up, then ${AGAIN}`;
 const rotateAgain = (harness) =>
-  `heyfleet rotate has not finished for ${harness}; run heyfleet rotate --harness ${harness}, then ${AGAIN}`;
+  `key rotation has not finished for ${harness}; ask your agent to finish rotating keys, then ${AGAIN}`;
 
 // One harness as its own files say now: what a pair needs, or { left, why }
 // when it is left out.
@@ -77,7 +77,7 @@ function load(harness, home) {
       ? {
           harness,
           left: 'setup',
-          why: `config.json has an invalid Google Cloud project ID for ${harness}; run heyfleet setup --harness ${harness} --project <id>, then ${AGAIN}`,
+          why: `config.json has an invalid Google Cloud project ID for ${harness}; ask your agent to update the project in setup, then ${AGAIN}`,
         }
       : notSetUp;
   }
@@ -100,7 +100,11 @@ function load(harness, home) {
       network: JSON.stringify([config.project, messagesTopic, directoryTopic]),
     };
   } catch {
-    return { harness, left: 'unreadable', why: `its store could not be read; run heyfleet doctor --harness ${harness}` };
+    return {
+      harness,
+      left: 'unreadable',
+      why: `its store could not be read; ask your agent to check Heyfleet's status for ${appNameFor(harness) ?? harness}`,
+    };
   }
 }
 

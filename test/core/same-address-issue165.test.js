@@ -11,6 +11,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../../core/tools.js';
+import { assertDupRefusal } from './helpers/same-address.js';
 import { createPublisher } from '../../core/publisher.js';
 import { runOutbox } from '../../core/outbox.js';
 import { addFriend, removeFriend, isFriend, getFriend } from '../../core/friends.js';
@@ -65,10 +66,6 @@ const record = (val) => {
   recordedOutputs.push(JSON.stringify(val));
   return val;
 };
-
-const dupReason = (prefix, harness) =>
-  `more than one friend holds ${prefix}; give one of those machines another name (heyfleet setup --harness ${harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`;
-const dupText = (prefix, harness) => `not sent: ${dupReason(prefix, harness)}`;
 
 const listLine = (entry) => {
   const stateLabel = entry.state === 'added' ? 'added (waiting for their confirmed answer)' : entry.state;
@@ -197,10 +194,7 @@ test('two confirmed friends at same address: send refuses from named and tempora
 
   for (const [label, args, callCtx] of cases) {
     const out = await ctx.tools.send(args, callCtx);
-    assert.equal(out.status, 'not-sent', label);
-    assert.equal(out.messageId, null, label);
-    assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'), label);
-    assert.equal(out.text, dupText(SAME_ADDR, 'codex'), label);
+    assertDupRefusal(out, SAME_ADDR, label);
   }
   assert.equal(noticeRows(ctx.store).length, 0, 'no notice queued for colliding sends');
   assert.equal(ctx.kicks.length, 0, 'kick never called for colliding sends');
@@ -221,7 +215,7 @@ test('two confirmed friends at same address: send refuses from named and tempora
   assertNotDuplicate(listed, codeOf(OTHER), { address: OTHER_ADDR, state: 'friend', account: ACCOUNT.get(OTHER) });
 });
 
-test('two confirmed friends at another harness (orca): refusal names that harness in setup --harness command', T, async (t) => {
+test('two confirmed friends at another harness (orca): refusal names that address prefix and asks agent with no CLI command', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, O1);
   befriendOn(ctx.store, A, O2);
@@ -229,10 +223,7 @@ test('two confirmed friends at another harness (orca): refusal names that harnes
   holder(ctx);
 
   const out = await ctx.tools.send({ to: `${ORCA_SAME_ADDR}/kq`, body: 'hi orca' }, { chat: C1 });
-  assert.equal(out.status, 'not-sent');
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(ORCA_SAME_ADDR, 'orca'));
-  assert.equal(out.text, dupText(ORCA_SAME_ADDR, 'orca'));
+  assertDupRefusal(out, ORCA_SAME_ADDR, 'orca duplicate');
   assert.equal(noticeRows(ctx.store).length, 0);
   assert.equal(ctx.kicks.length, 0);
 });
@@ -246,10 +237,7 @@ test('three confirmed friends at the same address: send refuses and friends list
   holder(ctx);
 
   const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'three way' }, { chat: C1 });
-  assert.equal(out.status, 'not-sent');
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(out.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(out, SAME_ADDR, 'three way');
   assert.equal(noticeRows(ctx.store).length, 0);
   assert.equal(ctx.kicks.length, 0);
 
@@ -288,10 +276,7 @@ test('one confirmed friend + one added peer with stored card at same address: fr
   befriendOn(ctx.store, A, P2, { card: false });
   const kicksBefore = ctx.kicks.length;
   const blocked = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'blocked once both are friends' }, { chat: C1 });
-  assert.equal(blocked.status, 'not-sent');
-  assert.equal(blocked.messageId, null);
-  assert.equal(blocked.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(blocked.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(blocked, SAME_ADDR, 'blocked once both are friends');
   assert.equal(noticeRows(ctx.store).length, 1, 'no new notice queued');
   assert.equal(ctx.kicks.length, kicksBefore, 'kick not called on refused send');
 });
@@ -511,10 +496,7 @@ test('two added peers whose stored cards hold the same address: send refuses wit
   holdChat(ctx.store, C1, 'kq-a');
 
   const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'two added' }, { chat: C1 });
-  assert.equal(out.status, 'not-sent');
-  assert.equal(out.messageId, null);
-  assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
-  assert.equal(out.text, dupText(SAME_ADDR, 'codex'));
+  assertDupRefusal(out, SAME_ADDR, 'two added');
   assert.equal(noticeRows(ctx.store).length, 0);
   assert.equal(ctx.kicks.length, 0);
 
@@ -785,8 +767,7 @@ test('recovery for two confirmed friends: storing renamed card alone does not cl
   assertMarkedDuplicate(stillListed, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P2) });
 
   const stillBlocked = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'still pinned' }, { chat: C1 });
-  assert.equal(stillBlocked.status, 'not-sent');
-  assert.equal(stillBlocked.reason, dupReason(SAME_ADDR, 'codex'));
+  assertDupRefusal(stillBlocked, SAME_ADDR, 'still pinned');
 
   // Remove P2, then add P2 again with its renamed card + kept hello.
   const rm = await ctx.tools.friends({ action: 'remove', code: codeOf(P2) });

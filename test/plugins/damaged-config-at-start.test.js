@@ -19,6 +19,7 @@ import {
   BAD_TOPICS, IDENTITY_DAMAGED, LACKS, NOT_READABLE, NO_JSON, NO_SETUP, assertQuotesNothing, damageIdentity, setUpDir, whole,
 } from '../core/helpers/damaged-config.js';
 import { mcpClient } from '../core/helpers/mcp-client.js';
+import { APP_NAME, FORBIDDEN_CLI } from '../core/helpers/not-set-up.js';
 import { repoRoot, scratch } from '../core/helpers/procs.js';
 
 const T = { timeout: 60_000 };
@@ -104,26 +105,30 @@ async function lineOf(t, program, text, damage) {
 describe('a program that cannot start because of its settings', { concurrency: true }, () => {
   for (const program of PROGRAMS) {
     const { file, harness, from } = program;
-    const step = `. Run heyfleet doctor --harness ${harness}\n`;
-    test(`${file}, no JSON: one line with the safe words and doctor, exit code 1`, T, async (t) => {
+    const app = APP_NAME[harness] ?? harness;
+    const step = `. Ask your agent to check Heyfleet's status for ${app}\n`;
+    test(`${file}, no JSON: one line with the safe words asking the agent to check status (no CLI command), exit code 1`, T, async (t) => {
       const line = await lineOf(t, program, NO_JSON['the quote before the account is missing']);
       assert.equal(line, `${from}: ${NOT_READABLE}${step}`);
+      assert.doesNotMatch(line, FORBIDDEN_CLI, line);
     });
     for (const [what, text] of [['null', NO_SETUP.null], ['an empty object', LACKS['an empty object']], ['no machine', LACKS['no machine']], ['a topic that cannot be used', BAD_TOPICS['a topic with a space']]]) {
-      test(`${file}, ${what}: one line with config.json and doctor, exit code 1`, T, async (t) => {
+      test(`${file}, ${what}: one line with config.json asking the agent to check status (no CLI command), exit code 1`, T, async (t) => {
         const line = await lineOf(t, program, text);
         assert.ok(line.startsWith(`${from}: config.json`), line);
         assert.ok(line.endsWith(step) && !line.includes('..'), line);
+        assert.doesNotMatch(line, FORBIDDEN_CLI, line);
       });
     }
     if (file === ANTIGRAVITY_SERVER) continue;
-    test(`${file}, identity.json is damaged: one line with the safe words and doctor, exit code 1`, T, async (t) => {
+    test(`${file}, identity.json is damaged: one line with the safe words asking the agent to check status (no CLI command), exit code 1`, T, async (t) => {
       const line = await lineOf(t, program, whole, damageIdentity);
       assert.equal(line, `${from}: ${IDENTITY_DAMAGED}${step}`);
+      assert.doesNotMatch(line, FORBIDDEN_CLI, line);
     });
   }
 
-  test(`${ANTIGRAVITY_SERVER}, identity.json is damaged: it starts, and whoami answers with the safe words and doctor`, T, async (t) => {
+  test(`${ANTIGRAVITY_SERVER}, identity.json is damaged: it starts, and whoami answers with the safe words asking the agent to check status (no CLI command)`, T, async (t) => {
     const out = start(t, PROGRAMS.find(({ file }) => file === ANTIGRAVITY_SERVER), whole, damageIdentity);
     const client = mcpClient(out.child.stdin, out.child.stdout);
     await client.initialize();
@@ -131,9 +136,10 @@ describe('a program that cannot start because of its settings', { concurrency: t
     client.end();
     assert.deepEqual(await out.closed, { code: 0, signal: null });
     assert.deepEqual(answer, {
-      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Run heyfleet doctor --harness antigravity` }],
+      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Ask your agent to check Heyfleet's status for Antigravity` }],
       isError: true,
     });
+    assert.doesNotMatch(answer.content[0].text, FORBIDDEN_CLI, answer.content[0].text);
     assert.equal(out.stderr, '');
   });
 });

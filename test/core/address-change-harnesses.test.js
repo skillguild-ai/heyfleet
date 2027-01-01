@@ -37,6 +37,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startToolServer } from '../../core/tool-server.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { startAntigravityToolServer } from '../../plugins/antigravity/scripts/server.js';
 import { startAntigravityMailroom } from '../../plugins/antigravity/sidecars/mailroom/main.js';
 import { startOrcaMailroom } from '../../plugins/orca/bin/mailroom.js';
@@ -694,7 +695,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       assert.equal(server.mailroom.state, 'active');
       assert.equal(errCap.lines.length, 1, `expected strictly 1 stderr line for another error, got:\n${errCap.text}`);
       assert.ok(errCap.lines[0].startsWith('heyfleet tool server: '), errCap.lines[0]);
-      assert.ok(errCap.lines[0].includes('heyfleet doctor --harness codex'), errCap.lines[0]);
+      assert.match(errCap.lines[0], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, errCap.lines[0]);
+      assert.ok(errCap.lines[0].includes('Codex'), errCap.lines[0]);
+      assert.doesNotMatch(errCap.lines[0], FORBIDDEN_CLI, errCap.lines[0]);
       assert.ok(!errCap.text.includes('transient pull boom'), `an unknown error is named by its kind only: ${errCap.text}`);
     });
   });

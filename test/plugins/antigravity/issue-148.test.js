@@ -33,6 +33,7 @@ import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
+import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 import { befriendOn } from '../../core/helpers/peers.js';
 import {
   scriptsDir, sidecarDir, APP_LS, FAST, TOKENS,
@@ -880,7 +881,10 @@ test('start.sh when not set up under empty PATH="" logs 1 line, stays alive with
   assert.equal(child.exitCode, null, 'still alive (not exiting in a restart loop)');
   const lines = stderr.trim().split('\n').filter(Boolean);
   assert.equal(lines.length, 1, `exactly 1 stderr line (no spinning/not-found spam): ${JSON.stringify(lines)}`);
+  assert.ok(lines[0].startsWith('heyfleet antigravity sidecar: '), lines[0]);
+  assert.match(lines[0], /\bnot set up\b/i, lines[0]);
   assert.doesNotMatch(lines[0], /not found/i, `stderr line is setup notice, not command-not-found: ${lines[0]}`);
+  assert.doesNotMatch(lines[0], FORBIDDEN_CLI, `start.sh not-set-up log must not order a CLI command: ${lines[0]}`);
   assert.deepEqual(listTree(home), [], 'nothing created under home');
 
   child.kill('SIGTERM');

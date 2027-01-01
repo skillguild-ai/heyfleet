@@ -20,6 +20,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { notSetUpText } from '../../core/tool-server.js';
+import { AGENT_SETUP_URL, assertNotSetUp, FORBIDDEN_CLI } from '../core/helpers/not-set-up.js';
 import { PLUGIN_DIR } from './helpers.js';
 import {
   MOD_FILE, loadMod, engine, isPassed, allText, linesOf, linksOf, buttonsOf, inputsOf, result, errorResult, press, AGENT_TOOL,
@@ -29,7 +31,7 @@ const SERVER = 'plugin:heyfleet:heyfleet';
 const PANE = 'heyfleet-panel';
 const AT_ONCE_LINE =
   'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time.';
-const NOT_SET_UP = 'not set up: this app still needs heyfleet setup --harness claude-code (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)';
+const NOT_SET_UP = `not set up: Heyfleet is not set up for Claude yet; ask your agent to set it up (agents: follow ${AGENT_SETUP_URL} only if the user asks)`;
 
 // Chat ids as Claude Code gives them (session_id).
 const C1 = '5f0c2a1e-0000-4000-8000-0000000000c1';
@@ -413,6 +415,20 @@ test('the pane: when panel_state answers isError (not set up), it shows its text
   const s = en.session({ id: C1 });
   const text = allText(await pane(en, s));
   assert.ok(text.includes(NOT_SET_UP), text);
+  assert.doesNotMatch(text, FORBIDDEN_CLI, text);
+});
+
+test('the mod recognizes real notSetUpText("claude-code") as ours and renders it in the pane without any CLI command', async () => {
+  const msg = notSetUpText('claude-code');
+  assertNotSetUp(msg, 'claude-code', 'real notSetUpText');
+  const srv = panelServer(stateOf());
+  srv.stateError = msg;
+  const en = await engine({ answer: srv.answer });
+  const s = en.session({ id: C2, messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: AGENT_TOOL('whoami'), input: {} }] }] });
+  assert.ok(hasButton(await above(en, s)), 'mod recognizes real notSetUpText as ours via ^not set up:');
+  const text = allText(await pane(en, s));
+  assert.ok(text.includes(msg), text);
+  assert.doesNotMatch(text, FORBIDDEN_CLI, text);
 });
 
 test('the pane: copy puts the code on the clipboard', async () => {

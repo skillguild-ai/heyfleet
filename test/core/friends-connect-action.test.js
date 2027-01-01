@@ -28,6 +28,7 @@ import { connect } from '../../core/connect.js';
 import * as friendsModule from '../../core/friends.js';
 import { SKIP, sink } from './helpers/setup-fakes.js';
 import { connectHome, pairOf, outcomes } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 
 const T = { timeout: 90_000, skip: SKIP };
 const CC = 'claude-code';
@@ -343,7 +344,11 @@ describe('no text tells the user to type heyfleet connect', () => {
     assert.equal(r.code, 0, r.err);
     assert.match(r.lines[0], CLI_COUNTS);
     const left = r.lines.find((l) => l.startsWith('orca: left out: '));
-    assert.ok(left?.endsWith('run heyfleet setup --harness orca, then connect the apps again'), r.out);
+    assert.ok(left, r.out);
+    assert.match(left, /\bsetup has not finished\b/i, left);
+    assert.match(left, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b/i, left);
+    assert.ok(left.includes('connect the apps again'), left);
+    assert.doesNotMatch(left, FORBIDDEN_CLI, left);
     assert.ok(!r.lines.slice(1).some((l) => l.includes('heyfleet connect')), r.out);
   });
 

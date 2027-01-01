@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { connect } from '../../core/connect.js';
 import { SKIP } from './helpers/setup-fakes.js';
 import { connectHome, pairOf, outcomes, assertNames } from './helpers/connect-home.js';
+import { FORBIDDEN_CLI } from './helpers/not-set-up.js';
 import { afterFriendsAreRead, afterFriendWrites, rotateInChild, harnessOf } from './helpers/stop-points.js';
 
 const T = { timeout: 120_000, skip: SKIP };
@@ -155,8 +156,10 @@ describe('a rotate between the two writes of connect', () => {
     const p = pairOf(r, CC, CX);
     assert.equal(p.outcome, 'skipped');
     assert.equal(p.reason, 'rotation-pending');
-    assertNames(p.text, CC, CX, `run heyfleet rotate --harness ${rotator}, then connect the apps again`);
-    assert.ok(!p.text.includes('heyfleet connect'), p.text);
+    assertNames(p.text, CC, CX, rotator, 'connect the apps again');
+    assert.match(p.text, /\b(?:key\s+rotation|rotate)\s+has not finished\b/i, p.text);
+    assert.match(p.text, /\bask\s+(?:your|their)\s+agent\b.*\bfinish\b.*\brotat/i, p.text);
+    assert.doesNotMatch(p.text, FORBIDDEN_CLI, p.text);
     assert.equal(h.rowOf(rotator, other(rotator)), null, 'a store with the marker gets no friend');
 
     await h.rotated(rotator);
