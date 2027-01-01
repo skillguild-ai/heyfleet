@@ -7,7 +7,9 @@
 //   no mistake in the code under test can reach the real GitHub Copilot app,
 //   `copilot`, `ps` or `gcloud` on the machine that runs the tests. The
 //   plugin's modules are only loaded later (loadServer, loadWaker and the
-//   loaders of helpers.js), so they bind the guarded functions.
+//   loaders of helpers.js), so they bind the guarded functions. On Windows
+//   alone it answers one call without starting it: the identity's icacls (see
+//   icaclsRuns).
 // - copilotWorld: a scratch home set up for Copilot, its store (B and C are
 //   friends), and the in-memory fake Google with its two subscriptions.
 // - withServers: opens tool servers over in-memory MCP streams and always
@@ -21,6 +23,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { icaclsPath } from '../../../core/identity.js';
 import { repoRoot, scratch } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
@@ -35,13 +38,25 @@ import { sendRecorder } from './waker-helpers.js';
 
 export const realSpawn = childProcess.spawn;
 export const spawnAttempts = []; // [function name, program]
+// On Windows, core/identity.js makes its files owner-only with
+// execFileSync(icaclsPath(), ...). The guard answers that one call, by that
+// exact path, without starting it, and lists it here rather than in
+// spawnAttempts, so "no program started" stays strict. On Windows,
+// test/core/identity.test.js checks the real icacls step (2027-01-01).
+export const icaclsRuns = []; // [program, arguments]
+// The platform the guard acts for; a test sets it to check another platform.
+export const spawnGuard = { platform: process.platform };
 
 for (const name of ['spawn', 'execFile', 'exec', 'spawnSync', 'execFileSync', 'execSync']) {
   const refuse = (file) => {
     spawnAttempts.push([name, String(file)]);
     return new Error(`the tests start no program: ${name} ${file}`);
   };
-  const guarded = (file) => {
+  const guarded = (file, args) => {
+    if (name === 'execFileSync' && spawnGuard.platform === 'win32' && file === icaclsPath()) {
+      icaclsRuns.push([file, args]);
+      return Buffer.alloc(0);
+    }
     throw refuse(file);
   };
   guarded[promisify.custom] = async (file) => {
