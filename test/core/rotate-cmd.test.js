@@ -25,7 +25,7 @@ import { loadOrCreateIdentity, readIdentity } from '../../core/identity.js';
 import * as identityMod from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
-import { idText, removeFriend } from '../../core/friends.js';
+import { idText, isFriend, removeFriend } from '../../core/friends.js';
 import { cardKeys, getCard, readCard } from '../../core/directory.js';
 import { friendCode } from '../../core/friend-code.js';
 import { startMailroom } from '../../core/mailroom.js';
@@ -691,7 +691,26 @@ describe('core/rotate.js: bad, unreadable, and locked store.db before key switch
         assert.equal(after.id, before.id, 'identity id unchanged after recovery');
         assert.notEqual(after.code, before.code, 'new rotated keys after recovery');
         assert.ok(ok.outLines.includes(`new friend code: ${after.code}`), ok.out);
-        assert.ok(ok.outLines.includes('rotate notices: 1 queued (1 published, 0 pending)'), `store.db friend must stay intact without deletion: ${ok.out}`);
+        assert.ok(ok.outLines.includes('card: published'), ok.out);
+        if (c.field === 'account') {
+          assert.ok(
+            ok.outLines.includes('rotate notices: 1 queued (1 published, 0 pending)'),
+            `store.db friend must stay intact without deletion: ${ok.out}`,
+          );
+        } else {
+          // Fake gcloud in setup-fakes.js implements config-helper, not print-identity-token
+          // for robot outbox notices, so the notice stays queued/pending while card publishes.
+          assert.ok(
+            ok.outLines.some((l) => l.startsWith('rotate notices: 1 queued (')),
+            `store.db friend must stay intact without deletion: ${ok.out}`,
+          );
+        }
+        const checkStore = openStore(path.join(dir, 'store.db'), { now: () => w.T });
+        try {
+          assert.equal(isFriend(checkStore, B.id), true, 'friend B must remain in store.db untouched');
+        } finally {
+          checkStore.close();
+        }
 
         const dirPubs = w.google.published.slice(pubMark).filter((p) => p.topic === 'directory');
         assert.equal(dirPubs.length, 1, 'one rotated card published after restoring config.json');
