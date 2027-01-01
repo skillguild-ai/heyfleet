@@ -164,7 +164,8 @@ test('an unknown action of friends names mailboxes among the actions, over MCP',
   // The schema of the action is an enum: an unknown value is refused before
   // the tool, so the tools are asked directly for the refusal text.
   const tools = h.tools('codex', { mailroom: false, home: null });
-  assert.deepEqual(await tools.friends({ action: 'move' }), { status: 'refused', text: 'action must be list, add, remove, confirm, jobs, connect or mailboxes' });
+  // Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
+  assert.deepEqual(await tools.friends({ action: 'move' }), { status: 'refused', text: 'action must be list, add, remove, confirm, jobs, connect, mailboxes or free' });
   const r = await client.request('tools/call', { name: 'friends', arguments: { action: 'move' } });
   assert.ok(r.error || r.result?.isError === true, `an unknown action is refused over MCP: ${JSON.stringify(r)}`);
 });

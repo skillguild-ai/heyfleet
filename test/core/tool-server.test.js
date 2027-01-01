@@ -162,7 +162,8 @@ test('not set up: five tools listed, every call answers "not set up", nothing cr
     // inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
-    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes']);
+    // Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
+    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes', 'free']);
     assert.equal(byName.friends.inputSchema.properties.code.type, 'string');
 
     for (const [name, args] of [

@@ -276,6 +276,20 @@ export async function runPass({
         if (last.folders > 1) log(`heyfleet reopen: skip pass (${last.why})`);
         return end(last.why);
       }
+      // Authoritative synchronous binding check after the caller's final await,
+      // directly on the synchronous path into open() with zero microtask gap
+      // and no transaction held across the external open() call (2026-12-31).
+      let still;
+      try {
+        still = store.db.prepare('SELECT name FROM chats WHERE chat_id = ?').get(chat);
+      } catch (error) {
+        putBack();
+        throw error;
+      }
+      if (still?.name !== HOME) {
+        putBack();
+        return end(still ? 'not a home chat' : 'the chat holds no name any more');
+      }
       const openedAt = now();
       await open(LINK(local));
       return await putScreenBack({ chat, local, openedAt, ...last });

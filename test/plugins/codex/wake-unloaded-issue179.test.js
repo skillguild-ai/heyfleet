@@ -1616,11 +1616,15 @@ test('the hook takes a line that the version before this one queued as ours', as
     assert.equal(w.prompt(NOW + MINUTE, OLD), '', 'not stopped');
     assert.deepEqual(w.lines(), [WAITING]);
   });
-  await t.test('the chat holds no identity any more: it is stopped, and its hold is gone', async (st) => {
+  // Updated 2026-12-31 for the approved free-chat-name spec: on the nameless
+  // prompt path, hint.js retires only the matching started line (or a legacy
+  // text === null line) rather than wiping the whole row with clearWake, so an
+  // unmatched OLD line is blocked while this version's waiting line stays intact.
+  await t.test('the chat holds no identity any more: it is stopped, and the unmatched line of this version still waits', async (st) => {
     const w = await waitingWorld(st);
     await w.take(OTHER, 'kq');
     assertStopped(w.prompt(NOW + MINUTE, OLD));
-    assert.deepEqual(w.lines(), []);
+    assert.deepEqual(w.lines(), [WAITING]);
   });
 });
 

@@ -35,7 +35,8 @@ const C1 = '019b2e3a-7c41-7d22-9e10-0000000000f1';
 const C2 = '019b2e3a-7c41-7d22-9e10-0000000000f2';
 
 const HEADER = 'mailboxes of this app on this computer:';
-const REFUSAL = 'action must be list, add, remove, confirm, jobs, connect or mailboxes';
+// Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
+const REFUSAL = 'action must be list, add, remove, confirm, jobs, connect, mailboxes or free';
 
 function home(t, over = {}) {
   const ctx = setup(t, { prefix: 'friends-mailboxes-', acquire: false, storeNow: () => NOW });
@@ -98,9 +99,10 @@ const EXPECTED_TEXT = [
 
 // ============================================================ the definition
 
+// Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
 test('TOOL_DEFINITIONS: the action of friends offers mailboxes beside the others', () => {
   const friends = TOOL_DEFINITIONS.find((d) => d.name === 'friends');
-  assert.deepEqual([...friends.inputSchema.properties.action.enum].sort(), ['add', 'confirm', 'connect', 'jobs', 'list', 'mailboxes', 'remove']);
+  assert.deepEqual([...friends.inputSchema.properties.action.enum].sort(), ['add', 'confirm', 'connect', 'free', 'jobs', 'list', 'mailboxes', 'remove']);
 });
 
 // ============================================================ the action

@@ -85,27 +85,86 @@ export function setChat(store, { chat, bot, name = HOME, now = Date.now(), log =
   return outcome;
 }
 
-// The last line of chats.log that moves a pair away from `chat`, as
-// { at, bot, name, to }, or null. A line counts only when it is exactly the
-// form setChat writes: the ISO time, the pair, the words, and two chat ids of
-// the shape below; a CR before the line's end is dropped. Any other line, such
-// as a damaged or half-written one, is skipped, so that nothing of it reaches
-// an answer (2026-12-25).
+// Frees a held (bot, name) binding in one transaction, clearing stale Claude
+// Code process metadata while preserving pending wake/waiter rows, friends,
+// keys, config, and message records (2026-12-31). When not nested in an outer
+// transaction, logs the free line after commit; an outer caller logs logLine
+// only after its own transaction commits.
+export function freeChat(
+  store,
+  { bot, name = HOME, expectedChat = null, rejectHomeKey = false, now = Date.now(), log = () => {} } = {},
+) {
+  if (!isName(bot)) throw new TypeError('bot must match [a-z0-9-]{1,32}');
+  if (!isName(name)) throw new TypeError('chat name must match [a-z0-9-]{1,32}');
+  const nested = store.db.isTransaction;
+  const outcome = inTransaction(store, () => {
+    const row = store.db.prepare('SELECT chat_id, set_at FROM chats WHERE bot = ? AND name = ?').get(bot, name);
+    if (!row) return { status: 'not-held', chat: null, since: null };
+    const since = Number(row.set_at);
+    if (rejectHomeKey && row.chat_id.startsWith('orca-home:')) {
+      return { status: 'home-chat', chat: row.chat_id, since };
+    }
+    if (expectedChat !== null && row.chat_id !== expectedChat) {
+      return { status: 'changed', chat: row.chat_id, since };
+    }
+    store.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(row.chat_id);
+    store.db.prepare('DELETE FROM state WHERE key = ?').run(CLAUDE_CHAT_KEY(row.chat_id));
+    return {
+      status: 'freed',
+      chat: row.chat_id,
+      since,
+      logLine: `${new Date(now).toISOString()} ${bot}/${name} freed from chat ${row.chat_id}`,
+    };
+  });
+  if (!nested && outcome.status === 'freed') {
+    try {
+      log(outcome.logLine);
+    } catch {
+      // the log is a record only; the free is stored
+    }
+  }
+  return outcome;
+}
+
+// The last line of chats.log that moves or frees a pair from `chat`, as
+// { kind: 'moved', at, bot, name, to } or { kind: 'freed', at, bot, name },
+// or null. A line counts only when it is exactly the form setChat or freeChat
+// writes: the ISO time, the pair, the words, and chat ids of the shape below;
+// a CR before the line's end is dropped. Any other line, such as a damaged or
+// half-written one, is skipped, so that nothing of it reaches an answer
+// (2026-12-25, extended for freed lines 2026-12-31).
 const CHAT_ID = '[A-Za-z0-9._:@-]{1,200}';
 const MOVE_LINE = new RegExp(
   `^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z) ([a-z0-9-]{1,32})/([a-z0-9-]{1,32}) moved from chat (${CHAT_ID}) to chat (${CHAT_ID})$`,
 );
-export function lastMoveAway(text, chat) {
+const FREE_LINE = new RegExp(
+  `^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z) ([a-z0-9-]{1,32})/([a-z0-9-]{1,32}) freed from chat (${CHAT_ID})$`,
+);
+export function lastChatLoss(text, chat) {
   if (typeof text !== 'string' || typeof chat !== 'string' || chat === '') return null;
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const match = MOVE_LINE.exec(lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i]);
-    if (!match || match[4] !== chat) continue;
-    const at = Date.parse(match[1]);
-    if (!Number.isFinite(at) || new Date(at).toISOString() !== match[1]) continue;
-    return { at, bot: match[2], name: match[3], to: match[5] };
+    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    const moved = MOVE_LINE.exec(line);
+    if (moved && moved[4] === chat) {
+      const at = Date.parse(moved[1]);
+      if (!Number.isFinite(at) || new Date(at).toISOString() !== moved[1]) continue;
+      return { kind: 'moved', at, bot: moved[2], name: moved[3], to: moved[5] };
+    }
+    const freed = FREE_LINE.exec(line);
+    if (freed && freed[4] === chat) {
+      const at = Date.parse(freed[1]);
+      if (!Number.isFinite(at) || new Date(at).toISOString() !== freed[1]) continue;
+      return { kind: 'freed', at, bot: freed[2], name: freed[3] };
+    }
   }
   return null;
+}
+
+export function lastMoveAway(text, chat) {
+  const loss = lastChatLoss(text, chat);
+  if (loss?.kind !== 'moved') return null;
+  return { at: loss.at, bot: loss.bot, name: loss.name, to: loss.to };
 }
 
 const holder = (store, bot, name) =>
