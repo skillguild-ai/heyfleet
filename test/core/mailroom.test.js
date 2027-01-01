@@ -182,7 +182,9 @@ test('the directory loop stores cards it pulls', T, async (t) => {
 // The lease ages and renews on one clock, which the test moves (holdLeaseClock),
 // so a process that stands still does not make a renewal late. The clock goes
 // over twice takeoverMs: a first that does not renew, or renews too late, loses
-// the lease. The second tries in real time (every 30 ms) meanwhile.
+// the lease. keepsLease moves it in 10 ms steps with no real time, and at each
+// step it kicks the second, which on standby then tries for the lease once at
+// that clock reading (2027-01-01).
 test('two mailrooms on one store: one is active, the other waits and takes over after the first stops', T, async (t) => {
   await withRooms(t, async ({ store, make }) => {
     holdLeaseClock(t);
@@ -255,7 +257,9 @@ test('a mailroom whose lease is taken over goes to standby, stops pulling and pu
       const publishes = room.pubsub.publishes.length;
       const id = enqueue(store, { kind: 'zzz', payload: {} });
       room.m.kick();
-      await keepsLease(t, store, intruder, FAST.takeoverMs, { waiting: [room.m] }); // 600 ms or more of real time
+      // 600 ms on the lease clock in 10 ms steps, no real time; at each step the
+      // room on standby is kicked and tries for the lease once (2027-01-01).
+      await keepsLease(t, store, intruder, FAST.takeoverMs, { waiting: [room.m] });
       assert.equal(pullsOf(room), pulls, 'no pull while on standby');
       assert.equal(room.pubsub.publishes.length, publishes, 'no publish while on standby');
       // One look: waitForResult counts its timeout on Date, which stands still.
