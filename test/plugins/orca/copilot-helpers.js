@@ -75,8 +75,8 @@ export async function publish(google, list, to = A) {
 
 export const storedCount = (store, id) => store.db.prepare('SELECT count(*) AS n FROM messages WHERE message_id = ?').get(id).n;
 
-export function guardPrograms() {
-  const guard = { runs: [], answer: null };
+export function guardPrograms({ platform = process.platform } = {}) {
+  const guard = { runs: [], answer: null, icaclsRuns: [] };
   const refuse = (name) => (file, args, options) => {
     guard.runs.push([name, String(file), Array.isArray(args) ? args : [], options]);
     throw new Error(`the tests start no program: ${name} ${file}`);

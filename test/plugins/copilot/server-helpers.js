@@ -35,6 +35,8 @@ import { sendRecorder } from './waker-helpers.js';
 
 export const realSpawn = childProcess.spawn;
 export const spawnAttempts = []; // [function name, program]
+export const icaclsRuns = []; // [program, arguments]
+export const spawnGuard = { platform: process.platform };
 
 for (const name of ['spawn', 'execFile', 'exec', 'spawnSync', 'execFileSync', 'execSync']) {
   const refuse = (file) => {
