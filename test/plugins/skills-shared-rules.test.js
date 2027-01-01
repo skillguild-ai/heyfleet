@@ -587,28 +587,38 @@ const SHARED_RULES = [
     },
   },
   {
+    // Updated 2026-12-31: forbid reading, editing/changing, AND deleting
+    // ~/.heyfleet directly, and state to use only Heyfleet's tools and the
+    // heyfleet CLI.
     name: 'do-not-touch-store',
     check(harness, body) {
       const ctx = `[${harness} / do-not-touch-store]`;
       const storeBlocks = blocks(body).filter((b) => b.includes('~/.heyfleet'));
       assert.ok(
         storeBlocks.length > 0,
-        `${ctx} must warn not to read or change ~/.heyfleet`,
+        `${ctx} must warn not to read, edit/change, or delete ~/.heyfleet`,
       );
       const hasRule = storeBlocks.some((b) => {
-        const clauses = sentencesAndLines(b).flatMap((s) => s.split(/;\s*/));
-        const bansRead = clauses.some((c) =>
+        const storeClauses = sentencesAndLines(b)
+          .flatMap((s) => s.split(/;\s*/))
+          .filter((c) => !/\bGoogle\b/i.test(c));
+        const bansRead = storeClauses.some((c) =>
           /\b(?:do\s+not|don't|never)\b[^.;\n]{0,80}\b(?:read|open|inspect)\b/i.test(c),
         );
-        const bansChange = clauses.some((c) =>
+        const bansChange = storeClauses.some((c) =>
           /\b(?:do\s+not|don't|never)\b[^.;\n]{0,80}\b(?:change|edit|modify|write)\b/i.test(c),
         );
-        const toolsWayIn = /\btools?\b/i.test(b);
-        return bansRead && bansChange && toolsWayIn;
+        const bansDelete = storeClauses.some((c) =>
+          /\b(?:do\s+not|don't|never)\b[^.;\n]{0,100}\b(?:delete|remove)\b/i.test(c),
+        );
+        const toolsAndCli =
+          /\btools?\b/i.test(b) &&
+          (/(?:`heyfleet`|\bheyfleet\b)\s+(?:CLI|command)\b/i.test(b) || /\bCLI\b/.test(b));
+        return bansRead && bansChange && bansDelete && toolsAndCli;
       });
       assert.ok(
         hasRule,
-        `${ctx} must forbid BOTH reading and changing ~/.heyfleet and state that the heyfleet tools are the only way in`,
+        `${ctx} must forbid reading, editing/changing, and deleting ~/.heyfleet directly and state to use only Heyfleet's tools and the heyfleet CLI`,
       );
     },
   },
@@ -697,6 +707,7 @@ test('the rule on the states of a friend takes other good words and refuses each
     [good.replace(WAIT, `${WAIT} For both, ask your user.`), /only when they stay/],
     [good.replace(WAIT, 'For both, wait; if it stays like that, tell your user, and add the code again.'), /does not add a code by itself/],
     [good.replace(WAIT, `${WAIT} Then add their code again.`), /does not add a code by itself/],
+    [`${good}\n- When your user asks for a list, add them.`, /does not add a code by itself/],
     [good.replace('the whole new friend code', 'the new friend code'), /whole code/],
   ]) assert.throws(check(text), problem, text);
 });
