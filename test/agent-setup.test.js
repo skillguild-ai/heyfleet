@@ -506,7 +506,7 @@ function prereqAndPubsubProblems(text) {
   if (!hasCmd(({ words }) => words[0] === 'brew' && words[1] === 'install' && words.includes('--cask') && words.includes('gcloud-cli'))) {
     bad.push('missing self-contained gcloud install command (brew install --cask gcloud-cli)');
   }
-  if (!hasCmd(({ words }) => words.slice(0, 3).join(' ') === 'gcloud services enable' && words.includes('pubsub.googleapis.com'))) {
+  if (!hasCmd(({ words }) => words.slice(0, 3).join(' ') === 'gcloud services enable' && words.some((word) => word === 'pubsub.googleapis.com'))) {
     bad.push('missing self-contained Pub/Sub API enable command (gcloud services enable pubsub.googleapis.com)');
   }
   if (!hasCmd(({ words }) => words.slice(0, 4).join(' ') === 'gcloud pubsub topics create' && words.includes(MESSAGES_TOPIC))) {

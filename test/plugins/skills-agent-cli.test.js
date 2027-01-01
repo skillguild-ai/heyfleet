@@ -97,7 +97,7 @@ function cliRunProblems(body) {
 //    command to the user, never run it yourself.
 const ORDER_PREFIX = String.raw`(?:^|[.!?:;,]\s+)(?:(?:then|now|first|next|and|also|please|you)\s+)*`;
 const RUNS_LOGIN_ORDER = new RegExp(
-  `${ORDER_PREFIX}(?:(?:may|can|should)\s+)?(?:run|execute|start|use|call)\\b[^.!?]*?\\bgcloud\\s+auth\\s+login\\b`,
+  `${ORDER_PREFIX}(?:(?:may|can|should)\\s+)?(?:run|execute|start|use|call)\\b[^.!?]*?\\bgcloud\\s+auth\\s+login\\b`,
   'i',
 );
 
@@ -336,6 +336,14 @@ describe('skill agent-CLI and safety checkers catch regressions and accept faith
     finds(
       googleLoginProblems('Give your user `gcloud auth login` to run themselves. Never run it in a background job, though you may run `gcloud auth login` when they ask.'),
       'must not permit',
+    );
+    finds(
+      googleLoginProblems('Give your user `gcloud auth login` to run themselves. Never run it unasked. You can execute `gcloud auth login` when sign-in expires.'),
+      'must not tell or permit',
+    );
+    finds(
+      googleLoginProblems('Give your user `gcloud auth login` to run themselves. Never run it unasked. You should run `gcloud auth login` for your user.'),
+      'must not tell or permit',
     );
   });
 
