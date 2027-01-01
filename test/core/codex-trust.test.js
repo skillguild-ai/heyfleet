@@ -24,7 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { spawn as spawnChild } from 'node:child_process';
+import childProcess, { spawn as spawnChild } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import * as setupMod from '../../core/setup.js';
 import { main } from '../../core/cli.js';
 import { createTools } from '../../core/tools.js';
@@ -1136,29 +1137,60 @@ process.exitCode = code;
   });
 
   describe('another harness (claude-code, orca, antigravity, copilot): doctor adds no hooks check and never spawns codex', () => {
+    // Answers `<file> --version` in this process, with no child, so that no
+    // deadline decides the result (2027-01-01): the product gives that call
+    // 10 s, and on a busy machine the fake node's shell answered too late.
+    // Every other execFile call goes through, and the real one is put back
+    // when the test ends. Returns a list with one entry for each answer.
+    function answerVersion(t, file, version) {
+      const real = childProcess.execFile;
+      const answered = [];
+      const stub = t.mock.method(childProcess, 'execFile', (...call) => {
+        const [target, args, , callback] = call;
+        if (target !== file || args?.length !== 1 || args[0] !== '--version') return real(...call);
+        answered.push(target);
+        process.nextTick(callback, null, `${version}\n`, '');
+      });
+      // The product imports execFile by name: sync, here and after restoring.
+      syncBuiltinESMExports();
+      t.after(() => {
+        stub.mock.restore();
+        syncBuiltinESMExports();
+      });
+      return answered;
+    }
+
     for (const harness of OTHER_HARNESSES) {
       test(harness, T, async (t) => {
         const w = world(t);
         const n26 = w.fakeNode('node26', 'v26.1.0');
         const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
-        const r = await setupMod.setup({ harness, ...w.deps({ env }) });
-        assert.equal(r.ok, true, `${harness} setup: ${JSON.stringify(r.problems)}`);
+        const answered = answerVersion(t, path.join(n26, 'node'), 'v26.1.0');
 
+        // setup gets the same ways to reach Codex as doctor, so that a call of
+        // either one shows.
         const fake = makeFakeCodex(w.s, `unused-${harness}`, {
           hooks: [{ key: HOOK_PRE, enabled: false, trustStatus: 'modified' }],
         });
         let spawnCount = 0;
-        const d = await setupMod.doctor({
-          harness,
-          ...w.deps({
-            env,
-            codexPaths: [fake.file],
-            codexSpawn: () => {
-              spawnCount += 1;
-              throw new Error(`codexSpawn must not be called for ${harness}`);
-            },
-          }),
+        const deps = w.deps({
+          env,
+          codexPaths: [fake.file],
+          codexSpawn: () => {
+            spawnCount += 1;
+            assert.fail(`codexSpawn must not be called for ${harness}`);
+          },
         });
+
+        const r = await setupMod.setup({ harness, ...deps });
+        assert.equal(r.ok, true, `${harness} setup: ${JSON.stringify(r.problems)}`);
+        assert.equal(spawnCount, 0, `${harness} setup must never spawn codex`);
+        assert.deepEqual(fake.readLog(), [], `${harness} setup must never execute codex`);
+        // claude-code needs no Node version; if the others stop asking this
+        // way, the answer above no longer keeps the clock out.
+        if (harness !== 'claude-code') assert.ok(answered.length > 0, `${harness} setup asked the fake node for its version`);
+
+        const d = await setupMod.doctor({ harness, ...deps });
         assert.equal(d.ok, true, `${harness} doctor: ${JSON.stringify(d.problems)}`);
         assert.equal(check(d.harnesses[0], 'hooks'), undefined, `${harness} must have no hooks check`);
         assert.equal(spawnCount, 0, `${harness} must never spawn codex`);
