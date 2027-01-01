@@ -530,6 +530,12 @@ function auditLinearRegex(source) {
       if (frame && stack.length > 0 && frame.hasQuantifier) {
         stack[stack.length - 1].hasQuantifier = true;
       }
+      // An alternation in an inner group counts for every group around it,
+      // so an extra wrapper group cannot hide it from a quantifier
+      // (2027-01-01).
+      if (frame && stack.length > 0 && frame.hasAlternation) {
+        stack[stack.length - 1].hasAlternation = true;
+      }
       lastAtom = frame
         ? { kind: 'group', hasQuantifier: frame.hasQuantifier, hasAlternation: frame.hasAlternation }
         : 'atom';
