@@ -252,9 +252,17 @@ test('Mailboxes: a row held by no chat says so', async () => {
   }
 })
 
-test('Mailboxes: no row has a press or any other control', async () => {
+// Spec chat-views "Freeing a held mailbox name from the panel" (free-chat-name,
+// 2026-12-31): held named-chat rows show a quiet Free button even when press is
+// false, while homeChat: true (kq/home) and unheld rows (main/home, qa/review)
+// show no control.
+test('Mailboxes: without press, only held named-chat rows show a quiet Free button; homeChat and unheld rows have no control', async () => {
   const p = await mount(panel, { host: world(SET_UP) })
-  for (const label of LABELS) noControl(rowOf(p, label), label)
+  for (const label of ['kq/home', 'main/home', 'qa/review']) noControl(rowOf(p, label), label)
+  const reviewButtons = rowOf(p, 'kq/review').filter((e) => e.type === 'Button')
+  assert.equal(reviewButtons.length, 1, `kq/review: one Free button: ${rowText(rowOf(p, 'kq/review'))}`)
+  assert.equal(reviewButtons[0].text, 'Free', 'kq/review: the button says Free')
+  assert.equal(reviewButtons[0].props.variant, 'ghost', 'kq/review: Free is quiet (ghost)')
   assert.deepEqual(handlersHolding(p.tree(), [...LABELS, 'Daily work', 'Code review', HOME_S, OWN_S]), [])
 })
 
@@ -444,13 +452,18 @@ function openButton(p: any, label: string) {
   return buttons[0]
 }
 
-test('Mailboxes: a row with press true has one Open chat button; a row with press false has no control', async () => {
+test('Mailboxes: with press true, kq/home has only Open chat, held named-chat kq/review has Open chat and quiet Free, and unheld rows have no control', async () => {
   const p = await mount(panel, { host: world(PRESS) })
-  for (const label of ['kq/home', 'kq/review']) {
-    const buttons = buttonsOf(rowOf(p, label))
-    assert.equal(buttons.length, 1, `${label}: one button: ${rowText(rowOf(p, label))}`)
-    assert.equal(buttons[0].text, 'Open chat', `${label}: the button says Open chat`)
-  }
+  const homeButtons = buttonsOf(rowOf(p, 'kq/home'))
+  assert.equal(homeButtons.length, 1, `kq/home: only Open chat: ${rowText(rowOf(p, 'kq/home'))}`)
+  assert.equal(homeButtons[0].text, 'Open chat', 'kq/home: Open chat only, no Free button')
+
+  const reviewButtons = buttonsOf(rowOf(p, 'kq/review'))
+  assert.equal(reviewButtons.length, 2, `kq/review: Open chat and Free: ${rowText(rowOf(p, 'kq/review'))}`)
+  assert.deepEqual(reviewButtons.map((b) => b.text).sort(), ['Free', 'Open chat'])
+  const freeBtn = reviewButtons.find((b) => b.text === 'Free')
+  assert.equal(freeBtn?.props.variant, 'ghost', 'Free button is quiet (variant="ghost")')
+
   for (const label of ['main/home', 'qa/review']) noControl(rowOf(p, label), label)
   assert.deepEqual(p.errors, [])
 })
@@ -499,9 +512,78 @@ test('after Open chat that opened nothing the panel shows why', async () => {
   assert.ok(drawn(p).includes(answer), 'the answer is shown')
 })
 
-test('Mailboxes: with press false on every row, no row has a press or any other control', async () => {
+test('Mailboxes: with press false on every row, no row has Open chat; kq/home and unheld rows have no control, and kq/review keeps only its quiet Free button', async () => {
   const off = { ...copy(PRESS), mailboxes: (PRESS.mailboxes as any[]).map((m) => ({ ...m, press: false })) }
   const p = await mount(panel, { host: world(off) })
-  for (const label of LABELS) noControl(rowOf(p, label), label)
+  for (const label of ['kq/home', 'main/home', 'qa/review']) noControl(rowOf(p, label), label)
+  const reviewButtons = buttonsOf(rowOf(p, 'kq/review'))
+  assert.equal(reviewButtons.length, 1, `kq/review: only Free: ${rowText(rowOf(p, 'kq/review'))}`)
+  assert.equal(reviewButtons[0].text, 'Free')
+  assert.equal(reviewButtons[0].props.variant, 'ghost', 'Free button is quiet (variant="ghost")')
   assert.equal(p.find({ type: 'Button', text: 'Open chat' }), null)
+})
+
+// ------------------------------------------------------------ Free button on held named-chat rows (free-chat-name, 2026-12-31)
+
+function freeButton(p: any, label: string) {
+  const buttons = buttonsOf(rowOf(p, label)).filter((e) => e.text === 'Free')
+  assert.equal(buttons.length, 1, `${label}: one Free button in the row: ${rowText(rowOf(p, label))}`)
+  return buttons[0]
+}
+
+test('Free button: pressing Free on kq/review (press true) sends action free with mailbox and chat (not open), refreshes state, and shows result in footer note', async () => {
+  const answer = `Freed kq/review from chat ${OWN_S}.`
+  let current: State = copy(PRESS)
+  const host = mockHost({
+    requests: {
+      state: () => copy(current),
+      change: () => {
+        current = {
+          ...current,
+          mailboxes: (current.mailboxes as any[]).filter((m) => !(m.bot === 'kq' && m.name === 'review')),
+        }
+        return { status: 'freed', text: answer, state: copy(current) }
+      },
+    },
+  })
+  const p = await mount(panel, { host })
+  const btn = freeButton(p, 'kq/review')
+  assert.equal(btn.props.variant, 'ghost', 'Free is styled quietly (variant="ghost")')
+  await p.press(btn)
+  await p.settled()
+  assert.deepEqual(changes(p), [{ action: 'free', mailbox: 'kq/review', chat: OWN_S }])
+  const text = drawn(p)
+  assert.ok(text.includes(answer), `footer note shows result: ${text}`)
+  assert.ok(!text.includes(OWN_S) || text.includes(answer), 'state refreshed')
+  assert.equal(p.find({ type: 'Button', text: 'Free' }), null, 'no Free button left once kq/review is removed')
+})
+
+test('Free button: pressing Free on kq/review (press false) sends action free with mailbox and chat, and shows stale-holder refusal + refreshed holder', async () => {
+  const OWN2_S = 'c0ffee00-0000-4000-8000-000000000009'
+  const answer = 'nothing was changed: another chat now holds kq/review; the panel now shows who holds it'
+  const off = { ...copy(PRESS), mailboxes: (PRESS.mailboxes as any[]).map((m) => ({ ...m, press: false })) }
+  let current: State = copy(off)
+  const host = mockHost({
+    requests: {
+      state: () => copy(current),
+      change: () => {
+        current = {
+          ...current,
+          mailboxes: (current.mailboxes as any[]).map((m) =>
+            m.bot === 'kq' && m.name === 'review' ? { ...m, chat: OWN2_S, title: 'New review chat' } : m,
+          ),
+        }
+        return { status: 'refused', text: answer, state: copy(current) }
+      },
+    },
+  })
+  const p = await mount(panel, { host })
+  await p.press(freeButton(p, 'kq/review'))
+  await p.settled()
+  assert.deepEqual(changes(p), [{ action: 'free', mailbox: 'kq/review', chat: OWN_S }])
+  const text = drawn(p)
+  assert.ok(text.includes(answer), `footer note shows refusal: ${text}`)
+  assert.ok(text.includes(OWN2_S), `refreshed state shows new holder OWN2_S: ${text}`)
+  assert.ok(text.includes('New review chat'), `refreshed title shown: ${text}`)
+  assert.ok(!text.includes(OWN_S), `stale holder OWN_S replaced: ${text}`)
 })

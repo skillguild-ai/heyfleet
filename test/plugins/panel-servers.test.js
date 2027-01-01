@@ -202,19 +202,20 @@ test('panel_state: no parameters, for the page alone, read only', async () => {
   assert.equal(d.annotations?.readOnlyHint, true);
 });
 
-test('panel_change: action add, remove, jobs or open, with code, address, start and mailbox; for the page alone; not read only; no action takes, gives or moves a name', async () => {
+test('panel_change: action add, remove, jobs, open or free, with code, address, start, mailbox and chat; for the page alone; not read only; no action takes, gives or moves a name', async () => {
   const { PANEL_TOOL_DEFINITIONS } = await loadPanel();
   const d = PANEL_TOOL_DEFINITIONS.find((x) => x.name === 'panel_change');
   const p = d.inputSchema.properties;
-  assert.deepEqual([...p.action.enum].sort(), ['add', 'jobs', 'open', 'remove']);
+  assert.deepEqual([...p.action.enum].sort(), ['add', 'free', 'jobs', 'open', 'remove']);
   assert.equal(p.code.type, 'string');
   assert.equal(p.address.type, 'string');
   assert.deepEqual([...p.start.enum].sort(), ['ask', 'at-once']);
   assert.equal(p.mailbox.type, 'string');
+  assert.equal(p.chat.type, 'string');
   assert.deepEqual(d._meta?.ui?.visibility, ['app']);
   assert.notEqual(d.annotations?.readOnlyHint, true);
   for (const word of ['whoami', 'take', 'give', 'move', 'name']) assert.ok(!p.action.enum.includes(word), word);
-  assert.ok(!Object.hasOwn(p, 'name') && !Object.hasOwn(p, 'bot') && !Object.hasOwn(p, 'chat'), 'no parameter names a name');
+  assert.ok(!Object.hasOwn(p, 'name') && !Object.hasOwn(p, 'bot'), 'no parameter takes, gives or moves a name');
 });
 
 // ============================================================ which servers list them, before setup
