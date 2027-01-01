@@ -12,6 +12,12 @@
 // interface only, before implementation. Zero real-time verdicts: child
 // interactions use explicit file/IPC events, deterministic fake app-server
 // scripts that trap SIGTERM (proving SIGKILL), and injected stubs.
+//
+// No real time decides a result here (2027-01-01). A real child whose test is
+// not about the hard timeout gets a `later` that never fires. A fake that the
+// code under test is to kill stays alive after its pipes are closed, until the
+// SIGKILL; where it is let go of in any other way, the test ends it, so that a
+// broken kill fails on an assertion instead of hanging.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,12 +28,19 @@ import { PassThrough } from 'node:stream';
 import { spawn as realSpawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as waker from '../../../plugins/codex/scripts/waker.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch, sleep } from '../../core/helpers/procs.js';
 import { pluginDir, scriptsDir } from './helpers.js';
 
 const BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const WAKER_URL = pathToFileURL(path.join(scriptsDir, 'waker.js')).href;
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
+// A deadline that only a stalled child reaches: the test's own limit stops the
+// test first, and such a run has no result.
+const NO_DEADLINE_MS = 10 * posixOnly.timeout;
+// A `later` for codexDequeue whose hard timeout never fires.
+const noDeadline = () => () => {};
+// The exit code of a 'flood' fake whose whole flood was read.
+const FLOOD_READ_CODE = 3;
 
 const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
 
@@ -51,6 +64,50 @@ function controlledLater() {
       entry.fn();
     },
   };
+}
+
+// Waits until the fake has reached a phase. It has no deadline of its own: it
+// gives up when codexDequeue settles first, and a stall is stopped by the
+// test's own limit, which gives no result (2027-01-01).
+async function untilPhase(t, pending, reached, what) {
+  let early;
+  const note = (value) => { early = { value }; };
+  pending.then(note, note);
+  while (!reached()) {
+    assert.equal(early, undefined, `${what}: codexDequeue settled first: ${String(early?.value)}`);
+    t.signal.throwIfAborted();
+    await sleep(10);
+  }
+}
+
+// The code under test gives a child up by closing its pipes and sending
+// SIGKILL. Returns expectSigkill(), which a test calls where the code under
+// test gets its reason to give the child up; closing a pipe before its clean
+// end, or sending another signal, calls it too. If no SIGKILL was sent by the
+// next turn, it ends the child with SIGHUP, which no test takes for the SIGKILL
+// it expects: a broken kill then fails on an assertion instead of hanging.
+// Events decide this, no timer (2027-01-01).
+// Self-contained: its source is also put into the isolated scripts.
+function watchKill(child) {
+  const kill = child.kill.bind(child);
+  let sentSigkill = false;
+  const expectSigkill = () => setImmediate(() => {
+    if (!sentSigkill && child.exitCode === null && child.signalCode === null) kill('SIGHUP');
+  });
+  child.kill = (signal) => {
+    if (signal === 'SIGKILL') sentSigkill = true;
+    else expectSigkill();
+    return kill(signal);
+  };
+  for (const [pipe, ended] of [[child.stdin, 'writableEnded'], [child.stdout, 'readableEnded']]) {
+    if (!pipe) continue;
+    const destroy = pipe.destroy.bind(pipe);
+    pipe.destroy = (...args) => {
+      if (!pipe[ended]) expectSigkill();
+      return destroy(...args);
+    };
+  }
+  return expectSigkill;
 }
 
 // Runs an isolated ESM Node subprocess so any late unhandled 'error' event or
@@ -219,18 +276,14 @@ rl.on('line', (line) => {
     }
     if (MODE === 'flood') {
       keepAlive = setInterval(() => {}, 60_000);
-      const chunk = 'x'.repeat(65536);
-      let written = 0;
-      const pump = () => {
-        while (written < 16 * 1024 * 1024) {
-          written += chunk.length;
-          if (!process.stdout.write(chunk)) {
-            process.stdout.once('drain', pump);
-            return;
-          }
-        }
-      };
-      pump();
+      // The parent closes the pipe in mid-flood: the write fails, and the fake
+      // stays alive for the parent's SIGKILL.
+      process.stdout.on('error', () => {});
+      // Far more than the parent may take. The write succeeds only when the
+      // parent reads nearly all of it, and the fake then ends by itself.
+      process.stdout.write('x'.repeat(16 * 1024 * 1024), (error) => {
+        if (!error) process.exit(${FLOOD_READ_CODE});
+      });
       return;
     }
     if (EMIT_NOTIFICATIONS) {
@@ -270,6 +323,9 @@ rl.on('line', (line) => {
       send({ jsonrpc: '2.0', method: 'thread/queue/changed', params: { threadId: msg.params?.threadId } });
     }
     send({ jsonrpc: '2.0', id: msg.id, result: { deleted: DELETED } });
+    // 'hang-after-init' stays alive for a SIGKILL. Sent a delete all the same,
+    // it ends here, so that a parent that did not stop still settles.
+    if (MODE === 'hang-after-init') process.exit(0);
   }
 });
 
@@ -284,8 +340,9 @@ rl.on('close', () => {
   return { file, dir, pidFile, spawnedFile, readyFile, sigtermFile, receivedFile, envFile };
 }
 
-// Wraps realSpawn to record spawn arguments and child exit code/signal.
-function spyRealSpawn() {
+// Wraps realSpawn to record spawn arguments and child exit code/signal. A child
+// still running when the test ends is killed and waited for.
+function spyRealSpawn(s, onSpawn = () => {}) {
   const spawns = [];
   const spawn = (file, args, opts) => {
     const child = realSpawn(file, args, opts);
@@ -296,7 +353,15 @@ function spyRealSpawn() {
         resolve(entry.exit);
       });
     });
+    const kill = child.kill.bind(child);
+    s.onCleanup(async () => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      kill('SIGKILL');
+      await entry.exited;
+    });
+    entry.expectSigkill = watchKill(child);
     spawns.push(entry);
+    onSpawn(entry);
     return child;
   };
   return { spawns, spawn };
@@ -366,9 +431,9 @@ test('codexQueue with a real fake bundled codex binary parses matching ID and fa
   const unmatched = fakeQueueCodex(s, 'unmatched', { stdout: 'queued ok\n' });
   const wrongThread = fakeQueueCodex(s, 'wrong-thread', { stdout: 'Queued message sub-real-88 for thread 019b3a51-other.\n' });
 
-  assert.deepEqual(await waker.codexQueue(matched.file, { timeoutMs: 10_000 })(chat, 'm'), { ok: true, queueId: 'sub-real-77' });
-  assert.strictEqual(await waker.codexQueue(unmatched.file, { timeoutMs: 10_000 })(chat, 'm'), true);
-  assert.strictEqual(await waker.codexQueue(wrongThread.file, { timeoutMs: 10_000 })(chat, 'm'), true);
+  assert.deepEqual(await waker.codexQueue(matched.file, { timeoutMs: NO_DEADLINE_MS })(chat, 'm'), { ok: true, queueId: 'sub-real-77' });
+  assert.strictEqual(await waker.codexQueue(unmatched.file, { timeoutMs: NO_DEADLINE_MS })(chat, 'm'), true);
+  assert.strictEqual(await waker.codexQueue(wrongThread.file, { timeoutMs: NO_DEADLINE_MS })(chat, 'm'), true);
 });
 
 // ============================================================ codexDequeue: bundled-binary guard
@@ -425,7 +490,7 @@ test('codexDequeue local daemon socket guard resolves CODEX_HOME consistently (r
   const sockPath = path.join(sockDir, 'app-server-control.sock');
   fs.writeFileSync(sockPath, '');
   {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, {
       spawn: spy.spawn,
       env: { CODEX_HOME: relName },
@@ -440,7 +505,7 @@ test('codexDequeue local daemon socket guard resolves CODEX_HOME consistently (r
   fs.unlinkSync(sockPath);
   fs.symlinkSync(path.join(s.dir, 'nonexistent-target'), sockPath);
   {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, {
       spawn: spy.spawn,
       env: { CODEX_HOME: relName },
@@ -453,12 +518,13 @@ test('codexDequeue local daemon socket guard resolves CODEX_HOME consistently (r
   // 3. Once socket is removed, same relative CODEX_HOME spawns child with ABSOLUTE CODEX_HOME.
   fs.unlinkSync(sockPath);
   {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, {
       spawn: spy.spawn,
       env: { CODEX_HOME: relName },
       cwd: workDir,
       home: path.join(s.dir, 'unused-home'),
+      later: noDeadline,
     });
     assert.strictEqual(await dequeue('chat-1', 'sub-rel-ok'), true, 'absent socket allows spawn');
     assert.equal(spy.spawns.length, 1, 'spawned once');
@@ -474,31 +540,31 @@ test('codexDequeue local daemon socket guard resolves CODEX_HOME consistently (r
   const homeSock = path.join(homeSockDir, 'app-server-control.sock');
   fs.writeFileSync(homeSock, '');
   for (const [label, env] of [['empty CODEX_HOME', { CODEX_HOME: '' }], ['unset CODEX_HOME', {}]]) {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env, home: fakeHome, cwd: workDir });
     assert.strictEqual(await dequeue('chat-1', 'sub-home-1'), false, `${label}: socket under <home>/.codex skips`);
     assert.equal(spy.spawns.length, 0, `${label}: zero spawns`);
   }
   fs.unlinkSync(homeSock);
   {
-    const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: '' }, home: fakeHome, cwd: workDir });
+    const spy = spyRealSpawn(s);
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: '' }, home: fakeHome, cwd: workDir, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-home-ok'), true, 'empty CODEX_HOME with no socket spawns');
     assert.equal(spy.spawns.length, 1);
   }
 
   // 5. Non-ENOENT/ENOTDIR lstat error fails closed; ENOTDIR allows spawn.
   for (const code of ['EACCES', 'EIO', 'EPERM']) {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const lstat = () => { throw Object.assign(new Error(code), { code }); };
     const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: resolvedRel }, lstat });
     assert.strictEqual(await dequeue('chat-1', 'sub-err'), false, `lstat ${code} fails closed`);
     assert.equal(spy.spawns.length, 0, `lstat ${code}: zero spawns`);
   }
   {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const lstat = () => { throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' }); };
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: resolvedRel }, lstat });
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: resolvedRel }, lstat, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-enotdir'), true, 'lstat ENOTDIR treated as absent socket');
     assert.equal(spy.spawns.length, 1);
   }
@@ -519,7 +585,7 @@ test('codexDequeue skips spawning when signal is already aborted or stillHeld() 
   {
     const ac = new AbortController();
     ac.abort();
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome } });
     assert.strictEqual(await dequeue('chat-1', 'sub-1', { signal: ac.signal, stillHeld: () => true }), false);
     assert.equal(spy.spawns.length, 0, 'pre-aborted signal spawns nothing');
@@ -527,7 +593,7 @@ test('codexDequeue skips spawning when signal is already aborted or stillHeld() 
 
   // stillHeld() === false before spawn
   {
-    const spy = spyRealSpawn();
+    const spy = spyRealSpawn(s);
     const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome } });
     assert.strictEqual(await dequeue('chat-1', 'sub-1', { stillHeld: () => false }), false);
     assert.equal(spy.spawns.length, 0, 'stillHeld false before spawn spawns nothing');
@@ -535,8 +601,8 @@ test('codexDequeue skips spawning when signal is already aborted or stillHeld() 
 
   // Contrast: held & not aborted spawns and succeeds
   {
-    const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome } });
+    const spy = spyRealSpawn(s);
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-1', { stillHeld: () => true }), true);
     assert.equal(spy.spawns.length, 1, 'held and active spawns once');
   }
@@ -559,11 +625,11 @@ test('codexDequeue spawns bundled app-server safely (no shell, plugin cwd, exper
   const statBefore = fs.statSync(queueDb);
 
   const srv = fakeAppServer(s, 'ok', { mode: 'ok', deleted: true, emitNotifications: true });
-  const spy = spyRealSpawn();
+  const spy = spyRealSpawn(s);
   const dequeue = waker.codexDequeue(srv.file, {
     spawn: spy.spawn,
     env: { CODEX_HOME: codexHome },
-    timeoutMs: 10_000,
+    later: noDeadline,
   });
 
   const chat = '019b3a51-happy-chat';
@@ -608,20 +674,22 @@ test('codexDequeue rechecks stillHeld() synchronously after initialize reply and
   const s = scratch(t, 'codex-dequeue-recheck-');
   const codexHome = path.join(s.dir, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
-  const srv = fakeAppServer(s, 'recheck-after-init', { mode: 'ok', deleted: true });
-  const spy = spyRealSpawn();
+  // The fake does not end when its stdin closes: only the SIGKILL ends it.
+  const srv = fakeAppServer(s, 'recheck-after-init', { mode: 'hang-after-init', deleted: true });
+  const spy = spyRealSpawn(s);
 
   // Call 1 (pre-spawn) -> true; Call 2 (after initialize reply, before delete) -> false.
   let checks = 0;
   const stillHeld = () => {
     checks += 1;
+    if (checks > 1) spy.spawns[0].expectSigkill();
     return checks === 1;
   };
 
   const dequeue = waker.codexDequeue(srv.file, {
     spawn: spy.spawn,
     env: { CODEX_HOME: codexHome },
-    timeoutMs: 10_000,
+    later: noDeadline,
   });
 
   assert.strictEqual(await dequeue('chat-1', 'sub-recheck', { stillHeld }), false, 'resolves false on lease loss after initialize');
@@ -640,7 +708,7 @@ test('codexDequeue aborts an in-flight initialize on signal abort, kills with SI
   const codexHome = path.join(s.dir, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
   const srv = fakeAppServer(s, 'hang-init', { mode: 'hang-on-initialize' });
-  const spy = spyRealSpawn();
+  const spy = spyRealSpawn(s);
   const timers = controlledLater();
   const ac = new AbortController();
 
@@ -651,11 +719,12 @@ test('codexDequeue aborts an in-flight initialize on signal abort, kills with SI
   });
   const pending = dequeue('chat-1', 'sub-abort-init', { signal: ac.signal, stillHeld: () => true });
 
-  await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
+  await untilPhase(t, pending, () => fs.existsSync(srv.readyFile), 'fake app-server to receive initialize');
   assert.equal(timers.scheduled.length, 1, 'codexDequeue schedules its deadline via later');
   assert.equal(timers.scheduled[0].ms, 5000, 'default timeoutMs is 5000');
   assert.equal(timers.scheduled[0].cancelled, false, 'timer active before abort');
   ac.abort();
+  spy.spawns[0].expectSigkill();
 
   assert.strictEqual(await pending, false, 'resolves false on abort');
   assert.equal(timers.scheduled[0].fired, false, 'aborted before timer fired');
@@ -680,8 +749,8 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
 
   await t.test('{ deleted: false }', async () => {
     const srv = fakeAppServer(s, 'deleted-false', { mode: 'ok', deleted: false });
-    const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const spy = spyRealSpawn(s);
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-false'), false);
     assert.ok(spy.spawns[0].exit !== null, 'reaped');
     assert.equal(pidAlive(readPid(srv.pidFile)), false);
@@ -689,8 +758,10 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
 
   await t.test('JSON-RPC -32600 unsupported error', async () => {
     const srv = fakeAppServer(s, 'unsupported', { mode: 'unsupported-rpc' });
-    const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const spy = spyRealSpawn(s, (entry) => entry.child.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('"error"')) entry.expectSigkill();
+    }));
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-32600'), false);
     assert.ok(spy.spawns[0].exit !== null, 'reaped');
     assert.equal(pidAlive(readPid(srv.pidFile)), false);
@@ -698,15 +769,16 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
 
   await t.test('spawn error (missing bundled binary)', async () => {
     const missing = path.join(s.dir, 'missing', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'codex');
-    const dequeue = waker.codexDequeue(missing, { env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const dequeue = waker.codexDequeue(missing, { env: { CODEX_HOME: codexHome }, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-missing'), false);
   });
 
   await t.test('malformed stdout (exit and hanging)', async () => {
     for (const mode of ['malformed-exit', 'malformed-hang']) {
       const srv = fakeAppServer(s, mode, { mode });
-      const spy = spyRealSpawn();
-      const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 5000 });
+      // The broken line is the first thing the fake writes.
+      const spy = spyRealSpawn(s, (entry) => entry.child.stdout.once('data', entry.expectSigkill));
+      const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
       assert.strictEqual(await dequeue('chat-1', `sub-${mode}`), false, mode);
       assert.ok(spy.spawns[0].exit !== null, `${mode}: reaped`);
       if (mode === 'malformed-hang') assert.equal(spy.spawns[0].exit.signal, 'SIGKILL', 'hanging malformed child killed with SIGKILL');
@@ -716,10 +788,12 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
 
   await t.test('stdout cap overflow kills with SIGKILL and reaps', async () => {
     const srv = fakeAppServer(s, 'flood', { mode: 'flood' });
-    const spy = spyRealSpawn();
-    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 10_000 });
+    const spy = spyRealSpawn(s);
+    // No hard timeout can end this child: only the stdout cap makes the parent
+    // kill it.
+    const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
     assert.strictEqual(await dequeue('chat-1', 'sub-flood'), false);
-    assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'flooding child killed with SIGKILL');
+    assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', `flooding child killed with SIGKILL (exit code ${FLOOD_READ_CODE}: the parent read the whole flood)`);
     assert.equal(pidAlive(readPid(srv.pidFile)), false, 'flooding child reaped');
   });
 
@@ -763,18 +837,18 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
     // 2. Real children that exit immediately or right after initialize reply.
     for (const mode of ['exit-immediately', 'exit-after-init']) {
       const srv = fakeAppServer(s, mode, { mode });
-      const spy = spyRealSpawn();
-      const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, timeoutMs: 5000 });
+      const spy = spyRealSpawn(s);
+      const dequeue = waker.codexDequeue(srv.file, { spawn: spy.spawn, env: { CODEX_HOME: codexHome }, later: noDeadline });
       assert.strictEqual(await dequeue('chat-1', `sub-${mode}`), false, mode);
       assert.ok(spy.spawns[0].exit !== null, `${mode}: reaped`);
     }
   });
 
-  await t.test('hard timeout via controlled later checks default 5000 ms and custom timeoutMs, waits for phase event, then kills SIGTERM-trapping child with SIGKILL and reaps', async () => {
+  await t.test('hard timeout via controlled later checks default 5000 ms and custom timeoutMs, waits for phase event, then kills SIGTERM-trapping child with SIGKILL and reaps', async (st) => {
     // 1. hang-on-initialize with timeoutMs omitted -> verifies production default 5000 ms.
     {
       const srv = fakeAppServer(s, 'timeout-hang-on-initialize', { mode: 'hang-on-initialize' });
-      const spy = spyRealSpawn();
+      const spy = spyRealSpawn(s);
       const timers = controlledLater();
       const dequeue = waker.codexDequeue(srv.file, {
         spawn: spy.spawn,
@@ -784,7 +858,7 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
       let settled = false;
       const pending = dequeue('chat-1', 'sub-timeout-init').then((v) => { settled = true; return v; });
 
-      await waitFor(() => fs.existsSync(srv.readyFile), { timeoutMs: 5000, what: 'fake app-server to receive initialize' });
+      await untilPhase(st, pending, () => fs.existsSync(srv.readyFile), 'fake app-server to receive initialize');
       assert.deepEqual(readJsonLines(srv.receivedFile).map((m) => m.method), ['initialize'], 'initialize was received before timeout');
       assert.equal(timers.scheduled.length, 1, 'codexDequeue scheduled one timeout via later');
       assert.equal(timers.scheduled[0].ms, 5000, 'default timeoutMs is 5000 ms');
@@ -793,6 +867,7 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
       assert.equal(pidAlive(pid), true, 'child still alive before deadline fires');
 
       timers.fire(0);
+      spy.spawns[0].expectSigkill();
       assert.strictEqual(await pending, false, 'hang-on-initialize: resolves false on timeout');
       assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'hang-on-initialize: killed with SIGKILL');
       assert.equal(pidAlive(pid), false, 'hang-on-initialize: reaped');
@@ -801,7 +876,7 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
     // 2. hang-on-delete with explicit timeoutMs: 1234 -> waits for thread/queue/delete before firing deadline.
     {
       const srv = fakeAppServer(s, 'timeout-hang-on-delete', { mode: 'hang-on-delete' });
-      const spy = spyRealSpawn();
+      const spy = spyRealSpawn(s);
       const timers = controlledLater();
       const dequeue = waker.codexDequeue(srv.file, {
         spawn: spy.spawn,
@@ -812,9 +887,11 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
       let settled = false;
       const pending = dequeue('chat-1', 'sub-timeout-delete').then((v) => { settled = true; return v; });
 
-      await waitFor(
+      await untilPhase(
+        st,
+        pending,
         () => fs.existsSync(srv.readyFile) && fs.readFileSync(srv.readyFile, 'utf8') === 'delete',
-        { timeoutMs: 5000, what: 'fake app-server to receive thread/queue/delete' },
+        'fake app-server to receive thread/queue/delete',
       );
       assert.deepEqual(
         readJsonLines(srv.receivedFile).map((m) => m.method),
@@ -828,6 +905,7 @@ test('codexDequeue resolves false cleanly (never throws, SIGKILLs and reaps if r
       assert.equal(pidAlive(pid), true, 'child still alive before deadline fires');
 
       timers.fire(0);
+      spy.spawns[0].expectSigkill();
       assert.strictEqual(await pending, false, 'hang-on-delete: resolves false on timeout');
       assert.equal(spy.spawns[0].exit?.signal, 'SIGKILL', 'hang-on-delete: killed with SIGKILL');
       assert.equal(pidAlive(pid), false, 'hang-on-delete: reaped');
@@ -913,7 +991,6 @@ assert.strictEqual(reapedBeforeResolve, true, 'live missing-pipe child reaped be
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn as realSpawn } from 'node:child_process';
-import { performance } from 'node:perf_hooks';
 import * as waker from ${JSON.stringify(WAKER_URL)};
 
 const BIN = ${JSON.stringify(srv.file)};
@@ -921,24 +998,32 @@ const CODEX_HOME = ${JSON.stringify(codexHome)};
 const READY_FILE = ${JSON.stringify(srv.readyFile)};
 const PID_FILE = ${JSON.stringify(srv.pidFile)};
 
+${watchKill}
+
 let spawnedChild = null;
 let exitInfo = null;
+let expectSigkill = null;
 const spawn = (file, args, opts) => {
   const child = realSpawn(file, args, opts);
   spawnedChild = child;
   child.once('exit', (code, signal) => { exitInfo = { code, signal }; });
+  expectSigkill = watchKill(child);
   return child;
 };
 
-const dequeue = waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, timeoutMs: 30_000 });
+// No hard timeout and no deadline on the wait below: a stall is stopped by the
+// test's own limit.
+const dequeue = waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, later: () => () => {} });
 const pending = dequeue('chat-1', 'sub-stdout-err');
 
-const deadline = performance.now() + 5000;
+let early;
+pending.then((value) => { early = { value }; });
 while (!fs.existsSync(READY_FILE)) {
-  if (performance.now() > deadline) throw new Error('child did not reach initialize');
+  assert.equal(early, undefined, 'codexDequeue settled before the child reached initialize');
   await new Promise((r) => setTimeout(r, 10));
 }
 spawnedChild.stdout.emit('error', Object.assign(new Error('stdout EIO'), { code: 'EIO' }));
+expectSigkill();
 
 const ok = await pending;
 assert.strictEqual(ok, false, 'stdout error resolves false');
@@ -981,7 +1066,8 @@ await new Promise((r) => setImmediate(r));
     const s = scratch(st, 'codex-dequeue-sub-stillheld-post-');
     const codexHome = path.join(s.dir, 'codex-home');
     fs.mkdirSync(codexHome, { recursive: true });
-    const srv = fakeAppServer(s, 'stillheld-throw', { mode: 'ok', deleted: true });
+    // The fake does not end when its stdin closes: only the SIGKILL ends it.
+    const srv = fakeAppServer(s, 'stillheld-throw', { mode: 'hang-after-init', deleted: true });
     const res = await runIsolatedScript(s, 'stillheld-post-case', `
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -993,19 +1079,24 @@ const CODEX_HOME = ${JSON.stringify(codexHome)};
 const PID_FILE = ${JSON.stringify(srv.pidFile)};
 const RECEIVED_FILE = ${JSON.stringify(srv.receivedFile)};
 
+${watchKill}
+
 let exitInfo = null;
+let expectSigkill = null;
 const spawn = (file, args, opts) => {
   const child = realSpawn(file, args, opts);
   child.once('exit', (code, signal) => { exitInfo = { code, signal }; });
+  expectSigkill = watchKill(child);
   return child;
 };
 let checks = 0;
 const stillHeld = () => {
   checks += 1;
   if (checks === 1) return true;
+  expectSigkill();
   throw new Error('SQLITE_BUSY during lease recheck');
 };
-const ok = await waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, timeoutMs: 30_000 })('chat-1', 'sub-post-init-throw', { stillHeld });
+const ok = await waker.codexDequeue(BIN, { spawn, env: { CODEX_HOME }, later: () => () => {} })('chat-1', 'sub-post-init-throw', { stillHeld });
 assert.strictEqual(ok, false, 'post-initialize throwing stillHeld resolves false');
 assert.ok(checks >= 2, 'stillHeld called before spawn and after initialize');
 assert.equal(exitInfo?.signal, 'SIGKILL', 'live child killed with SIGKILL');

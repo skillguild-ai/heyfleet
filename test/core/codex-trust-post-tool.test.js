@@ -10,6 +10,10 @@
 // Written from the requirements and public interface before implementation.
 // Never invokes the real `codex` binary: uses an injected fake spawn or fake executable
 // scripts under a scratch `ChatGPT.app/Contents/Resources/codex-cli/` folder.
+//
+// No real time decides a result here (2027-01-01): no test is about the kill
+// deadline, so every real child gets one far beyond the test's own limit, and
+// it never fires first.
 
 process.env.TZ = 'UTC';
 
@@ -25,6 +29,9 @@ import { SKIP, world, sink } from './helpers/setup-fakes.js';
 import { scratch } from './helpers/procs.js';
 
 const T = { timeout: 30_000 };
+// A kill deadline that only a stalled child reaches: the test's own limit
+// stops the test first, and such a run has no result.
+const NO_DEADLINE_MS = 10 * T.timeout;
 
 const HOOK_PRE = 'heyfleet@heyfleet:hooks/hooks.json:pre_tool_use:0:0';
 const HOOK_PROMPT = 'heyfleet@heyfleet:hooks/hooks.json:user_prompt_submit:0:0';
@@ -173,10 +180,13 @@ async function setUpCodex(t) {
   return { w };
 }
 
+// doctor and the CLI with a kill deadline that never fires first.
+const codexDeps = (w, extra = {}) => w.deps({ codexTimeoutMs: NO_DEADLINE_MS, ...extra });
+
 async function cli(w, argv, extra = {}) {
   const stdout = sink();
   const stderr = sink();
-  const code = await main(argv, { stdout, stderr, ...w.deps(extra) });
+  const code = await main(argv, { stdout, stderr, ...codexDeps(w, extra) });
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines };
 }
 
@@ -207,7 +217,7 @@ describe('Req 14: Codex 3-hook trust check (PreToolUse, UserPromptSubmit, PostTo
         { key: HOOK_OTHER, enabled: false, trustStatus: 'modified' },
       ],
     });
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
     assert.equal(d.ok, true, JSON.stringify(d.problems));
     assert.deepEqual(d.problems, []);
     const h = check(d.harnesses[0], 'hooks');
@@ -229,12 +239,12 @@ describe('Req 14: Codex 3-hook trust check (PreToolUse, UserPromptSubmit, PostTo
       ],
     });
 
-    const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+    const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
     assert.equal(res.ok, false, JSON.stringify(res));
     assert.equal(res.status, 'untrusted');
     assertUntrustedThreeGuidance(res.text, 'missing post_tool_use');
 
-    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
     assert.equal(d.ok, false, 'doctor must fail when post_tool_use is missing');
     assert.equal(d.problems.length, 1);
     const h = check(d.harnesses[0], 'hooks');
@@ -246,16 +256,16 @@ describe('Req 14: Codex 3-hook trust check (PreToolUse, UserPromptSubmit, PostTo
     assertUntrustedThreeGuidance(c.out, 'CLI missing post_tool_use');
   });
 
-  test('post_tool_use disabled, untrusted, or modified -> fails checkCodexHooks, doctor, and CLI (exit 1) with 3-hook guidance', T, async (t) => {
-    const cases = [
+  // One test per case here and below, so that no test's limit covers many
+  // process starts: under load their sum alone passed the limit (2027-01-01).
+  describe('post_tool_use disabled, untrusted, or modified -> fails checkCodexHooks, doctor, and CLI (exit 1) with 3-hook guidance', () => {
+    for (const [label, postHook] of [
       ['disabled', { key: HOOK_POST, enabled: false, trustStatus: 'trusted' }],
       ['untrusted', { key: HOOK_POST, enabled: true, trustStatus: 'untrusted' }],
       ['modified', { key: HOOK_POST, enabled: true, trustStatus: 'modified' }],
-    ];
-
-    const { w } = await setUpCodex(t);
-    for (const [label, postHook] of cases) {
-      await t.test(`post_tool_use ${label}`, async () => {
+    ]) {
+      test(`post_tool_use ${label}`, T, async (t) => {
+        const { w } = await setUpCodex(t);
         const fake = makeFakeCodex(w.s, `post-${label}`, {
           hooks: [
             { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
@@ -264,12 +274,12 @@ describe('Req 14: Codex 3-hook trust check (PreToolUse, UserPromptSubmit, PostTo
           ],
         });
 
-        const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+        const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
         assert.equal(res.ok, false, label);
         assert.equal(res.status, 'untrusted', label);
         assertUntrustedThreeGuidance(res.text, `checkCodexHooks ${label}`);
 
-        const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+        const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
         assert.equal(d.ok, false, `doctor ${label}`);
         const h = check(d.harnesses[0], 'hooks');
         assert.equal(h?.ok, false, `doctor hooks ${label}`);
@@ -302,47 +312,43 @@ describe('Req 14: Codex 3-hook trust check (PreToolUse, UserPromptSubmit, PostTo
     ];
     for (const [label, hooks] of cases) {
       const fake = makeFakeCodex(w.s, label.replace(/[^a-z0-9]/gi, '-'), { hooks });
-      const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      const res = await setupMod.checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: NO_DEADLINE_MS });
       assert.equal(res.ok, false, label);
       assert.equal(res.status, 'untrusted', label);
       assertUntrustedThreeGuidance(res.text, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths: [fake.file] }) });
       assert.equal(d.ok, false, label);
       assertUntrustedThreeGuidance(check(d.harnesses[0], 'hooks')?.text, label);
     }
   });
 
-  test('empty selection, unreadable output, or no bundled binary -> ok: true, status: "unknown", text: "not known" without failing doctor', T, async (t) => {
-    const { w } = await setUpCodex(t);
-    const emptyFake = makeFakeCodex(w.s, 'empty', { hooks: [] });
-    const otherOnlyFake = makeFakeCodex(w.s, 'other-only', {
-      hooks: [{ key: HOOK_OTHER, enabled: true, trustStatus: 'trusted' }],
-    });
-    const brokenFake = makeFakeCodex(w.s, 'broken', { brokenJson: '{not json\n' });
+  describe('empty selection, unreadable output, or no bundled binary -> ok: true, status: "unknown", text: "not known" without failing doctor', () => {
+    for (const [label, config] of [
+      ['empty hooks list', { hooks: [] }],
+      ['only unrelated plugin hooks', { hooks: [{ key: HOOK_OTHER, enabled: true, trustStatus: 'trusted' }] }],
+      ['unreadable output', { brokenJson: '{not json\n' }],
+      ['no bundled binary', null],
+    ]) {
+      test(label, T, async (t) => {
+        const { w } = await setUpCodex(t);
+        const codexPaths = config === null ? [] : [makeFakeCodex(w.s, 'unknown', config).file];
 
-    const cases = [
-      ['empty hooks list', [emptyFake.file]],
-      ['only unrelated plugin hooks', [otherOnlyFake.file]],
-      ['unreadable output', [brokenFake.file]],
-      ['no bundled binary', []],
-    ];
+        const res = await setupMod.checkCodexHooks({ codexPaths, cwd: w.home, timeoutMs: NO_DEADLINE_MS });
+        assert.equal(res.ok, true, `${label}: ${JSON.stringify(res)}`);
+        assert.equal(res.status, 'unknown', label);
+        assert.equal(res.text, UNKNOWN_TEXT, label);
 
-    for (const [label, codexPaths] of cases) {
-      const res = await setupMod.checkCodexHooks({ codexPaths, cwd: w.home, timeoutMs: 2000 });
-      assert.equal(res.ok, true, `${label}: ${JSON.stringify(res)}`);
-      assert.equal(res.status, 'unknown', label);
-      assert.equal(res.text, UNKNOWN_TEXT, label);
+        const d = await setupMod.doctor({ harness: 'codex', ...codexDeps(w, { codexPaths }) });
+        assert.equal(d.ok, true, `${label}: ${JSON.stringify(d.problems)}`);
+        const h = check(d.harnesses[0], 'hooks');
+        assert.equal(h?.ok, true, label);
+        assert.equal(h?.text, UNKNOWN_TEXT, label);
 
-      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths }) });
-      assert.equal(d.ok, true, `${label}: ${JSON.stringify(d.problems)}`);
-      const h = check(d.harnesses[0], 'hooks');
-      assert.equal(h?.ok, true, label);
-      assert.equal(h?.text, UNKNOWN_TEXT, label);
-
-      const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths });
-      assert.equal(c.code, 0, `${label}: ${c.out}`);
-      assert.ok(c.outLines.some((l) => l.includes('hooks: not known')), `${label}: ${c.out}`);
+        const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths });
+        assert.equal(c.code, 0, `${label}: ${c.out}`);
+        assert.ok(c.outLines.some((l) => l.includes('hooks: not known')), `${label}: ${c.out}`);
+      });
     }
   });
 });
