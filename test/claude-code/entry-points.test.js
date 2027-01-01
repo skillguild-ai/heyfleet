@@ -177,7 +177,11 @@ test('scripts/waiter.js on: a notice makes it write the hint to stderr and exit 
   assertNoBody(r.stdout + r.stderr, db.bodies());
 });
 
-test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and nothing claimed', T, async (t) => {
+// Windows ends a process hard on child.kill, so the waiter's signal handler
+// never runs there (2027-01-01).
+const SIGNALS = { ...T, skip: process.platform === 'win32' ? 'POSIX SIGTERM/SIGKILL signal trapping' : false };
+
+test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and nothing claimed', SIGNALS, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-sig');
   await db.put({ bot: 'reviewer' }); // for no chat here: every notice for this one would wake it
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {

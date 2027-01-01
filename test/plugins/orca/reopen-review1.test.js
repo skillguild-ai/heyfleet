@@ -14,8 +14,8 @@
 // screen()" is the screen() call made with the new attempt in the store and
 // before the open. The bin/reopen.js helpers are loaded in a child process
 // with a scratch HOME and no PATH, as in worker-reopen.test.js; they run only
-// /bin/echo, /bin/sh and /bin/sleep, with a sleep time unique to this run, and
-// every such process left is killed when the test ends.
+// this Node, /bin/echo, /bin/sh and /bin/sleep, with a sleep time unique to
+// this run, and every such process left is killed when the test ends.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -251,7 +251,11 @@ test('screen() throws after the attempt is written, with an older attempt: the k
   await failsBeforeOpen(t, 'screen', { earlier: JSON.stringify({ at: T0 - 2 * HOUR }) });
 });
 
-test('the records folder cannot be read at the last check: nothing opened, the attempt removed', T, async (t) => {
+// Windows ignores mode 000 on a folder, so the records stay readable there
+// (2027-01-01).
+const MODES_BIND = { ...T, skip: process.platform === 'win32' ? 'needs a user that file modes bind (not root, not Windows)' : false };
+
+test('the records folder cannot be read at the last check: nothing opened, the attempt removed', MODES_BIND, async (t) => {
   const { w, kq } = kqWorld(t);
   const dir = path.dirname(kq.file);
   const hit = insideLast(w, 'screen', kq.local, () => fs.chmodSync(dir, 0o000));
@@ -377,9 +381,14 @@ process.exit(0);
 }
 
 test('runTool runs the file with its arguments and no shell, and resolves its standard output', T, async (t) => {
+  // This Node prints the arguments, since Windows has no /bin/echo
+  // (2027-01-01). It joins them with spaces only when four arrive, so that a
+  // split "a b" shows too.
+  const print = "const a = process.argv.slice(1); process.stdout.write((a.length === 4 ? a.join(' ') : JSON.stringify(a)) + '\\n')";
+  const args = ['-e', print, 'hello', '$HOME;', '`x`', 'a b'];
   const out = await inChild(t, `
     if (typeof m.runTool !== 'function') return 'no runTool export';
-    return tools.settle(m.runTool('/bin/echo', ['hello', '$HOME;', '\`x\`', 'a b']));
+    return tools.settle(m.runTool(process.execPath, ${JSON.stringify(args)}));
   `);
   assert.deepEqual(out, { ok: true, value: 'hello $HOME; `x` a b\n' });
 });
@@ -395,7 +404,11 @@ test('runTool rejects on a non-zero exit and on a spawn error', T, async (t) => 
   assert.deepEqual(out, [false, false]);
 });
 
-test('runTool at its time limit kills the process and rejects soon, also one that ignores SIGTERM', T, async (t) => {
+// The two tests below watch their processes with /usr/bin/pgrep, which Windows
+// does not have (2027-01-01).
+const WITH_PGREP = { ...T, skip: process.platform === 'win32' ? 'needs POSIX /usr/bin/pgrep' : false };
+
+test('runTool at its time limit kills the process and rejects soon, also one that ignores SIGTERM', WITH_PGREP, async (t) => {
   requireProcessList({ tool: 'pgrep' });
   const plain = tag();
   const stubborn = tag();
@@ -419,7 +432,7 @@ test('runTool at its time limit kills the process and rejects soon, also one tha
   assert.deepEqual([...pids(`sleep ${plain}`), ...pids(`sleep ${stubborn}`)], [], 'none left after the child ended');
 });
 
-test('killTools kills every process runTool started that still runs, returns how many, and their promises reject', T, async (t) => {
+test('killTools kills every process runTool started that still runs, returns how many, and their promises reject', WITH_PGREP, async (t) => {
   requireProcessList({ tool: 'pgrep' });
   const one = tag();
   const two = tag();

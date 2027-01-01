@@ -42,6 +42,9 @@ import {
 } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
+// The send takes only paths that start with "/" and types a POSIX shell line,
+// so on Windows it fails before any terminal is opened (2027-01-01).
+const posixSend = { skip: process.platform === 'win32' ? 'the Orca plugin\'s send runs in a POSIX shell' : false, timeout: 30_000 };
 const TEXT = 'done, see PR #103';
 const NOW = T0 + 5 * 60_000;
 const OK = (id = 'msg-103') => JSON.stringify({ ok: true, result: { messageId: id } }) + '\n';
@@ -94,7 +97,7 @@ function world(t, orcaOptions = {}) {
 
 // ------------------------------------------------------------ 1. stalled openTerminal
 
-test('openTerminal never answers: resolves uncertain by timeoutMs, skips closeTerminal, cleans dir, and ignores a later rejection', { timeout: 30_000 }, async (t) => {
+test('openTerminal never answers: resolves uncertain by timeoutMs, skips closeTerminal, cleans dir, and ignores a later rejection', posixSend, async (t) => {
   const w = world(t, { stdout: OK('unused'), code: 0 });
   const unhandled = trackUnhandled(t);
   const open = deferred();
@@ -133,7 +136,7 @@ test('openTerminal never answers: resolves uncertain by timeoutMs, skips closeTe
 
 // ------------------------------------------------------------ 2. prompt openTerminal rejection
 
-test('openTerminal rejecting promptly before timeoutMs still resolves failed and cleans dir', { timeout: 30_000 }, async (t) => {
+test('openTerminal rejecting promptly before timeoutMs still resolves failed and cleans dir', posixSend, async (t) => {
   const w = world(t, { stdout: OK('unused'), code: 0 });
   const openCalls = [];
   const closed = [];
@@ -364,7 +367,7 @@ test('wakeDue with real deliverMail: stalled openTerminal for kq stays uncertain
 
 // ------------------------------------------------------------ 7. late openTerminal closes terminal
 
-test('late openTerminal resolving with a terminalId after timeoutMs closes that terminal once without blocking', { timeout: 30_000 }, async (t) => {
+test('late openTerminal resolving with a terminalId after timeoutMs closes that terminal once without blocking', posixSend, async (t) => {
   const w = world(t, { stdout: OK('unused'), code: 0 });
   const unhandled = trackUnhandled(t);
   const open = deferred();
@@ -404,7 +407,7 @@ test('late openTerminal resolving with a terminalId after timeoutMs closes that 
 
 // ------------------------------------------------------------ 8. late openTerminal close errors
 
-test('late openTerminal closeTerminal async rejection and sync throw cause no unhandled rejection', { timeout: 30_000 }, async (t) => {
+test('late openTerminal closeTerminal async rejection and sync throw cause no unhandled rejection', posixSend, async (t) => {
   const cases = [
     ['async rejection', () => Promise.reject(new Error('late async close failure'))],
     ['sync throw', () => { throw new Error('late sync close failure'); }],
@@ -451,7 +454,7 @@ test('late openTerminal closeTerminal async rejection and sync throw cause no un
 
 // ------------------------------------------------------------ 9. late openTerminal without terminalId
 
-test('late openTerminal resolving without a non-empty terminalId never calls closeTerminal', { timeout: 30_000 }, async (t) => {
+test('late openTerminal resolving without a non-empty terminalId never calls closeTerminal', posixSend, async (t) => {
   const cases = [
     ['{ terminalId: null }', { terminalId: null }],
     ['{}', {}],
@@ -641,7 +644,7 @@ test('shell starting after timeoutMs never runs the send and leaves nothing in d
 
 // ------------------------------------------------------------ 13. exact timeoutMs bound via mock timers
 
-test('openTerminal is bounded by timeoutMs itself, not longer (deterministic mock timers)', { timeout: 30_000 }, async (t) => {
+test('openTerminal is bounded by timeoutMs itself, not longer (deterministic mock timers)', posixSend, async (t) => {
   const w = world(t, { stdout: OK('unused'), code: 0 });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const flush = () => new Promise((resolve) => setImmediate(resolve));
