@@ -514,6 +514,28 @@ test('claudeEnv drops ORCA_, CLAUDE and ANTHROPIC_ variables, keeps the rest, an
   assert.deepEqual(leaked, [], 'nothing of the caller with ORCA_, CLAUDE or ANTHROPIC_ reaches the child from process.env');
 });
 
+// Windows spells the search path `Path`, and a plain copy of process.env has no
+// `PATH` there. Made-up parents show on any system that the helper gives it as
+// `PATH` (2027-01-01).
+test('claudeEnv gives a search path spelled in another case as PATH, and leaves a parent with PATH or with none as it is', async (t) => {
+  const s = scratch(t, 'issue141-env-path-');
+  const { claudeEnv } = await import(pathToFileURL(HELPER).href);
+  const set = {
+    CLAUDE_CONFIG_DIR: path.join(s.dir, 'claude-config'),
+    HOME: path.join(s.dir, 'claude-home'),
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  };
+
+  assert.deepEqual(claudeEnv(s.dir, { PATH: '/usr/bin', Path: '/other' }), { PATH: '/usr/bin', Path: '/other', ...set }, 'a parent with PATH is kept as it is');
+  assert.deepEqual(claudeEnv(s.dir, { PATHEXT: '.EXE', LANG: 'C' }), { PATHEXT: '.EXE', LANG: 'C', ...set }, 'a parent with no search path gets no PATH');
+
+  for (const spelling of ['Path', 'path']) {
+    const parent = { [spelling]: '/guard/bin:/usr/bin', PATHEXT: '.EXE' };
+    assert.deepEqual(claudeEnv(s.dir, parent), { PATH: '/guard/bin:/usr/bin', PATHEXT: '.EXE', ...set }, `a parent's ${spelling} is given as PATH, and only as PATH`);
+    assert.deepEqual(parent, { [spelling]: '/guard/bin:/usr/bin', PATHEXT: '.EXE' }, 'claudeEnv leaves the parent as it was');
+  }
+});
+
 const FAKE = { skip: process.platform === 'win32' ? 'the fake claude is a shell script' : false };
 
 // The marker variables of the made-up caller, which must not reach claude,

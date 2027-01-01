@@ -313,7 +313,11 @@ async function untilArmedOrOut(w, run, what) {
   assert.equal(run.proc.signalCode, null, `${what}: the waiter is still running, not stopped by ${run.proc.signalCode} (stderr: ${run.stderr})`);
 }
 
-test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
+// Windows ends a process hard on child.kill, so the waiter's signal handler
+// never runs there (2027-01-01).
+const SIGNALS = { ...T, skip: process.platform === 'win32' ? 'POSIX SIGTERM/SIGKILL signal trapping' : false };
+
+test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', SIGNALS, async (t) => {
   const w = world(t);
   w.hold('chat-1', 'kq');
   const before = Date.now();

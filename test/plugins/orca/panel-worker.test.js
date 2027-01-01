@@ -73,6 +73,9 @@ function markedNode(dir) {
 
 // ------------------------------------------------------------ panelHandlers
 
+// Windows cannot start the #!/bin/sh file that markedNode writes (2027-01-01).
+const MARKED = { ...T, skip: process.platform === 'win32' ? 'the marked Node is a shell script' : false };
+
 test('panelHandlers: without node-path, state and change answer { setup: false } and run nothing', T, async (t) => {
   const { home } = tempHome(t, 'orca-panel-w-none-');
   const { panelHandlers } = await loadWorker();
@@ -89,7 +92,7 @@ test('panelHandlers: without node-path, state and change answer { setup: false }
   assert.deepEqual(spawned, []);
 });
 
-test('panelHandlers: state runs the panel script on the Node of node-path, with HOME the given home, and resolves with its answer', T, async (t) => {
+test('panelHandlers: state runs the panel script on the Node of node-path, with HOME the given home, and resolves with its answer', MARKED, async (t) => {
   const { s, home } = tempHome(t, 'orca-panel-w-echo-');
   writeNodePath(home, markedNode(s.dir));
   const { panelHandlers } = await loadWorker();
@@ -100,7 +103,7 @@ test('panelHandlers: state runs the panel script on the Node of node-path, with 
   assert.equal(out.echo?.op, 'state');
 });
 
-test('panelHandlers: change sends { op: "change", input } and resolves with the answer', T, async (t) => {
+test('panelHandlers: change sends { op: "change", input } and resolves with the answer', MARKED, async (t) => {
   const { s, home } = tempHome(t, 'orca-panel-w-change-');
   writeNodePath(home, markedNode(s.dir));
   const { panelHandlers } = await loadWorker();
