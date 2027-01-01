@@ -461,7 +461,7 @@ export const identityProblem = (error, { harness, dir }) =>
 
 // Every file here is made or replaced in the folder, and SQLite writes to the
 // store's side files, so the rights of all of them count.
-const storeRights = (dir) =>
+export const storeRights = (dir) =>
   rightsStep(
     [dir, ...['', '-wal', '-shm'].map((end) => path.join(dir, `${STORE_FILE}${end}`))],
     fs.constants.R_OK | fs.constants.W_OK,
@@ -471,13 +471,13 @@ const storeRights = (dir) =>
 // The codes of a store that SQLite refuses, and of our own card in it when it is
 // damaged so that setup cannot replace it. HEYFLEET_FORMAT is none of them: such a
 // row counts as no card (fromRow in directory.js), and setup writes a new one.
-const STORE_ERRORS = new Set(['ERR_SQLITE_ERROR', 'HEYFLEET_UTF8', 'HEYFLEET_LIFETIME', 'HEYFLEET_SIGNATURE']);
+export const STORE_ERRORS = new Set(['ERR_SQLITE_ERROR', 'HEYFLEET_UTF8', 'HEYFLEET_LIFETIME', 'HEYFLEET_SIGNATURE']);
 const SQLITE_DAMAGED = new Set([11, 26]); // SQLITE_CORRUPT, SQLITE_NOTADB
 
 // The step for an error of the store, or of our own card in it. `again` is the
 // plain recovery action for the check that met it. Only what is damaged is ever
 // to be deleted, and always by the user.
-function storeStep(error, { dir, harness, again }) {
+export function storeStep(error, { dir, harness, again }) {
   const retry = `quit your agent apps and ${again}.`;
   if (error?.code === 'ERR_SQLITE_ERROR' && !SQLITE_DAMAGED.has(error.errcode & 0xff)) {
     return `${retry} If this problem stays, check whether the disk is full.`;
@@ -491,7 +491,7 @@ function storeStep(error, { dir, harness, again }) {
 }
 
 // What can be done about an error of Google: `who` asked for it.
-function googleStep(error, { project, who = 'your account' }) {
+export function googleStep(error, { project, who = 'your account' }) {
   if (error?.code === 'PERMISSION_DENIED') {
     return (
       `enable the Pub/Sub API (pubsub.googleapis.com) in project ${project}; if that does not help, ` +

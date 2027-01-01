@@ -51,7 +51,17 @@ import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
 import { resolveOwnVersion } from './version.js';
-import { HARNESSES, CONFIG_FILE, identityProblem, readConfig, validProject } from './setup.js';
+import {
+  HARNESSES,
+  CONFIG_FILE,
+  STORE_ERRORS,
+  googleStep,
+  identityProblem,
+  readConfig,
+  storeRights,
+  storeStep,
+  validProject,
+} from './setup.js';
 
 const STORE_FILE = 'store.db';
 const PENDING_ROTATION_KEY = 'pending-rotation';
@@ -247,7 +257,10 @@ export async function rotate(options = {}) {
     }
   }
 
-  if (!fs.existsSync(storeFile)) {
+  const rights = storeRights(dir);
+  if (rights) {
+    problems.push(rights);
+  } else if (!fs.existsSync(storeFile)) {
     problems.push(`${STORE_FILE} is missing: ${finishSetupApp(harness)}.`);
   }
 
@@ -527,14 +540,27 @@ export async function rotate(options = {}) {
     };
   } catch (error) {
     if (!rotated) {
+      if (STORE_ERRORS.has(error?.code)) {
+        const again = `ask your agent to try rotating keys for ${appName(harness)} again`;
+        return {
+          ok: false,
+          rotated: false,
+          problems: [`${storeFile} could not be read (${error.message}): ${storeStep(error, { dir, harness, again })}`],
+          notes,
+        };
+      }
       return { ok: false, rotated: false, problems: [`rotate failed: ${error?.message ?? error}`], notes };
     }
     const counts = outboxCommitted
       ? outboxCounts(store, requestIds)
       : { friendsQueued: 0, friendsPublished: 0, friendsPending: 0 };
+    const googleAdvice =
+      error?.name === 'PubSubError' || error?.name === 'TokenError'
+        ? ` ${googleStep(error, { project, ...(robot ? { who: 'the robot account' } : {}) })}, then`
+        : '';
     const detail = outboxCommitted
       ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but it is not confirmed that the new card is published ` +
-        `(${error?.message ?? error}); do not run rotate again — let the mailroom publish it or ${finishSetupApp(harness)}.`
+        `(${error?.message ?? error}); do not run rotate again —${googleAdvice} let the mailroom publish it or ${finishSetupApp(harness)}.`
       : `keys rotated, but queueing the staged rotate notices failed (${error?.message ?? error}); ` +
         `the signed notices are staged in store.db — ask your agent to finish rotating keys for ${appName(harness)} to recover them.`;
     return {
