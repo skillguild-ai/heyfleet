@@ -951,3 +951,209 @@ describe('Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/c
     );
   });
 });
+
+// ============================================================ 7. makeTempDir removes its folder last
+
+// Windows refuses to delete a file that is still open, so a folder removed
+// before a later after-hook closed a store or a tool server in it fails there
+// (EPERM); macOS and Linux allow it. These tests see the order by events on
+// any system (2027-01-01). Their after-hooks run through a stand-in for
+// node:test's context that runs them as node:test does: in the order they were
+// registered, hooks added while they run at the end, each with the context as
+// `this` and as its argument, and no further hook after the first that throws.
+// The stand-in lends the real test's mock, so a clock held stays held while
+// the hooks run, as node:test keeps it. runHooks() gives { ok: true } or
+// { ok: false, error }.
+function standInTest(t) {
+  const hooks = [];
+  const stand = {
+    after(fn) {
+      hooks.push(fn);
+    },
+    get mock() {
+      return t.mock;
+    },
+  };
+  async function runHooks() {
+    for (let i = 0; i < hooks.length; i += 1) {
+      try {
+        await hooks[i].call(stand, stand);
+      } catch (error) {
+        return { ok: false, error };
+      }
+    }
+    return { ok: true };
+  }
+  return { t: stand, runHooks };
+}
+
+const turnOfTheLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('makeTempDir removes its folder only after later after-hooks closed what is in it', () => {
+  test('makeTempDir: a store in the folder that a later t.after hook closes is closed before the folder is removed, and the folder is made in os.tmpdir(), outside the repository', async (t) => {
+    const { t: st, runHooks } = standInTest(t);
+    const dir = makeTempDir(st, 'issue149-close-store-');
+    try {
+      assert.equal(path.dirname(dir), os.tmpdir(), 'the folder is made in os.tmpdir()');
+      assert.ok(path.basename(dir).startsWith('issue149-close-store-'), 'with the prefix given');
+      assert.ok(path.relative(REPO_ROOT, dir).startsWith('..'), 'outside the repository');
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      store.setState('close-order', 'written');
+      const events = [];
+      st.after(() => {
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['store closed', true]], 'the store was closed while its file and folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.equal(fs.existsSync(dir), false, 'the folder is removed after the hook');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('makeTempDir: an async later t.after hook is awaited, and the store it closes is closed, before the folder is removed, with the test\'s clock held and never moved', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    const { t: st, runHooks } = standInTest(t);
+    const dir = makeTempDir(st, 'issue149-close-async-');
+    let letClose;
+    const mayClose = new Promise((resolve) => { letClose = resolve; });
+    try {
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      store.setState('close-order', 'written');
+      const events = [];
+      st.after(async () => {
+        events.push('closing');
+        await mayClose; // as a tool server that is still closing
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+
+      let outcome = null;
+      runHooks().then((value) => { outcome = value; }, (error) => { outcome = { ok: false, error }; });
+      for (let i = 0; i < 50; i += 1) await turnOfTheLoop();
+      assert.deepEqual({ outcome, events: [...events], folder: fs.existsSync(dir) }, { outcome: null, events: ['closing'], folder: true },
+        'while the later hook still closes, the after-hooks have not ended and the folder is still there');
+
+      letClose();
+      for (let i = 0; i < 1000 && outcome === null; i += 1) await turnOfTheLoop();
+      assert.deepEqual(events, ['closing', ['store closed', true]], 'the store was closed while its file and folder were still there');
+      assert.deepEqual(outcome, { ok: true }, 'the after-hooks ended with no error, by turns of the event loop alone, with the clock held');
+      assert.equal(fs.existsSync(dir), false, 'the folder is removed after the hook settled');
+    } finally {
+      letClose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('makeTempDir: a tool server in the folder whose close a later async t.after hook awaits on the test\'s clock has closed before the folder is removed', { timeout: 60_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    const { t: st, runHooks } = standInTest(t);
+    const home = makeTempDir(st, 'issue149-close-server-');
+    try {
+      const dir = path.join(home, '.heyfleet', 'claude-code');
+      const identity = loadOrCreateIdentity(dir);
+      const id = idText(identity.id);
+      fs.writeFileSync(
+        path.join(dir, 'config.json'),
+        `${JSON.stringify({ v: 1, harness: 'claude-code', person: 'owner', machine: 'mac-a', project: 'heyfleet-test', account: ACCOUNT_A, robot: null })}\n`,
+      );
+      const google = fakeGoogle({ emptyWaitMs: 10 });
+      google.addSubscription(`inbox-${id}`);
+      google.addSubscription(`dir-${id}`);
+      const { input, output } = mcpStreams();
+      const client = clockedClient(t, input, output);
+      const server = await gives(t, runClaudeToolServer({
+        env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' },
+        home,
+        input,
+        output,
+        pubsub: google.client('close-order'),
+        tokens: TOKENS,
+        certs,
+        mailroom: { onError: () => {} }, // the mailroom's errors stay out of the test's output
+      }), 'the tool server started');
+      const events = [];
+      st.after(async () => {
+        client.end();
+        await gives(t, server.closed, 'the tool server closed');
+        events.push(['server closed', fs.existsSync(path.join(dir, 'store.db'))]);
+      });
+      const initReply = await client.initialize();
+      assert.equal(initReply.error, undefined, `set-up: initialize: ${JSON.stringify(initReply.error)}`);
+      const listed = await client.call('friends', { action: 'list' });
+      assert.notEqual(listed.isError, true, `set-up: the tool server answers from its store: ${listed.content.map((c) => c.text).join('')}`);
+      assert.equal(fs.existsSync(path.join(dir, 'store.db')), true, 'set-up: the tool server opened its store in the folder');
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['server closed', true]], 'the tool server had closed its store while the store file and the folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.equal(fs.existsSync(home), false, 'the folder is removed after the hook');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('makeTempDir: when a later t.after hook throws, the store that an earlier later hook closed was closed before the folder is removed, the folder is still removed, and the error still fails the test', async (t) => {
+    const { t: st, runHooks } = standInTest(t);
+    const dir = makeTempDir(st, 'issue149-close-throw-');
+    try {
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      store.setState('close-order', 'written');
+      const events = [];
+      const boom = new Error('a later after-hook failed');
+      st.after(() => {
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+      st.after(() => {
+        events.push('throws');
+        throw boom;
+      });
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['store closed', true], 'throws'], 'the store was closed while its file and folder were still there');
+      assert.equal(fs.existsSync(dir), false, 'the folder is still removed after a later hook threw');
+      assert.equal(out.ok, false, 'the error of the later hook still fails the test');
+      const surfaced = out.error === boom || (out.error instanceof AggregateError && out.error.errors.includes(boom));
+      assert.ok(surfaced, `the later hook's own error is the one that fails the test, as is or in an AggregateError, got: ${out.error}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('makeTempDir: with two folders on one test, a store in each that later t.after hooks close is closed before its folder is removed, and both folders are removed', async (t) => {
+    const { t: st, runHooks } = standInTest(t);
+    const first = makeTempDir(st, 'issue149-close-two-');
+    const second = makeTempDir(st, 'issue149-close-two-');
+    try {
+      const events = [];
+      for (const [name, dir] of [['first', first], ['second', second]]) {
+        const file = path.join(dir, 'store.db');
+        const store = openStore(file);
+        store.setState('close-order', name);
+        st.after(() => {
+          store.close();
+          events.push([`${name} store closed`, fs.existsSync(file)]);
+        });
+      }
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['first store closed', true], ['second store closed', true]], 'each store was closed while its file and folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.deepEqual([fs.existsSync(first), fs.existsSync(second)], [false, false], 'both folders are removed');
+    } finally {
+      fs.rmSync(first, { recursive: true, force: true });
+      fs.rmSync(second, { recursive: true, force: true });
+    }
+  });
+});
