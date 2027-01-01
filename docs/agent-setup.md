@@ -226,7 +226,7 @@ If Heyfleet is on another computer too, `connect` does not reach it. If the othe
 gcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor
 ```
 
-Then do steps 5 to 7 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, and one notice goes in each direction. If the other computer is not ready, leave this open.
+Then do steps 3 to 5 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, confirm each other as friends on both sides, and send a test notice in each direction. If the other computer is not ready, leave this open.
 
 Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open, the other computer included, and that [Everyday use](../README.md#everyday-use), with its part [Jobs](../README.md#jobs), and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.
 

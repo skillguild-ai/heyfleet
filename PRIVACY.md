@@ -86,7 +86,7 @@ Nothing. If you open an issue on GitHub, what you write there is public.
 
 ## How to delete everything
 
-1. Ask your AI agent to remove the plugin from each app and uninstall the command, and move the folder `~/.heyfleet` to Trash yourself in Finder or your file manager, as in [Remove everything](README.md#remove-everything). That deletes the notices, the jobs and their record too. Do this on each of your computers: a notice is stored on the side that sent it and on the side that got it.
+1. Ask your AI agent to remove the plugin from each app and uninstall the command, then remove the folder `~/.heyfleet` yourself in Finder or your file manager, as in [Remove everything](README.md#remove-everything): moving `~/.heyfleet` to Trash stops Heyfleet from using it while keeping keys and plain-text history recoverable with Put Back until removed from Trash, and deleting `~/.heyfleet` permanently from Trash (or emptying Trash) permanently deletes your keys, notices, jobs and their record. Do this on each of your computers: a notice is stored on the side that sent it and on the side that got it.
 2. In your Google Cloud project, the two topics (`messages` and `directory`, or the names you gave) and the subscriptions `inbox-<id>` and `dir-<id>` of each app stay. The project is yours, and what you do with them is up to you. If you leave them, Google deletes the waiting messages after 7 days and the cards after 31 days.
 3. Notices that were in a chat stay in the history of that app. Delete the chat there. In Orca, a notice is also an Orca mail. The lines about problems stay in the app's own log.
 
