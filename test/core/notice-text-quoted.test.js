@@ -372,14 +372,16 @@ test('the reading of patterns takes those that walk a long line once and refuses
     /<[^a]*a/u, // tried at every place of the line
     /\s+$/, // the same, from each blank to the end
     /^\s*-?\s*a/u, // the blanks are split in two in every way
-    /^(?:-+)+a/u, // a repeated group
+    // A repeated group, given as data so that no regex is built from it: its
+    // time doubles with each character, and the code scan refuses such a regex.
+    { source: '^(?:-+)+a', flags: 'u' },
     /^(?:-|-a)*b/u, // a repeated choice
     /^-*(?=-*a)b/u, // a look ahead run again at each place
     /(?<=a-*)b/u, // a look behind of no bounded width
     /^(-)\1/u, // a backreference
     /^.*a.*b/u, // what follows can be taken by the repeat before
     /^[a-z]*A[a-z]*b/iu, // capitals count as the same letter
-  ]) assert.notDeepEqual(backtracking(slow), [], String(slow));
+  ]) assert.notDeepEqual(backtracking(slow), [], `/${slow.source}/${slow.flags}`);
 });
 
 test('a text made to be slow to look through: each answer of inbox comes at once', { timeout: 120_000 }, async (t) => {
