@@ -7,7 +7,9 @@
 // - publish: notices from B as Google delivers them.
 // - guardPrograms: from the call on, no program of this test process can start:
 //   every start is recorded and refused, or answered by `answer`. The modules
-//   under test must be imported after it, with import().
+//   under test must be imported after it, with import(). On Windows
+//   (`platform`) alone it answers one more call without starting it: the
+//   identity's icacls (see guard.icaclsRuns).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { idText } from '../../../core/friends.js';
+import { icaclsPath } from '../../../core/identity.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { A, ACCOUNT_A, HOUR, MINUTE, hex, notice } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
@@ -75,6 +78,11 @@ export async function publish(google, list, to = A) {
 
 export const storedCount = (store, id) => store.db.prepare('SELECT count(*) AS n FROM messages WHERE message_id = ?').get(id).n;
 
+// On Windows, core/identity.js makes its files owner-only with
+// execFileSync(icaclsPath(), ...). The guard answers that one call, by that
+// exact path, without starting it, and lists it in icaclsRuns rather than in
+// runs, so "no program started" stays strict. On Windows,
+// test/core/identity.test.js checks the real icacls step (2027-01-01).
 export function guardPrograms({ platform = process.platform } = {}) {
   const guard = { runs: [], answer: null, icaclsRuns: [] };
   const refuse = (name) => (file, args, options) => {
@@ -82,7 +90,13 @@ export function guardPrograms({ platform = process.platform } = {}) {
     throw new Error(`the tests start no program: ${name} ${file}`);
   };
   for (const name of ['spawn', 'execFile', 'exec', 'spawnSync', 'execFileSync', 'execSync']) {
-    childProcess[name] = refuse(name);
+    childProcess[name] = (file, args, options) => {
+      if (name === 'execFileSync' && platform === 'win32' && file === icaclsPath()) {
+        guard.icaclsRuns.push([file, args]);
+        return Buffer.alloc(0);
+      }
+      return refuse(name)(file, args, options);
+    };
     childProcess[name][promisify.custom] = async (file, args, options) => {
       if (name !== 'execFile' || !guard.answer) return refuse(name)(file, args, options);
       guard.runs.push([name, String(file), args, options]);
