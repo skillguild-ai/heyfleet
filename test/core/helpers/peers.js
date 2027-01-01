@@ -112,11 +112,15 @@ export const rowsOfKind = (store, kind) =>
     .all(kind)
     .map((r) => ({ ...r, payload: JSON.parse(r.payload), result: r.result == null ? null : JSON.parse(r.result) }));
 
+// The real setImmediate, kept before any test puts the timers on its own clock.
+const realSetImmediate = setImmediate;
+
 // A fake mailroom for tool tests: its own Lease on the store, and a runOutbox
 // with the given handler every everyMs (setInterval), and at once on kick().
 // everyMs null: no interval, it runs only when kicked, so no timer decides
-// when a row is handled. A kick during a run gives one more run right after
-// it; idle() resolves once no run is going on and none is due. Stopped when
+// when a row is handled. A kick during a run gives one more run, one
+// event-loop turn after it, so runs that never stopped would not starve the
+// test; idle() resolves once no run is going on and none is due. Stopped when
 // the test ends (2027-01-01).
 export function fakeHolder(s, store, handler, { everyMs = 20 } = {}) {
   const lease = new Lease(store, { holder: 'test-holder', takeoverMs: 60_000, renewMs: 60_000 });
@@ -133,17 +137,23 @@ export function fakeHolder(s, store, handler, { everyMs = 20 } = {}) {
     for (const resolve of waiters) resolve();
   };
   const run = () => {
-    busy = true;
     again = false;
+    if (stopped) { // stopped while this run waited for its turn
+      busy = false;
+      settle();
+      return;
+    }
+    busy = true;
     runOutbox(lease, handler)
       .catch((e) => errors.push(e))
       .finally(() => {
-        busy = false;
-        if (again && !stopped) run();
-        else {
-          again = false;
-          settle();
+        if (again && !stopped) {
+          realSetImmediate(run); // still busy until that run
+          return;
         }
+        busy = false;
+        again = false;
+        settle();
       });
   };
   const timer = everyMs === null ? null : setInterval(() => {
