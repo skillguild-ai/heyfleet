@@ -189,7 +189,7 @@ test('two mailrooms on one store: one is active, the other waits and takes over 
     const one = make({ label: 'one' });
     await active(one, 'the first mailroom to be active');
     const two = make({ label: 'two' });
-    await keepsLease(t, store, one.m.lease, FAST.takeoverMs);
+    await keepsLease(t, store, one.m.lease, FAST.takeoverMs, { waiting: [two.m] });
     assert.equal(one.m.state, 'active');
     assert.equal(two.m.state, 'standby', 'the second stays on standby');
     assert.equal(two.pubsub.calls.length, 0, 'the standby mailroom never talks to Google');
@@ -255,7 +255,7 @@ test('a mailroom whose lease is taken over goes to standby, stops pulling and pu
       const publishes = room.pubsub.publishes.length;
       const id = enqueue(store, { kind: 'zzz', payload: {} });
       room.m.kick();
-      await keepsLease(t, store, intruder, FAST.takeoverMs); // 600 ms or more of real time
+      await keepsLease(t, store, intruder, FAST.takeoverMs, { waiting: [room.m] }); // 600 ms or more of real time
       assert.equal(pullsOf(room), pulls, 'no pull while on standby');
       assert.equal(room.pubsub.publishes.length, publishes, 'no publish while on standby');
       // One look: waitForResult counts its timeout on Date, which stands still.

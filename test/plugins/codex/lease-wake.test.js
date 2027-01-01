@@ -243,7 +243,7 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
     // An absence: a round that queues nothing leaves no trace to wait on, so
     // let 30 rounds go by (twice takeoverMs), each with real time after it; a
     // waker still running would queue within one round.
-    await keepsLease(t, ctx.store, intruder, FAST.takeoverMs);
+    await keepsLease(t, ctx.store, intruder, FAST.takeoverMs, { waiting: [server.mailroom] });
     assert.equal(server.mailroom.state, 'standby', 'still on standby during the wait');
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], 'no wake while another process holds the lease');
 
