@@ -303,9 +303,12 @@ const onlyReads = (actions) => actions.length > 0 && actions.every(([code]) => R
 // true only when every action only reads; anything else is not a read: a
 // write, a transaction, a pragma, or a statement the spy did not see compiled.
 // A statement is noted before it runs, so a write that waits for a lock is
-// noted too; an exec text is compiled statement by statement as it runs, so it
-// is noted, with the actions of all its statements, when it ends or fails.
-// Put back when the test ends.
+// noted too: through run, get and all when it is called, and through iterate
+// at the first step of its iterator, since SQLite runs the statement only
+// then (a write happens at the first step); an iterator that is never stepped
+// runs nothing and is not noted. An exec text is compiled statement by
+// statement as it runs, so it is noted, with the actions of all its
+// statements, when it ends or fails. Put back when the test ends.
 function spyStatements(t) {
   const D = DatabaseSync.prototype;
   const S = StatementSync.prototype;
@@ -350,19 +353,47 @@ function spyStatements(t) {
       note(this, sql, of);
     }
   };
-  for (const name of ['run', 'get', 'all', 'iterate']) {
+  for (const name of ['run', 'get', 'all']) {
     S[name] = function (...args) {
       const statement = compiled.get(this);
       note(statement?.db, this.sourceSQL, statement?.actions ?? []);
       return kept[name].apply(this, args);
     };
   }
+  S.iterate = function iterate(...args) {
+    const statement = compiled.get(this);
+    const sql = this.sourceSQL;
+    return notedAtFirstStep(kept.iterate.apply(this, args), () => note(statement?.db, sql, statement?.actions ?? []));
+  };
   t.after(() => {
     Object.assign(D, { exec: kept.exec, prepare: kept.prepare, setAuthorizer: kept.setAuthorizer });
     Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
     for (const [db, own] of theirs) if (db.isOpen) kept.setAuthorizer.call(db, own ?? null);
   });
   return seen;
+}
+
+// `inner`, an iterator of StatementSync iterate, as an iterator that calls
+// `first` once, just before its first step. next and return (and throw, had the
+// original one) are passed on, so values, early exit and the clean-up that
+// return does stay as they were; it is an Iterator, as the original is, so
+// spreading, for-of and the iterator helpers step it through its own next.
+function notedAtFirstStep(inner, first) {
+  let stepped = false;
+  const methods = {
+    next(...args) {
+      if (!stepped) {
+        stepped = true;
+        first();
+      }
+      return inner.next(...args);
+    },
+  };
+  for (const name of ['return', 'throw']) {
+    if (typeof inner[name] === 'function') methods[name] = (...args) => inner[name](...args);
+  }
+  const own = Object.fromEntries(Object.entries(methods).map(([name, value]) => [name, { value, writable: true, configurable: true }]));
+  return Object.create(Object.create(Iterator.prototype, own));
 }
 
 // The spy's judgement, on a connection of its own: every way a write can be
@@ -387,7 +418,9 @@ test('the statement spy: writes with a comment, in lower case, after spaces, und
   const reads = ["SELECT value FROM state WHERE key = 'x'", 'select count(*) from state', "  /* why */ SELECT key FROM state"];
   const judged = [];
   const judge = (sql, how, fn) => {
+    const before = seen.length;
     fn();
+    assert.equal(seen.length, before + 1, `${how} of ${JSON.stringify(sql)} adds one note of its own`);
     const last = seen.at(-1);
     judged.push([sql, how, last.sql === sql ? last.read : `noted as ${last.sql}`]);
   };
@@ -407,6 +440,55 @@ test('the statement spy: writes with a comment, in lower case, after spaces, und
     ['COMMIT', 'exec', false],
     ['SELECT value FROM state', 'all, compiled before the spy', false],
   ]);
+});
+
+// An iterator is noted when it is first stepped, where SQLite runs its
+// statement, not when it is made: a write made into an iterator before the
+// lock and stepped under it must fall in the lock's window. The wrapped
+// iterator gives what the original gives, however it is used.
+test('the statement spy notes an iterator at its first step, not when it is made, and the iterator works as the original does', (t) => {
+  const d = new DatabaseSync(':memory:');
+  t.after(() => d.close());
+  d.exec("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT); INSERT INTO state VALUES ('a', '1'), ('b', '2'), ('c', '3')");
+  const SELECT = 'SELECT key FROM state ORDER BY key';
+  const uses = (statement) => {
+    const out = {};
+    let it = statement.iterate();
+    out.self = it[Symbol.iterator]() === it;
+    out.tag = Object.prototype.toString.call(it);
+    out.spread = [...it];
+    it = statement.iterate();
+    out.steps = [it.next(), typeof it.return === 'function' ? it.return() : 'no return', it.next()];
+    it = statement.iterate();
+    out.early = [];
+    for (const row of it) {
+      out.early.push(row);
+      break;
+    }
+    out.afterBreak = it.next();
+    out.again = [...statement.iterate()];
+    out.helpers = statement.iterate().map((row) => row.key).take(2).toArray();
+    out.hasThrow = typeof statement.iterate().throw;
+    return out;
+  };
+  const original = uses(d.prepare(SELECT));
+  const seen = spyStatements(t);
+  assert.deepEqual(uses(d.prepare(SELECT)), original, 'the wrapped iterator gives what the original gives');
+
+  const write = d.prepare("DELETE FROM state WHERE key = 'b' RETURNING key");
+  const before = seen.length;
+  const made = write.iterate();
+  assert.equal(seen.length, before, 'making the iterator notes nothing');
+  const marker = seen.length; // the marker: the iterator was made before it, and is first stepped after it
+  const step = made.next();
+  assert.deepEqual([step.done, { ...step.value }], [false, { key: 'b' }], 'its first step runs the DELETE');
+  assert.deepEqual(seen.slice(marker).map((entry) => [entry.sql, entry.read]), [[write.sourceSQL, false]], 'the first step, after the marker, is noted, and as not a read');
+  made.next();
+  assert.equal(seen.length, marker + 1, 'a later step adds no note');
+  const unused = d.prepare("DELETE FROM state WHERE key = 'c'").iterate();
+  assert.equal(seen.length, marker + 1, 'an iterator that is never stepped is never noted');
+  assert.equal(typeof unused.next, 'function');
+  assert.deepEqual(d.prepare('SELECT key FROM state ORDER BY key').all().map((row) => row.key), ['a', 'c'], 'the unstepped DELETE ran nothing');
 });
 
 async function lockedAfterLastLook(t, { path: route }) {
