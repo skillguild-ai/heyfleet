@@ -246,15 +246,19 @@ export async function startServer(ctx, { env = envOf(ctx.home, ON_ENV), google =
     mailroom: { ...QUIET_MAILROOM, onError: (e) => errors.push(e) },
   });
   let ended = false;
-  const end = async () => {
-    if (ended) return;
-    ended = true;
-    client.end();
-    await within(result.closed, 10_000, 'the tool server to close');
+  const close = (timers) => {
+    if (!ended) {
+      ended = true;
+      client.end();
+    }
+    return within(result.closed, 10_000, 'the tool server to close', timers);
   };
-  ctx.s.onCleanup(() => {
-    if (!ended) client.end();
-  });
+  const end = () => close(globalThis);
+  // The scratch folder goes only once the tool server has closed its store:
+  // Windows refuses to remove a file that is still open (2027-01-01). The
+  // limit is on the real timer, since a test that holds the clock still holds
+  // it while its after-hooks run.
+  ctx.s.onCleanup(() => close(REAL_TIMERS));
   await client.initialize();
   return { client, result, end, errors, pubsub };
 }
@@ -367,12 +371,18 @@ export function assertNoBody(text, bodies, what = 'hook output') {
 
 // ------------------------------------------------------------ timing
 
-export function within(promise, ms, what) {
+// The real setTimeout and clearTimeout, kept before any test puts the timers on
+// its own clock (holdClock).
+const REAL_TIMERS = { setTimeout, clearTimeout };
+
+// `timers`: whose setTimeout limits the wait; by default this process's, which
+// a held clock holds too.
+export function within(promise, ms, what, timers = globalThis) {
   let timer;
   return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    Promise.resolve(promise).finally(() => timers.clearTimeout(timer)),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
+      timer = timers.setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
     }),
   ]);
 }

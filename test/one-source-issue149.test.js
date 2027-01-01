@@ -53,9 +53,38 @@ const TOKENS = {
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const PKG_VERSION = readJson(path.join(REPO_ROOT, 'package.json')).version;
 
+// A folder in the system's temp folder, outside the repository, so that a
+// plugin copy in it finds no package.json or node_modules above it. It goes
+// when the test ends, but only after every after-hook that the test registers
+// later: node:test runs its after-hooks in the order they were registered, so
+// a store or server closed in one of those was still open when the folder
+// went, which Windows refuses (2027-01-01). So those later hooks run inside
+// this one, in their order; one that throws stops none of the others, and its
+// error fails the test once the folder is gone.
 function makeTempDir(t, prefix = 'issue149-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const later = [];
+  const after = t.after;
+  t.after = (fn) => {
+    later.push(fn);
+  };
+  after.call(t, async function removeLast(...args) {
+    const errors = [];
+    for (const fn of later) {
+      try {
+        await Reflect.apply(fn, this, args);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'after-hooks failed');
+  });
   return dir;
 }
 
@@ -122,8 +151,8 @@ async function initServerVersion(t, startFn) {
   try {
     reply = await client.initialize();
   } finally {
-    // Closed here, not in an after-hook: the after-hook that removes a copy's
-    // folder is registered earlier, so it runs earlier.
+    // Closed here, whether initialize answered or not, so that each server
+    // has closed before the test starts the next one in the same folder.
     client.end();
     await gives(t, server.closed, 'tool server closed').catch(() => {});
   }
@@ -949,5 +978,276 @@ describe('Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/c
       false,
       'plugins/claude-code/lib/config.js should be removed',
     );
+  });
+});
+
+// ============================================================ 7. makeTempDir removes its folder last
+
+// Windows refuses to delete a file that is still open, so a folder removed
+// before a later after-hook closed a store or a tool server in it fails there
+// (EPERM); macOS and Linux allow it. These tests see the order by events on
+// any system (2027-01-01). Their after-hooks run through a stand-in for
+// node:test's context that runs them as node:test does: in the order they were
+// registered, hooks added while they run at the end, each with the context as
+// `this` and as its argument, and no further hook after the first that throws.
+// The stand-in lends the real test's mock, so a clock held stays held while
+// the hooks run, as node:test keeps it. runHooks() runs them once: every call
+// gives the same promise, of { ok: true } or { ok: false, error }.
+function standInTest(t) {
+  const hooks = [];
+  let run = null;
+  const stand = {
+    after(fn) {
+      hooks.push(fn);
+    },
+    get mock() {
+      return t.mock;
+    },
+  };
+  const runHooks = () => {
+    run ??= (async () => {
+      for (let i = 0; i < hooks.length; i += 1) {
+        try {
+          await hooks[i].call(stand, stand);
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }
+      return { ok: true };
+    })();
+    return run;
+  };
+  return { t: stand, runHooks, started: () => run !== null };
+}
+
+// Runs body({ t, runHooks, letGo, leftover }) with a stand-in `t`, and its
+// hooks have run once when this ends, however the body ended, as node:test runs
+// after-hooks also after a failed set-up or check: else a store or server left
+// open stays open while the folder goes. Before it waits for that run, it calls
+// each function given to letGo(fn), so that what the body still holds (a close
+// held back) cannot keep the hooks from ending; after it, it removes each
+// folder given to leftover(dir) that is still there, as a last resort. The
+// body's own error fails the test, with an error of the clean-up after it in an
+// AggregateError; an error of the clean-up fails the test alone when the body
+// did not run the hooks itself and judge what they gave (2027-01-01).
+async function withStandInTest(t, body) {
+  const { t: stand, runHooks, started } = standInTest(t);
+  const held = [];
+  const folders = [];
+  let failure = null;
+  try {
+    await body({ t: stand, runHooks, letGo: (fn) => held.push(fn), leftover: (dir) => folders.push(dir) });
+  } catch (error) {
+    failure = { error };
+  }
+  const judged = started();
+  for (const release of held) release();
+  const out = await runHooks();
+  const cleanup = !out.ok && (failure || !judged) ? [out.error] : [];
+  for (const dir of folders) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      cleanup.push(error);
+    }
+  }
+  if (failure && cleanup.length > 0) throw new AggregateError([failure.error, ...cleanup], `the test failed, and so did its clean-up: ${failure.error?.message}`);
+  if (failure) throw failure.error;
+  if (cleanup.length === 1) throw cleanup[0];
+  if (cleanup.length > 1) throw new AggregateError(cleanup, 'the clean-up failed');
+}
+
+// Whether `dir` is outside `root`, by the path module `p` (path.win32 or
+// path.posix): above or beside it, or on another drive, but not in it. On
+// Windows the temp folder may be on another drive than the checkout, where
+// path.relative gives an absolute path, not one that starts with '..'; and a
+// folder in the checkout may have a name that starts with '..' (2027-01-01).
+function isOutside(p, root, dir) {
+  const rel = p.relative(root, dir);
+  return p.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${p.sep}`);
+}
+
+const turnOfTheLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('makeTempDir removes its folder only after later after-hooks closed what is in it', () => {
+  test('makeTempDir: the check that its folder is outside the repository takes another drive, a folder above and one beside it, and not the repository, a folder in it, or one in it named ..inside, on Windows and POSIX paths', () => {
+    const W = 'D:\\a\\heyfleet\\heyfleet';
+    const P = '/home/someone/work/heyfleet';
+    const rows = [
+      ['win32: beside it, on the same drive', path.win32, W, 'D:\\a\\tmp\\issue149-x', true],
+      ['win32: on another drive', path.win32, W, 'C:\\Users\\someone\\AppData\\Local\\Temp\\issue149-x', true],
+      ['win32: the folder above it', path.win32, W, 'D:\\a\\heyfleet', true],
+      ['win32: the repository itself', path.win32, W, W, false],
+      ['win32: a folder in it', path.win32, W, `${W}\\.tmp\\issue149-x`, false],
+      ['win32: a folder in it named ..inside', path.win32, W, `${W}\\..inside`, false],
+      ['posix: beside it', path.posix, P, '/tmp/issue149-x', true],
+      ['posix: the folder above it', path.posix, P, '/home/someone/work', true],
+      ['posix: beside it, with a name that starts with its name', path.posix, P, `${P}-copy/x`, true],
+      ['posix: the repository itself', path.posix, P, P, false],
+      ['posix: a folder in it', path.posix, P, `${P}/.tmp/issue149-x`, false],
+      ['posix: a folder in it named ..inside', path.posix, P, `${P}/..inside`, false],
+    ];
+    assert.deepEqual(
+      rows.map(([what, p, root, dir]) => [what, isOutside(p, root, dir)]),
+      rows.map(([what, , , , outside]) => [what, outside]),
+      'each row: whether the folder counts as outside the repository',
+    );
+  });
+
+  test('makeTempDir: a store in the folder that a later t.after hook closes is closed before the folder is removed, and the folder is made in os.tmpdir(), outside the repository', async (t) => {
+    await withStandInTest(t, async ({ t: st, runHooks, leftover }) => {
+      const dir = makeTempDir(st, 'issue149-close-store-');
+      leftover(dir);
+      assert.equal(path.dirname(dir), os.tmpdir(), 'the folder is made in os.tmpdir()');
+      assert.ok(path.basename(dir).startsWith('issue149-close-store-'), 'with the prefix given');
+      assert.ok(isOutside(path, REPO_ROOT, dir), 'outside the repository');
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      const events = [];
+      st.after(() => {
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+      store.setState('close-order', 'written');
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['store closed', true]], 'the store was closed while its file and folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.equal(fs.existsSync(dir), false, 'the folder is removed after the hook');
+    });
+  });
+
+  test('makeTempDir: an async later t.after hook is awaited, and the store it closes is closed, before the folder is removed, with the test\'s clock held and never moved', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    await withStandInTest(t, async ({ t: st, runHooks, letGo, leftover }) => {
+      const dir = makeTempDir(st, 'issue149-close-async-');
+      leftover(dir);
+      let letClose;
+      const mayClose = new Promise((resolve) => { letClose = resolve; });
+      letGo(() => letClose());
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      const events = [];
+      st.after(async () => {
+        events.push('closing');
+        await mayClose; // as a tool server that is still closing
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+      store.setState('close-order', 'written');
+
+      let outcome = null;
+      runHooks().then((value) => { outcome = value; });
+      for (let i = 0; i < 50; i += 1) await turnOfTheLoop();
+      assert.deepEqual({ outcome, events: [...events], folder: fs.existsSync(dir) }, { outcome: null, events: ['closing'], folder: true },
+        'while the later hook still closes, the after-hooks have not ended and the folder is still there');
+
+      letClose();
+      for (let i = 0; i < 1000 && outcome === null; i += 1) await turnOfTheLoop();
+      assert.deepEqual(events, ['closing', ['store closed', true]], 'the store was closed while its file and folder were still there');
+      assert.deepEqual(outcome, { ok: true }, 'the after-hooks ended with no error, by turns of the event loop alone, with the clock held');
+      assert.equal(fs.existsSync(dir), false, 'the folder is removed after the hook settled');
+    });
+  });
+
+  test('makeTempDir: a tool server in the folder whose close a later async t.after hook awaits on the test\'s clock has closed before the folder is removed', { timeout: 60_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    await withStandInTest(t, async ({ t: st, runHooks, leftover }) => {
+      const home = makeTempDir(st, 'issue149-close-server-');
+      leftover(home);
+      const dir = path.join(home, '.heyfleet', 'claude-code');
+      const identity = loadOrCreateIdentity(dir);
+      const id = idText(identity.id);
+      fs.writeFileSync(
+        path.join(dir, 'config.json'),
+        `${JSON.stringify({ v: 1, harness: 'claude-code', person: 'owner', machine: 'mac-a', project: 'heyfleet-test', account: ACCOUNT_A, robot: null })}\n`,
+      );
+      const google = fakeGoogle({ emptyWaitMs: 10 });
+      google.addSubscription(`inbox-${id}`);
+      google.addSubscription(`dir-${id}`);
+      const { input, output } = mcpStreams();
+      const client = clockedClient(t, input, output);
+      const server = await gives(t, runClaudeToolServer({
+        env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' },
+        home,
+        input,
+        output,
+        pubsub: google.client('close-order'),
+        tokens: TOKENS,
+        certs,
+        mailroom: { onError: () => {} }, // the mailroom's errors stay out of the test's output
+      }), 'the tool server started');
+      const events = [];
+      st.after(async () => {
+        client.end();
+        await gives(t, server.closed, 'the tool server closed');
+        events.push(['server closed', fs.existsSync(path.join(dir, 'store.db'))]);
+      });
+      const initReply = await client.initialize();
+      assert.equal(initReply.error, undefined, `set-up: initialize: ${JSON.stringify(initReply.error)}`);
+      const listed = await client.call('friends', { action: 'list' });
+      assert.notEqual(listed.isError, true, `set-up: the tool server answers from its store: ${listed.content.map((c) => c.text).join('')}`);
+      assert.equal(fs.existsSync(path.join(dir, 'store.db')), true, 'set-up: the tool server opened its store in the folder');
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['server closed', true]], 'the tool server had closed its store while the store file and the folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.equal(fs.existsSync(home), false, 'the folder is removed after the hook');
+    });
+  });
+
+  test('makeTempDir: when a later t.after hook throws, the store that an earlier later hook closed was closed before the folder is removed, the folder is still removed, and the error still fails the test', async (t) => {
+    await withStandInTest(t, async ({ t: st, runHooks, leftover }) => {
+      const dir = makeTempDir(st, 'issue149-close-throw-');
+      leftover(dir);
+      const file = path.join(dir, 'store.db');
+      const store = openStore(file);
+      const events = [];
+      const boom = new Error('a later after-hook failed');
+      st.after(() => {
+        store.close();
+        events.push(['store closed', fs.existsSync(file)]);
+      });
+      st.after(() => {
+        events.push('throws');
+        throw boom;
+      });
+      store.setState('close-order', 'written');
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['store closed', true], 'throws'], 'the store was closed while its file and folder were still there');
+      assert.equal(fs.existsSync(dir), false, 'the folder is still removed after a later hook threw');
+      assert.equal(out.ok, false, 'the error of the later hook still fails the test');
+      const surfaced = out.error === boom || (out.error instanceof AggregateError && out.error.errors.includes(boom));
+      assert.ok(surfaced, `the later hook's own error is the one that fails the test, as is or in an AggregateError, got: ${out.error}`);
+    });
+  });
+
+  test('makeTempDir: with two folders on one test, a store in each that later t.after hooks close is closed before its folder is removed, and both folders are removed', async (t) => {
+    await withStandInTest(t, async ({ t: st, runHooks, leftover }) => {
+      const first = makeTempDir(st, 'issue149-close-two-');
+      leftover(first);
+      const second = makeTempDir(st, 'issue149-close-two-');
+      leftover(second);
+      const events = [];
+      for (const [name, dir] of [['first', first], ['second', second]]) {
+        const file = path.join(dir, 'store.db');
+        const store = openStore(file);
+        st.after(() => {
+          store.close();
+          events.push([`${name} store closed`, fs.existsSync(file)]);
+        });
+        store.setState('close-order', name);
+      }
+
+      const out = await runHooks();
+
+      assert.deepEqual(events, [['first store closed', true], ['second store closed', true]], 'each store was closed while its file and folder were still there');
+      assert.equal(out.ok, true, `the after-hooks ran with no error: ${out.error}`);
+      assert.deepEqual([fs.existsSync(first), fs.existsSync(second)], [false, false], 'both folders are removed');
+    });
   });
 });
