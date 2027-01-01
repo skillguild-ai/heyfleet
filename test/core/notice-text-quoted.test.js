@@ -174,20 +174,215 @@ const SLOW = {
   'the same with the second word at the end': `${'【'.repeat(1247)}heyfleet${'\u2057'.repeat(1248)}notice`,
 };
 
-// A plain line takes some 10 ms. The limit is wide, and the best of three tries
-// counts, because the computer that runs this may be busy.
-const LIMIT_MS = 1000;
-async function assertFast(what, run) {
-  let best = Infinity;
-  let result;
-  for (let tries = 0; tries < 3 && best >= LIMIT_MS; tries += 1) {
-    const start = performance.now();
-    result = await run();
-    best = Math.min(best, performance.now() - start);
+// No clock can say this on a busy computer, so each pattern that meets a long
+// text is read before it runs, and runs only when its shape cannot make the
+// engine walk the text again and again; and the patterns are given, all
+// together, no more than a few lengths of the text (2027-01-01).
+const LONG = 1000; // a text of this length or more is a long line
+const WORK = 200_000; // characters given to patterns in one answer; the longest case takes some 30,000
+const FEW = 32; // a repeat of up to this many costs a fixed amount; a longer one counts as unbounded
+
+// The one piece of a pattern that stands at `at`: a backreference, an anchor,
+// the opening of a look-around or of a group, or one character or class. And
+// the repeat that may follow it.
+const PIECE = /(\\[1-9]|\\k)|(\\[bB]|[$^])|(\(\?<?[=!])|(\(\?:|\(\?<[^=!>]*>|\((?!\?))|(\\[pPu]\{[^}]*\}|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\c[A-Za-z]|\\[\s\S]|\[(?:\\[\s\S]|[^\\\]])*\]|[^\\()[\]|*+?{}])/y;
+const REPEAT = /(?:([*+?])|\{(\d+)(,(\d*))?\})\??/y;
+
+// The alternatives of a pattern, each a list of parts { atom | anchor | alts,
+// look, min, max }. Throws on what it does not know, a backreference among it.
+function parse(source) {
+  let at = 0;
+  const take = (pattern) => {
+    pattern.lastIndex = at;
+    const found = pattern.exec(source);
+    if (found) at = pattern.lastIndex;
+    return found;
+  };
+  const alternatives = () => {
+    const all = [[]];
+    while (at < source.length && source[at] !== ')') {
+      if (source[at] === '|') {
+        all.push([]);
+        at += 1;
+      } else all.at(-1).push(part());
+    }
+    return all;
+  };
+  const part = () => {
+    const found = take(PIECE);
+    if (!found || found[1]) throw new Error(found ? 'a backreference' : `not understood at ${at}`);
+    const [, , anchor, look, group, atom] = found;
+    const one = { anchor, atom, look };
+    if (look || group) {
+      one.alts = alternatives();
+      if (source[at] !== ')') throw new Error(`no ) at ${at}`);
+      at += 1;
+    }
+    const repeat = take(REPEAT);
+    one.min = 1;
+    one.max = 1;
+    if (repeat?.[1]) {
+      one.min = repeat[1] === '+' ? 1 : 0;
+      one.max = repeat[1] === '?' ? 1 : Infinity;
+    } else if (repeat) {
+      one.min = Number(repeat[2]);
+      one.max = repeat[3] ? Number(repeat[4] || Infinity) : one.min;
+    }
+    return one;
+  };
+  const all = alternatives();
+  if (at < source.length) throw new Error(`not understood at ${at}`);
+  return all;
+}
+
+const unbounded = (part) => part.max > FEW || (part.alts?.some((sequence) => sequence.some(unbounded)) ?? false);
+
+// The classes that can take the first character of what `sequence` matches,
+// and whether it can match with none.
+function firstOf(sequence) {
+  const atoms = [];
+  for (const part of sequence) {
+    if (part.anchor || part.look) continue; // takes no character
+    const inner = part.alts?.map(firstOf);
+    atoms.push(...(inner ? inner.flatMap((one) => one.atoms) : [part.atom]));
+    if (part.min > 0 && !inner?.some((one) => one.empty)) return { atoms, empty: false };
   }
-  assert.ok(best < LIMIT_MS, `${what}: ${Math.round(best)} ms, the best of three`);
+  return { atoms, empty: true };
+}
+
+// Whether one character can be taken by both classes, by the engine's own word
+// over every character.
+const taken = new Map(); // flags and class -> the characters that it takes
+let everyOne;
+function overlap(one, other, flags) {
+  const mode = flags.replace(/[^ius]/g, '');
+  const key = `${mode} ${other}`;
+  if (!taken.has(key)) {
+    everyOne ??= Array.from({ length: 0x110000 }, (_, n) => (n >= 0xd800 && n <= 0xdfff ? '' : String.fromCodePoint(n))).join('');
+    taken.set(key, everyOne.match(new RegExp(other, `g${mode}`)) ?? []);
+  }
+  const single = new RegExp(`^(?:${one})$`, mode);
+  return taken.get(key).some((c) => single.test(c));
+}
+
+// Where the engine can be made to go back over the same characters again and
+// again in `sequence`.
+function faultsIn(sequence, flags) {
+  const faults = [];
+  let varied = false; // something before can take more or fewer characters
+  sequence.forEach((part, i) => {
+    if (part.alts) {
+      // A look ahead with an unbounded repeat runs once only where nothing of
+      // varying width stands before it; a look behind never has one; a group
+      // is not repeated and holds none.
+      if (part.look && unbounded(part) && (varied || part.look.startsWith('(?<'))) faults.push('a look-around with an unbounded repeat runs again and again');
+      if (!part.look && (part.min !== 1 || part.max !== 1)) faults.push('a repeated group');
+      else if (!part.look && unbounded(part)) faults.push('an unbounded repeat inside a group');
+      for (const alternative of part.alts) faults.push(...faultsIn(alternative, flags));
+    } else if (part.atom && unbounded(part)) {
+      // After X* either nothing unbounded follows, so that each place to go
+      // back to costs the same; or what follows must begin with a character
+      // that X does not take, so that the engine fails at once at each place
+      // but the last.
+      const rest = sequence.slice(i + 1);
+      const next = firstOf(rest);
+      const failsAtOnce = !next.empty && !next.atoms.some((atom) => overlap(part.atom, atom, flags));
+      if (rest.some(unbounded) && !failsAtOnce) faults.push(`${part.atom} is repeated, what follows can take the same characters, and another unbounded repeat comes after`);
+    }
+    if (!part.anchor && !part.look && (part.alts || part.min !== part.max)) varied = true;
+  });
+  return faults;
+}
+
+// Why a search with this pattern could take more than a walk or a few along a
+// long text; [] when it cannot. It takes a small part of the syntax and refuses
+// the rest.
+function backtracking({ source, flags }) {
+  if (flags.includes('v')) return ['the v flag'];
+  let alternatives;
+  try {
+    alternatives = parse(source);
+  } catch (error) {
+    return [error.message];
+  }
+  return alternatives.flatMap((sequence) => {
+    // Tried at one place only, of a bounded width wherever it is tried, or one
+    // repeated class and nothing else (it goes on after what it took).
+    const once = sequence[0]?.anchor === '^' && !flags.includes('m');
+    const oneClass = sequence.length === 1 && sequence[0].atom !== undefined;
+    const everywhere = !once && !oneClass && sequence.some(unbounded) ? ['tried at every place of the text, with an unbounded repeat'] : [];
+    return [...everywhere, ...faultsIn(sequence, flags)];
+  });
+}
+
+// Runs `run` with every pattern watched. One that meets a long text and could
+// walk it again and again is not run, so that it fails here at once and stalls
+// nothing. A search written out by hand, with no pattern, is not seen.
+async function assertLinear(what, run) {
+  const exec = RegExp.prototype.exec;
+  const refused = new Set();
+  let looked = 0;
+  let given = 0;
+  function watched(value) {
+    const { length } = String(value);
+    given += length;
+    if (given > WORK) {
+      refused.add(`the patterns were given more than ${WORK} characters`);
+      return null;
+    }
+    if (length >= LONG) {
+      let faults;
+      RegExp.prototype.exec = exec; // reading a pattern takes patterns
+      try {
+        faults = backtracking(this);
+      } finally {
+        RegExp.prototype.exec = watched;
+      }
+      if (faults.length > 0) {
+        refused.add(`${this}: ${faults.join('; ')}`);
+        return null;
+      }
+      looked += 1;
+    }
+    return exec.call(this, value);
+  }
+  let result;
+  RegExp.prototype.exec = watched;
+  try {
+    result = await run();
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
+  assert.deepEqual([...refused], [], `${what}: the line is looked through once`);
+  assert.ok(looked > 0, `${what}: set-up: the long line met a pattern that was read`);
   return result;
 }
+
+// The reading itself, on patterns worked out by hand.
+test('the reading of patterns takes those that walk a long line once and refuses those that can walk it again and again', () => {
+  for (const linear of [
+    /[^\n\u2028]+/g, // one repeated class and nothing else
+    /[\p{M}]/gu, // one character
+    /^(?!\s*>)x/u, // a look ahead at the start
+    /^(?=[ -]*<)[ -]*ab+(?:c|d)/u, // the sign is looked for ahead, once; each repeat meets what it cannot take
+    /^[ -]*<[^a]*a/u, // the first repeat cannot take the sign
+  ]) assert.deepEqual(backtracking(linear), [], String(linear));
+  for (const slow of [
+    /^[^a]*<[^a]*a/u, // the rest is walked again for each sign, which the first repeat takes too
+    /<[^a]*a/u, // tried at every place of the line
+    /\s+$/, // the same, from each blank to the end
+    /^\s*-?\s*a/u, // the blanks are split in two in every way
+    // A repeated group, given as data so that no regex is built from it: its
+    // time doubles with each character, and the code scan refuses such a regex.
+    { source: '^(?:-+)+a', flags: 'u' },
+    /^(?:-|-a)*b/u, // a repeated choice
+    /^-*(?=-*a)b/u, // a look ahead run again at each place
+    /(?<=a-*)b/u, // a look behind of no bounded width
+    /^(-)\1/u, // a backreference
+    /^.*a.*b/u, // what follows can be taken by the repeat before
+    /^[a-z]*A[a-z]*b/iu, // capitals count as the same letter
+  ]) assert.notDeepEqual(backtracking(slow), [], `/${slow.source}/${slow.flags}`);
+});
 
 test('a text made to be slow to look through: each answer of inbox comes at once', { timeout: 120_000 }, async (t) => {
   const w = await world(t);
@@ -197,7 +392,7 @@ test('a text made to be slow to look through: each answer of inbox comes at once
     k += 1;
     const m = notice({ n: k, body, wake: true, created: w.time.now, expires: w.time.now + 1000 * SECOND });
     assert.deepEqual((await w.receive([m])).map((r) => r.result), ['stored'], 'set-up');
-    const answer = await assertFast(what, () => w.tools.inbox({ id: m.idHex }, { chat: KQ_HOME }));
+    const answer = await assertLinear(what, () => w.tools.inbox({ id: m.idHex }, { chat: KQ_HOME }));
     assert.equal(answer.status, 'ok', answer.text);
     const { text } = take(answer.text);
     // Only the last one looks like a first line, over all its 7,499 bytes.
@@ -208,7 +403,7 @@ test('a text made to be slow to look through: each answer of inbox comes at once
 test('a text made to be slow to look through: the mail of Orca, which carries it whole, is made at once', { timeout: 120_000 }, async () => {
   for (const [what, body] of Object.entries(SLOW)) {
     assert.ok(bytes(body) <= 7500, `set-up: ${what} fits 7,500 bytes (${bytes(body)})`);
-    const mail = await assertFast(what, () => wrapNotice({
+    const mail = await assertLinear(what, () => wrapNotice({
       messageId: '01'.repeat(16), from: 'x', fromBot: 'kq-b', fromAddress: 'owner/mac-b/codex/kq-b', toBot: 'kq', toChat: '',
       replyTo: 'owner/mac-b/codex/kq-b/home', body, created: NOW, expires: NOW + SECOND, account: ACCOUNT_B, accountOutcome: 'label only', fyi: false,
     }, 'kq'));

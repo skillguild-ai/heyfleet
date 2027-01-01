@@ -657,44 +657,72 @@ test('a notice redelivered after it was read is a duplicate, stays read and is n
 
 // ============================================================ the time of the check, and the sender's address
 
-// Another process holds SQLite's write lock while
-// a notice expires. With no `now`, the time is read after the lock is taken, so
-// the notice has expired by then. Real lock, real second process
-// (helpers/worker.js holdWrite); Date.now() is the test's: 1 ms before the
-// expiry until the other process's commit can be read, at the expiry from then
-// on. So a time read before the lock is taken still finds the notice current,
-// however slowly the other process starts.
+// Another connection holds SQLite's write lock while a notice expires. With no
+// `now`, the time is read after the lock is taken, so the notice has expired by
+// then. Real lock, a second connection to the file; both are in this process, so
+// that the call itself says when it asks for the lock, and only then does the
+// other connection commit: no clock says which comes first (2027-01-01).
+// Date.now() is the test's: 1 ms before the expiry until that commit, at the
+// expiry from then on. So a time read before the lock is taken finds the notice
+// current, every time.
+const SQLITE_BUSY = 5;
+const HELD_MS = 2000; // how long the lock may be held: a store set to wait less would give up
 async function noticeExpiringUnderALock(t) {
   const ctx = await friendSetup(t);
   const expires = Date.now() + HOUR;
   const a = noticeOf({ n: 1, created: expires - HOUR, expires });
   await seed(ctx, [a], { now: Date.now() });
-  const locker = await ctx.s.worker({ file: ctx.file });
-  assert.equal(locker.startError, null, 'the lock holder started');
-  const peek = new DatabaseSync(ctx.file, { readOnly: true });
-  ctx.s.onCleanup(() => peek.close());
-  const row = peek.prepare('SELECT 1 FROM messages WHERE message_id = ?');
-  const committed = () => row.get('held-by-another-process') !== undefined;
-  // 2 s: longer than this process may stand still, under the 5 s busy timeout.
-  await locker.request('holdWrite', { id: 'held-by-another-process', holdMs: 2000 });
-  t.mock.method(Date, 'now', () => (committed() ? expires : expires - 1)); // put back when the test ends
-  assert.equal(committed(), false, 'set-up: the other process still holds the lock when the call starts');
+  const other = new DatabaseSync(ctx.file);
+  ctx.s.onCleanup(() => other.close());
+  other.exec('BEGIN IMMEDIATE');
+  let committed = false;
+  // The wait that the store has set for a lock is read when the call asks for
+  // it. That one ask is then made with no wait, so that it is refused while the
+  // other connection holds the lock, which shows that the lock is real. Then
+  // the other commits, as it would during the wait, and the ask is made again.
+  const lock = { asks: [], wait: undefined }; // what the first ask met, and the ms set for it
+  const exec = ctx.store.db.exec;
+  t.mock.method(ctx.store.db, 'exec', function (sql) { // put back when the test ends
+    if (sql !== 'BEGIN IMMEDIATE' || committed) return exec.call(this, sql);
+    lock.wait = this.prepare('PRAGMA busy_timeout').get().timeout;
+    exec.call(this, 'PRAGMA busy_timeout = 0');
+    try {
+      exec.call(this, sql);
+      lock.asks.push('the lock was free');
+      return undefined;
+    } catch (error) {
+      lock.asks.push(error.errcode);
+    } finally {
+      exec.call(this, `PRAGMA busy_timeout = ${lock.wait}`);
+    }
+    other.exec('COMMIT');
+    committed = true;
+    return exec.call(this, sql);
+  });
+  t.mock.method(Date, 'now', () => (committed ? expires : expires - 1)); // put back when the test ends
+  assert.equal(committed, false, 'set-up: the other connection still holds the lock when the call starts');
   const left = expires - Date.now();
-  t.diagnostic(`ms left on the notice when the call starts: ${left}`);
   assert.ok(left > 0, 'set-up: the notice has not expired yet when the call starts');
-  return { ctx, a };
+  return { ctx, a, lock };
 }
 
 test('claimAnnouncements without now does not claim a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
-  const { ctx } = await noticeExpiringUnderALock(t);
-  const out = notices.claimAnnouncements(ctx.store, { chat: HOME });
+  const { ctx, lock } = await noticeExpiringUnderALock(t);
+  let out;
+  assert.doesNotThrow(() => { out = notices.claimAnnouncements(ctx.store, { chat: HOME }); });
   assert.deepEqual(out, { claimed: 0, unread: 0, hint: null });
+  assert.deepEqual(lock.asks, [SQLITE_BUSY], 'set-up: the call met the write lock of the other connection');
+  assert.ok(lock.wait >= HELD_MS, `the store was set to wait for the lock: ${lock.wait} ms`);
 });
 
 test('readInbox without now does not return a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
-  const { ctx, a } = await noticeExpiringUnderALock(t);
-  assert.deepEqual(readAll(ctx.store, { chat: HOME }), []);
+  const { ctx, a, lock } = await noticeExpiringUnderALock(t);
+  let read;
+  assert.doesNotThrow(() => { read = readAll(ctx.store, { chat: HOME }); });
+  assert.deepEqual(read, []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', 'it was not marked read');
+  assert.deepEqual(lock.asks, [SQLITE_BUSY], 'set-up: the call met the write lock of the other connection');
+  assert.ok(lock.wait >= HELD_MS, `the store was set to wait for the lock: ${lock.wait} ms`);
 });
 
 test('claimAnnouncements and readInbox read the time from clock() when now is not given', async (t) => {

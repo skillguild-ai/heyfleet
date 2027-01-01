@@ -33,7 +33,7 @@ import { open } from '../../core/seal.js';
 import { encodeSigned, decodeSigned } from '../../core/wire.js';
 import { signBoth } from '../../core/signature.js';
 import { PubSubError } from '../../core/pubsub.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 import { fakeGoogle } from './helpers/google.js';
 import {
   A,
@@ -96,15 +96,31 @@ const ACCOUNT_BY = new Map([
   [D, 'd-msg@my-gcp-project.iam.gserviceaccount.com'],
 ]);
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
+// Moves the test's clock, a small step and a turn of the event loop at a time,
+// until done() says yes (2027-01-01). A mailroom waits on timers only, over a
+// store and a fake Google in this process, so what is due has run by the next
+// turn, however busy the machine is. One that never gets there fails here, by
+// assertion, after a set number of steps.
+async function onTheClock(t, done, what, { ms = 5000 } = {}) {
+  for (let passed = 0; passed < ms; passed += 10) {
+    if (done()) return;
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`${what} did not happen in ${ms} ms of the test's clock`);
 }
+
+// What `promise` gives, with the clock moved until it does.
+async function gives(t, promise, what) {
+  let outcome;
+  promise.then((value) => { outcome = { value }; }, (error) => { outcome = { error }; });
+  await onTheClock(t, () => outcome, what);
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
+
+// stop() of a mailroom, whose loops end their waits only as the clock moves.
+const stopOnTheClock = (t, mailroom, what) => gives(t, mailroom.stop(), what);
 
 function unframe(buffer) {
   const parts = [];
@@ -396,10 +412,13 @@ test('two apps never open at the same time — A asks a 2nd and 3rd time before 
 // ============================================================ takeover & unchanged receiveAccept
 
 test('takeover — first mailroom asks again and stops, second mailroom takes over the same store and becomes friend on the answer', T, async (t) => {
+  // Every wait of the two mailrooms, of their leases and of the fake Google is
+  // on a clock that only the test moves.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A-setup' });
   const b = w.addNode(B, { label: 'B' });
-  const r1 = await setupLostAccept(w, a, b);
+  const r1 = await gives(t, setupLostAccept(w, a, b), 'set-up: the accept gets lost');
   // Release setup lease so mailroom A1 can take it.
   a.lease.release();
 
@@ -427,22 +446,22 @@ test('takeover — first mailroom asks again and stops, second mailroom takes ov
       holder: 'A1',
       ...FAST,
     });
-    await waitFor(() => m1.state === 'active', { timeoutMs: 3000, what: 'A1 to become active' });
+    await onTheClock(t, () => m1.state === 'active', 'A1 to become active', { ms: 3000 });
 
     // Move clock to +6h: A1 asks again and publishes hello 2.
     w.now = T0 + SIX_HOURS;
-    await waitFor(() => w.google.queued(b.inbox) >= 1, { timeoutMs: 5000, what: 'A1 to publish repeated ask' });
+    await onTheClock(t, () => w.google.queued(b.inbox) >= 1, 'A1 to publish repeated ask');
     assert.equal(hellosTo(a.store, B).length, 2, 'A1 queued the repeated ask');
     assert.equal(hellosTo(a.store, B)[1].payload.request, r1);
 
     // Stop A1 (handing over the store).
-    await within(m1.stop(), 5000, 'A1.stop()');
+    await stopOnTheClock(t, m1, 'A1.stop()');
     assert.equal(m1.state, 'stopped');
 
     // B receives A1's repeated ask and publishes the answer to A's inbox.
-    const bRecv = await w.pullAndReceive(b);
+    const bRecv = await gives(t, w.pullAndReceive(b), 'B to read the repeated ask');
     assert.equal(bRecv.results[0]?.reason, 'already-friends');
-    await w.drain(b);
+    await gives(t, w.drain(b), 'B to publish its answer');
     assert.equal(w.google.queued(a.inbox), 1, 'B published the answer for A2');
 
     // A2 takes over the same store file and reads B's answer.
@@ -462,12 +481,12 @@ test('takeover — first mailroom asks again and stops, second mailroom takes ov
       holder: 'A2',
       ...FAST,
     });
-    await waitFor(() => m2.state === 'active', { timeoutMs: 3000, what: 'A2 to become active' });
-    await waitFor(() => isFriend(a.store, B.id) === true, { timeoutMs: 5000, what: 'A2 to become friend on B answer' });
+    await onTheClock(t, () => m2.state === 'active', 'A2 to become active', { ms: 3000 });
+    await onTheClock(t, () => isFriend(a.store, B.id) === true, 'A2 to become friend on B answer');
     assert.equal(isFriend(storeA2, B.id), true);
   } finally {
-    if (m1) await within(m1.stop(), 5000, 'A1.stop()').catch(() => {});
-    if (m2) await within(m2.stop(), 5000, 'A2.stop()').catch(() => {});
+    if (m1) await stopOnTheClock(t, m1, 'A1.stop()').catch(() => {});
+    if (m2) await stopOnTheClock(t, m2, 'A2.stop()').catch(() => {});
   }
 });
 
@@ -657,6 +676,9 @@ test('no ask without the lease — settleWaiting throws HEYFLEET_LEASE_LOST and 
 });
 
 test('no ask without the lease — a standby mailroom queues nothing even when its clock is past 6h, and asks once active', T, async (t) => {
+  // Every wait of the two mailrooms and of their leases, and the leases' age,
+  // is on a clock that only the test moves.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A-setup' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -672,6 +694,7 @@ test('no ask without the lease — a standby mailroom queues nothing even when i
 
   let m1 = null;
   let m2 = null;
+  let standbyRounds = 0; // m2 says onWorks each time it finds the lease held
   try {
     m1 = startMailroom({
       store: storeA1,
@@ -688,7 +711,7 @@ test('no ask without the lease — a standby mailroom queues nothing even when i
       holder: 'A1',
       ...FAST,
     });
-    await waitFor(() => m1.state === 'active', { timeoutMs: 3000, what: 'A1 active' });
+    await onTheClock(t, () => m1.state === 'active', 'A1 active', { ms: 3000 });
 
     m2 = startMailroom({
       store: storeA2,
@@ -704,19 +727,21 @@ test('no ask without the lease — a standby mailroom queues nothing even when i
       clock: () => T0 + 12 * HOUR, // standby is 12h ahead
       holder: 'A2',
       ...FAST,
+      onWorks: () => { standbyRounds += 1; },
     });
-    await sleep(200);
+    // Ten rounds of the standby: the time for many polls of an active mailroom.
+    await onTheClock(t, () => standbyRounds >= 10, 'ten standby rounds of A2');
     assert.equal(m1.state, 'active');
     assert.equal(m2.state, 'standby');
     assert.equal(hellosTo(a.store, B).length, 1, 'standby mailroom queues no ask even when its clock is past 6h');
 
     // Positive contrast: once A1 stops and A2 takes over, A2 queues the ask.
-    await within(m1.stop(), 5000, 'A1.stop()');
-    await waitFor(() => m2.state === 'active', { timeoutMs: 3000, what: 'A2 active after takeover' });
-    await waitFor(() => hellosTo(a.store, B).length === 2, { timeoutMs: 3000, what: 'A2 to queue repeated ask once active' });
+    await stopOnTheClock(t, m1, 'A1.stop()');
+    await onTheClock(t, () => m2.state === 'active', 'A2 active after takeover', { ms: 3000 });
+    await onTheClock(t, () => hellosTo(a.store, B).length === 2, 'A2 to queue repeated ask once active', { ms: 3000 });
   } finally {
-    if (m1) await within(m1.stop(), 5000, 'A1.stop()').catch(() => {});
-    if (m2) await within(m2.stop(), 5000, 'A2.stop()').catch(() => {});
+    if (m1) await stopOnTheClock(t, m1, 'A1.stop()').catch(() => {});
+    if (m2) await stopOnTheClock(t, m2, 'A2.stop()').catch(() => {});
   }
 });
 

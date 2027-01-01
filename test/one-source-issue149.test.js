@@ -33,7 +33,6 @@ import { mcpStreams, mcpClient } from './core/helpers/mcp-client.js';
 import { fakeGoogle } from './core/helpers/google.js';
 import { B, ACCOUNT_A, certs } from './core/helpers/messages.js';
 import { befriendOn, notices as noticeRows } from './core/helpers/peers.js';
-import { sleep, waitFor } from './core/helpers/procs.js';
 import { APP_LS } from './plugins/antigravity/helpers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -83,25 +82,51 @@ function readTree(dir) {
   return out;
 }
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
+// Moves the test's clock, a small step and a turn of the event loop at a time,
+// until done() says yes (2027-01-01). The tool servers and mailrooms here run in
+// this process, over a store and a fake Google, and wait on timers only, so what
+// is due has run by the next turn, however busy the machine is. One that never
+// gets there fails here, by assertion, after a set number of steps.
+async function onTheClock(t, done, what, { ms = 5000 } = {}) {
+  for (let passed = 0; passed < ms; passed += 10) {
+    if (done()) return;
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`${what} did not happen in ${ms} ms of the test's clock`);
+}
+
+// What `promise` gives, with the clock moved until it does.
+async function gives(t, promise, what) {
+  let outcome;
+  Promise.resolve(promise).then((value) => { outcome = { value }; }, (error) => { outcome = { error }; });
+  await onTheClock(t, () => outcome, what);
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
+
+// A client whose every reply is waited for on the test's clock: one that never
+// comes fails the test by assertion.
+function clockedClient(t, input, output) {
+  const client = mcpClient(input, output, { timeoutMs: null });
+  const { request } = client;
+  client.request = (method, params, options) => gives(t, request(method, params, options), `the reply to ${params?.name ?? method}`);
+  return client;
 }
 
 async function initServerVersion(t, startFn) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 10_000 });
+  const client = clockedClient(t, input, output);
   const server = await startFn({ input, output });
-  t.after(async () => {
+  let reply;
+  try {
+    reply = await client.initialize();
+  } finally {
+    // Closed here, not in an after-hook: the after-hook that removes a copy's
+    // folder is registered earlier, so it runs earlier.
     client.end();
-    await within(server.closed, 5000, 'tool server closed').catch(() => {});
-  });
-  const reply = await client.initialize();
+    await gives(t, server.closed, 'tool server closed').catch(() => {});
+  }
   assert.equal(reply.error, undefined, `initialize error: ${JSON.stringify(reply.error)}`);
   return { server, client, reply, version: reply.result?.serverInfo?.version };
 }
@@ -236,7 +261,7 @@ describe('version source in scripts/build.js and repo manifests', () => {
 // ============================================================ 2. Tool server MCP initialize version
 
 describe('all five tool servers report manifest/package version on initialize', () => {
-  test('all five tool servers in-repo report package.json version (ON and OFF where gated)', async (t) => {
+  test('all five tool servers in-repo report package.json version (ON and OFF where gated)', { timeout: 120_000 }, async (t) => {
     const emptyHome = makeTempDir(t, 'issue149-empty-home-');
     const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
 
@@ -254,6 +279,7 @@ describe('all five tool servers report manifest/package version on initialize', 
 
     for (const [label, startFn] of cases) {
       await t.test(label, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
         const { version } = await initServerVersion(st, startFn);
         assert.notEqual(version, '0.0.0', `${label}: must not report 0.0.0`);
         assert.equal(version, PKG_VERSION, `${label}: serverInfo.version must match package.json`);
@@ -261,7 +287,7 @@ describe('all five tool servers report manifest/package version on initialize', 
     }
   });
 
-  test('isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', async (t) => {
+  test('isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', { timeout: 120_000 }, async (t) => {
     const emptyHome = makeTempDir(t, 'issue149-isolated-home-');
     const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
     const SENTINEL = '9.8.7-test.1';
@@ -320,6 +346,7 @@ describe('all five tool servers report manifest/package version on initialize', 
 
     for (const spec of specs) {
       await t.test(`standalone ${spec.name} (${spec.manifestRel})`, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
         const isoRoot = makeTempDir(st, `issue149-iso-${spec.name}-`);
         const copyDir = path.join(isoRoot, spec.name);
         fs.cpSync(path.join(REPO_ROOT, 'plugins', spec.name), copyDir, { recursive: true });
@@ -503,7 +530,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
     assert.equal(fs.existsSync(missingDir), false, 'must not create missing dir');
   });
 
-  test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 120_000, concurrency: true }, async (t) => {
+  test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 120_000 }, async (t) => {
     const PROJECT = 'heyfleet-test';
     const B_KQ = 'owner/mac-b/codex/kq';
     const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
@@ -644,20 +671,27 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
       },
     ];
 
-    const pending = [];
+    // One case after another: each moves its own clock.
     for (const h of harnesses) {
       for (const [label, nextRobot] of transitions) {
-        pending.push(t.test(`${h.name}: robot null -> ${label}`, async (st) => {
+        await t.test(`${h.name}: robot null -> ${label}`, async (st) => {
+          // Every wait of the server or mailroom, its standby round and its
+          // waker among them, and the age of its lease, is on this clock.
+          st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
           const me = setupHarnessHome(st, h.name);
           const google = fakeGoogle({ emptyWaitMs: 10 });
           google.addSubscription(`inbox-${me.id}`);
           google.addSubscription(`dir-${me.id}`);
           const pubsub = google.client(`robot-${h.name}-${label}`);
           let state = null;
+          const states = [];
           const errors = [];
           const mailroom = {
             ...FAST,
-            onState: (next) => { state = next; },
+            onState: (next) => {
+              state = next;
+              states.push(next);
+            },
             onError: (e) => errors.push(e),
           };
 
@@ -668,63 +702,77 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
           let client = null;
           if (h.kind === 'tool-server') {
             const { input, output } = mcpStreams();
-            client = mcpClient(input, output, { timeoutMs: 10_000 });
-            const server = await h.start({ home: me.home, pubsub, input, output, mailroom });
+            client = mcpClient(input, output, { timeoutMs: null });
+            const server = await gives(st, h.start({ home: me.home, pubsub, input, output, mailroom }), `${h.name} start`);
             st.after(async () => {
               client.end();
-              await within(server.closed, 5000, `${h.name} closed`).catch(() => {});
+              await gives(st, server.closed, `${h.name} closed`).catch(() => {});
             });
-            await client.initialize();
+            await gives(st, client.initialize(), `${h.name} initialize`);
           } else {
-            const running = await h.start({ home: me.home, pubsub, mailroom });
-            st.after(() => within(running.stop(), 5000, `${h.name} stop`).catch(() => {}));
+            const running = await gives(st, h.start({ home: me.home, pubsub, mailroom }), `${h.name} start`);
+            st.after(() => gives(st, running.stop(), `${h.name} stop`).catch(() => {}));
           }
 
-          await waitFor(() => state === 'active', { timeoutMs: 5000, what: `${h.name} active` });
+          await onTheClock(st, () => state === 'active', `${h.name} active`);
 
           if (client) {
-            const whoBefore = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+            const whoBefore = await gives(st, client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) }), `${h.name} baseline whoami`);
             assert.notEqual(whoBefore.isError, true, `${h.name} baseline whoami`);
           }
           assert.equal(pubsub.publishes.length, 0, `${h.name}: zero publishes before change`);
 
           setRobot(me.dir, me.config, nextRobot);
 
-          await waitFor(
+          await onTheClock(
+            st,
             () => state === 'standby' && errors.some((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED'),
-            { timeoutMs: 2000, what: `${h.name} standby + HEYFLEET_CONFIG_CHANGED after robot -> ${label}` },
+            `${h.name} standby + HEYFLEET_CONFIG_CHANGED after robot -> ${label}`,
+            { ms: 2000 },
           );
-          await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 2000, what: `${h.name} lease released` });
+          await onTheClock(st, () => leaseHolder(checkStore) === null, `${h.name} lease released`, { ms: 2000 });
           const callsAfterStop = pubsub.calls.length;
+          const statesAfterStop = states.length;
 
           if (client) {
-            const whoAfter = await client.call('whoami', { chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+            const whoAfter = await gives(st, client.call('whoami', { chat_ticket: issueTicket(checkStore, { chat: 'c1' }) }), `${h.name} whoami`);
             assert.equal(whoAfter.isError, true, `${h.name} whoami must refuse after robot -> ${label}`);
-            const sendAfter = await client.call('send', {
+            const sendAfter = await gives(st, client.call('send', {
               to: B_KQ,
               body: 'must be refused after robot change',
               chat_ticket: issueTicket(checkStore, { chat: 'c1' }),
-            });
+            }), `${h.name} send`);
             assert.equal(sendAfter.isError, true, `${h.name} send must refuse after robot -> ${label}`);
           }
 
-          await sleep(120);
+          // Each standby round reads the changed config and says so. Five of
+          // them cover more than 120 ms of the test's clock.
+          const told = () => errors.filter((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED').length;
+          const toldBefore = told();
+          await onTheClock(st, () => told() >= toldBefore + 5, `${h.name}: five standby rounds`);
+          assert.ok(!states.slice(statesAfterStop).includes('active'), `${h.name}: not active again in any of those rounds`);
           assert.equal(state, 'standby', `${h.name} stays in standby`);
           assert.equal(noticeRows(checkStore).length, 0, `${h.name}: nothing queued in outbox`);
           assert.equal(pubsub.publishes.length, 0, `${h.name}: nothing published`);
           assert.equal(pubsub.calls.length, callsAfterStop, `${h.name}: no Pub/Sub activity after standby`);
-        }));
+        });
       }
     }
-    await Promise.all(pending);
   });
 
-  test('startAntigravityToolServer with damaged identity.json still initializes and serves friends list and ticketed inbox while failing whoami', async (t) => {
+  test('startAntigravityToolServer with damaged identity.json still initializes and serves friends list and ticketed inbox while failing whoami', { timeout: 120_000 }, async (t) => {
     for (const [label, badIdentity] of [
       ['truncated JSON', '{ truncated'],
       ['missing key fields', '{"v":1}'],
     ]) {
       await t.test(label, async (st) => {
+        st.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+        // Run last added first. This after-hook is registered before the one
+        // that removes the folder, so the server and the store close before it.
+        const ends = [];
+        st.after(async () => {
+          for (const end of ends.reverse()) await end();
+        });
         const home = makeTempDir(st, 'issue149-agy-badid-');
         const dir = path.join(home, '.heyfleet', 'antigravity');
         fs.mkdirSync(dir, { recursive: true });
@@ -735,12 +783,12 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
         );
 
         const store = openStore(path.join(dir, 'store.db'));
-        st.after(() => store.close());
+        ends.push(() => store.close());
         setChat(store, { chat: 'conv-1', bot: 'kq' });
 
         const google = fakeGoogle({ emptyWaitMs: 10 });
         const { input, output } = mcpStreams();
-        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+        const client = clockedClient(st, input, output);
 
         const server = await startAntigravityToolServer({
           home,
@@ -752,9 +800,9 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
           tokens: TOKENS,
           certs,
         });
-        st.after(async () => {
+        ends.push(async () => {
           client.end();
-          await within(server.closed, 5000, 'agy server closed').catch(() => {});
+          await gives(st, server.closed, 'agy server closed').catch(() => {});
         });
 
         const initReply = await client.initialize();
