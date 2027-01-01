@@ -383,33 +383,35 @@ test('countOpenJobs counts all routed unfinished read jobs regardless of age (in
   const plainRead = notice({ n: 21, toBot: 'kq', toChat: 'review', wake: true, created: now - 2 * HOUR, expires: now + DAY });
   // 6. Legacy recordless read job (state='read', read_at=NULL, start=NULL, ended=NULL) -> NOT counted.
   const legacyJob = jobFrom({ toBot: 'kq', toChat: 'review', created: now - 2 * HOUR, expires: now + DAY });
-  // 7. Job from C who is then removed -> NOT counted.
-  const removedFriendJob = jobFrom({ from: C, toBot: 'kq', toChat: 'review', created: now - 2 * HOUR, expires: now + DAY });
-  // 8. Job routed to kq/home (different chat) -> NOT counted on C1, counted on C2.
+  // 7. Job from C left unread when C is removed (removeFriend sets state='read', removed=now) -> NOT counted.
+  const removedUnreadJob = jobFrom({ from: C, toBot: 'kq', toChat: 'review', created: now - 2 * HOUR, expires: now + DAY });
+  // 8. Job from C read BEFORE C is removed (keeps removed IS NULL, still endable via endJob) -> COUNTED.
+  const readBeforeRemoveJob = jobFrom({ from: C, toBot: 'kq', toChat: 'review', created: now - 2 * HOUR, expires: now + DAY });
+  // 9. Job routed to kq/home (different chat) -> NOT counted on C1, counted on C2.
   const homeJob = jobFrom({ toBot: 'kq', toChat: '', created: now - 10 * DAY, expires: now - 3 * DAY });
 
   await deliver(ctx, [oldJob, homeJob], now - 8 * DAY - HOUR);
   notices.markRead(store, [oldJob.idHex, homeJob.idHex], { now: now - 8 * DAY });
 
-  await deliver(ctx, [recentJob, unreadJob, endedJob, plainRead, legacyJob, removedFriendJob], now - HOUR);
-  notices.markRead(store, [recentJob.idHex, endedJob.idHex, plainRead.idHex, removedFriendJob.idHex], { now: now - 30 * MINUTE });
+  await deliver(ctx, [recentJob, unreadJob, endedJob, plainRead, legacyJob, removedUnreadJob, readBeforeRemoveJob], now - HOUR);
+  notices.markRead(store, [recentJob.idHex, endedJob.idHex, plainRead.idHex, readBeforeRemoveJob.idHex], { now: now - 30 * MINUTE });
   store.db.prepare(`UPDATE messages SET ended = 'done', ended_at = ? WHERE message_id = ?`).run(now - 10 * MINUTE, endedJob.idHex);
   store.db.prepare(`UPDATE messages SET state = 'read', read_at = NULL, start = NULL, ended = NULL WHERE message_id = ?`).run(legacyJob.idHex);
   removeFriend(store, { peerId: C.id, now: now - 5 * MINUTE });
 
-  // Verify contrast with listOpenJobs (7-day cap misses oldJob, seeing only recentJob).
+  // Verify contrast with listOpenJobs (7-day cap misses oldJob, and FOR_CHAT filters removed friend C).
   assert.equal(notices.listOpenJobs(store, { chat: C1, now }).total, 1, 'set-up: listOpenJobs 7-day cap sees only recentJob');
   assert.equal(notices.listOpenJobs(store, { chat: C2, now }).total, 0, 'set-up: listOpenJobs 7-day cap misses 8-day-old homeJob');
 
-  // countOpenJobs has NO 7-day cutoff: counts both recentJob and oldJob on C1, and homeJob on C2.
-  assert.equal(countOpenJobs(store, { chat: C1 }), 2, 'C1 counts recentJob + 8-day-old oldJob');
+  // countOpenJobs matches endJob eligibility with NO 7-day cutoff: counts recentJob, 8-day-old oldJob, and readBeforeRemoveJob (removed IS NULL), while excluding removedUnreadJob (removed IS NOT NULL).
+  assert.equal(countOpenJobs(store, { chat: C1 }), 3, 'C1 counts recentJob + 8-day-old oldJob + already-read job before friend removal');
   assert.equal(countOpenJobs(store, { chat: C2 }), 1, 'C2 counts 8-day-old homeJob');
 
-  // After freeing C1, dynamic routing moves C1's 2 open jobs to C2 (kq/home).
+  // After freeing C1, dynamic routing moves C1's 3 open jobs to C2 (kq/home).
   const freeChat = requireExport(chats, 'freeChat', 'core/chats.js');
   freeChat(store, { bot: 'kq', name: 'review', now });
   assert.equal(countOpenJobs(store, { chat: C1 }), 0, 'freed C1 has 0 open jobs');
-  assert.equal(countOpenJobs(store, { chat: C2 }), 3, 'C2 now routes all 3 open jobs including both >7-day jobs');
+  assert.equal(countOpenJobs(store, { chat: C2 }), 4, 'C2 now routes all 4 open jobs including both >7-day jobs');
 });
 
 // ============================================================ friends action: 'free' via createTools
@@ -541,8 +543,8 @@ test('friends free with no destination held distinguishes unread-only (can expir
     assert.equal(res.status, 'freed');
     assert.match(res.text, /\b1 unread\b/i, res.text);
     assert.doesNotMatch(res.text, /\bopen job/i, `no open jobs mentioned: ${res.text}`);
-    assert.match(res.text, /\bexpire\b/i, res.text);
-    assert.doesNotMatch(res.text, /\bstay open\b/i, res.text);
+    assert.match(res.text, /\bexpires?\b/i, res.text);
+    assert.doesNotMatch(res.text, /\bstays? open\b/i, res.text);
   });
 
   // Subcase B: open jobs only (8-day-old job), no fallback held -> MUST NOT say open jobs expire!
@@ -559,8 +561,8 @@ test('friends free with no destination held distinguishes unread-only (can expir
     assert.equal(res.status, 'freed');
     assert.match(res.text, /\b1 open job\b/i, res.text);
     assert.doesNotMatch(res.text, /\bunread\b/i, `no unread mentioned: ${res.text}`);
-    assert.match(res.text, /\bstay open\b/i, res.text);
-    assert.doesNotMatch(res.text, /\bexpire\b/i, `open jobs do NOT expire: ${res.text}`);
+    assert.match(res.text, /\bstays? open\b/i, res.text);
+    assert.doesNotMatch(res.text, /\bexpires?\b/i, `open jobs do NOT expire: ${res.text}`);
   });
 });
 

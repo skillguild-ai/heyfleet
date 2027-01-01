@@ -155,7 +155,8 @@ for (const [harness, other] of CASES) {
   });
 }
 
-test('the friends tool, in core and as the Orca tool server lists it: the seven actions, address, start, and a description that names jobs and connect', T, async (t) => {
+// Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
+test('the friends tool, in core and as the Orca tool server lists it: the eight actions, address, start, and a description that names jobs and connect', T, async (t) => {
   const h = connectHome(t);
   await h.install('orca');
   const client = await serve(t, h, 'orca');
@@ -163,7 +164,7 @@ test('the friends tool, in core and as the Orca tool server lists it: the seven 
   for (const [where, tools] of [['core', TOOL_DEFINITIONS], ['Orca', listed]]) {
     const friends = tools.find((x) => x.name === 'friends');
     const { properties } = friends.inputSchema;
-    assert.deepEqual(properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes'], where);
+    assert.deepEqual(properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes', 'free'], where);
     assert.equal(properties.code.type, 'string', where);
     assert.equal(properties.address.type, 'string', where);
     assert.equal(properties.start.type, 'string', where);

@@ -1284,12 +1284,13 @@ test('friends remove of a code nobody knows: not a friend', T, async (t) => {
   assert.equal(out.text, `not a friend: ${codeOf(NOBODY)}`);
 });
 
+// Updated 2026-12-31 for the approved free-chat-name spec: friends adds action `free`.
 test('friends with another action is refused', T, async (t) => {
   const ctx = home(t);
   for (const action of ['rotate', 'LIST', '', 3]) {
     const out = await ctx.tools.friends({ action, code: codeOf(C) });
     assert.equal(out.status, 'refused');
-    assert.equal(out.text, 'action must be list, add, remove, confirm, jobs, connect or mailboxes');
+    assert.equal(out.text, 'action must be list, add, remove, confirm, jobs, connect, mailboxes or free');
   }
 });
 

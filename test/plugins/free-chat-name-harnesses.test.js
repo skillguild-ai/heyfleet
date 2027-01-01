@@ -714,7 +714,7 @@ test('Claude Code waiter exits quietly on its next successful poll after freeCha
   assert.notEqual(db.store.getState('claude-code/waiter/chat-1'), null, 'claude-code/waiter/<id> preserved by freeChat');
 
   // Next poll sees nameless chat, exits 0 quietly (no wake, no renewal), and clears its own waiter row.
-  const outcome = await endsIn(t, running, 40, 20);
+  const outcome = await endsIn(t, running, 20, 20);
   assert.deepEqual(outcome, { code: 0, stderr: '' }, 'waiter exits quietly on next poll');
   assert.equal(db.store.getState('claude-code/waiter/chat-1'), null, 'waiter cleared its own row on exit');
 
@@ -747,11 +747,12 @@ test('Antigravity waker and preInvocation skip freed chat, including when freed 
 
   const tried = await wakeDue(ctx.store, {
     lease: ctx.lease,
-    check: checker.check,
-    send: sender.send,
+    checkChat: checker.checkChat,
+    sendMessage: sender.sendMessage,
     now: NOW + 2 * SECOND,
     log: () => {},
   });
+  assert.equal(checker.calls.length, 1, 'checkChat ran once and freed the chat before claimForSend');
   assert.deepEqual(tried, [], 'no wake after free during checkConversation');
   assert.deepEqual(sender.calls, [], 'zero agentapi send calls');
 
