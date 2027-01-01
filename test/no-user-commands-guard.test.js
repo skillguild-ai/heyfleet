@@ -288,9 +288,69 @@ const GENERIC_HUMAN_RUN = new RegExp([
 
 const NEGATED_ORDER = /\b(?:do\s+not|don't|never|no\s+need\s+to|not\s+need\s+to|need\s+not|without\s+(?:running|typing|requiring)|instead\s+of\s+(?:running|typing)|not\s+for\s+`|never\s+runs?)\b/i;
 
+const NEGATED_BEFORE_VERB = /(?:\b(?:do\s+not|don't|never|not|no\s+need\s+to|not\s+need\s+to|need\s+not|without|instead\s+of|rather\s+than|shall\s+not|must\s+not|cannot|can't|does\s+not|doesn't)\b)(?:\s+[\w'`-]+){0,3}\s*$/i;
+
 const AGENT_ACTOR = /\b(?:ask|tell|let|have)s?\s+(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\b|\b(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\s+(?:runs?|executes?|calls?|uses?|compares?|updates?|installs?|removes?|uninstalls?|checks?|can\s+run|may\s+run|will\s+run)\b|\bit\s+(?:runs?|compares?|checks?|updates?|installs?|removes?|uninstalls?|uses?)\b/i;
 
 const IMPERATIVE_HUMAN_ORDER = /\b(?:run|type|enter|execute)\b|\bwith\s+\[?Homebrew\]?(?:\([^)]*\))?:\s*`?brew\s+install\b/i;
+
+const GCLOUD_LOGIN_RE = /`?gcloud\s+auth\s+login`?\b/i;
+
+// Detect any prose reversing Exception 4 (asking an agent to run `gcloud auth
+// login`, claiming an agent runs/may run `gcloud auth login`, or saying Google
+// sign-in is no longer user-run). Prohibitions like "never runs `gcloud auth
+// login`" or "SHALL NOT run `gcloud auth login`" remain allowed.
+export function findAgentGcloudLoginViolations(file, markdown) {
+  const hits = [];
+  const askAgentLogin = /\b(?:ask|tell|let|have)s?\s+(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\b[^.;,]{0,45}\b(?:to\s+)?(?:run|execute|call|invoke|handle)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
+  const agentRunsLogin = /\b(?:(?:your|the|an)\s+)?(?:AI\s+)?(?:agent|bot)\s+(?:(?:MAY|SHALL|MUST|can|may|will|should)\s+)?(?:runs?|executes?|calls?|invokes?)\b[^.;]{0,45}`?gcloud\s+auth\s+login`?\b/i;
+  const runsLoginItself = /\b(?:runs?|running|executes?|invokes?)\s+`?gcloud\s+auth\s+login`?\s+(?:itself|themselves|for\s+(?:you|the\s+user)|automatically)\b/i;
+  const negatedUserRun = /\b(?:no\s+longer|not|never|stopped\s+being)\s+(?:strictly\s+)?user-run\b/i;
+
+  for (const sentence of proseSentencesOf(markdown)) {
+    if (!GCLOUD_LOGIN_RE.test(sentence)) continue;
+    const clauses = sentence.split(/[;]|(?:\s+[—–]\s+)/);
+    for (const clause of clauses) {
+      if (!GCLOUD_LOGIN_RE.test(clause) && !negatedUserRun.test(clause)) continue;
+
+      if (negatedUserRun.test(clause) && GCLOUD_LOGIN_RE.test(sentence)) {
+        hits.push(`${file}: reverses user-only gcloud auth login rule: ${clause.trim().slice(0, 220)}`);
+        continue;
+      }
+
+      const askMatch = clause.match(askAgentLogin);
+      if (askMatch) {
+        const before = clause.slice(Math.max(0, askMatch.index - 35), askMatch.index);
+        if (!NEGATED_BEFORE_VERB.test(before)) {
+          hits.push(`${file}: tells user to ask an agent to run gcloud auth login: ${clause.trim().slice(0, 220)}`);
+          continue;
+        }
+      }
+
+      const agentMatch = clause.match(agentRunsLogin);
+      if (agentMatch) {
+        const verbOffset = agentMatch[0].search(/\b(?:MAY|SHALL|MUST|can|may|will|should|runs?|executes?|calls?|invokes?)\b/i);
+        const beforeVerb = clause.slice(Math.max(0, agentMatch.index + verbOffset - 35), agentMatch.index + verbOffset);
+        if (!NEGATED_BEFORE_VERB.test(beforeVerb)) {
+          hits.push(`${file}: claims an agent runs gcloud auth login: ${clause.trim().slice(0, 220)}`);
+          continue;
+        }
+      }
+
+      const itselfMatch = clause.match(runsLoginItself);
+      if (itselfMatch) {
+        const beforeVerb = clause.slice(Math.max(0, itselfMatch.index - 35), itselfMatch.index);
+        // Only flag when not negated and not speaking of "the user running gcloud auth login themselves"
+        const userSubject = /\b(?:the\s+|your\s+)?(?:user|owner|human)\b[^.;]{0,25}$/i.test(beforeVerb);
+        if (!NEGATED_BEFORE_VERB.test(beforeVerb) && !userSubject) {
+          hits.push(`${file}: claims gcloud auth login runs itself/via agent: ${clause.trim().slice(0, 220)}`);
+        }
+      }
+    }
+  }
+
+  return hits;
+}
 
 function isException3Fence(line, precedingContext) {
   // Non-directory local Orca install/update approval with --approve <fingerprint>
@@ -331,29 +391,33 @@ function findHumanCommandViolations(file, markdown) {
   for (const sentence of proseSentencesOf(markdown)) {
     if (isException3Prose(sentence)) continue;
 
-    if (GENERIC_HUMAN_RUN.test(sentence)) {
-      if (!NEGATED_ORDER.test(sentence) && !AGENT_ACTOR.test(sentence)) {
-        hits.push(`${file}: tells a human to run a command: ${sentence.slice(0, 220)}`);
-      }
-      continue;
-    }
-
-    if (!FORBIDDEN_CMD.test(sentence)) continue;
-    if (!IMPERATIVE_HUMAN_ORDER.test(sentence)) continue;
-
-    // Inspect the clause containing the forbidden command so an earlier
-    // agent-run mention in a different sentence does not excuse a human order,
-    // while "ask your agent to check status (it runs `heyfleet doctor`)" passes.
-    const clauses = sentence.split(/[;]|(?:\s+—\s+)|\.\s+/);
+    // Scope exemptions strictly to each clause so an "ask your agent ..." or
+    // negation in one semicolon/dash-separated clause never excuses a direct
+    // human command order in another clause.
+    const clauses = sentence.split(/[;]|(?:\s+[—–]\s+)|\.\s+/);
     for (const clause of clauses) {
+      if (isException3Prose(clause)) continue;
+
+      const genericMatch = clause.match(GENERIC_HUMAN_RUN);
+      if (genericMatch) {
+        const before = clause.slice(Math.max(0, genericMatch.index - 40), genericMatch.index);
+        if (!NEGATED_BEFORE_VERB.test(before) && !AGENT_ACTOR.test(clause)) {
+          hits.push(`${file}: tells a human to run a command: ${clause.trim().slice(0, 220)}`);
+        }
+        continue;
+      }
+
       if (!FORBIDDEN_CMD.test(clause)) continue;
-      if (!IMPERATIVE_HUMAN_ORDER.test(clause)) continue;
-      if (NEGATED_ORDER.test(clause)) continue;
-      if (AGENT_ACTOR.test(clause) || AGENT_ACTOR.test(sentence)) continue;
+      const impMatch = clause.match(IMPERATIVE_HUMAN_ORDER);
+      if (!impMatch) continue;
+      const beforeImp = clause.slice(Math.max(0, impMatch.index - 40), impMatch.index);
+      if (NEGATED_BEFORE_VERB.test(beforeImp) || NEGATED_ORDER.test(beforeImp)) continue;
+      if (AGENT_ACTOR.test(clause)) continue;
       hits.push(`${file}: orders a human to run a command in prose: ${clause.trim().slice(0, 220)}`);
     }
   }
 
+  hits.push(...findAgentGcloudLoginViolations(file, markdown));
   return hits;
 }
 
@@ -582,12 +646,20 @@ export function checkDesignDoc(text) {
     ],
     [
       'Exception 4 (Google sign-in gcloud auth login kept strictly user-run with the agent giving the command to the user)',
-      (bs) => bs.some((b) => /\bgcloud auth login\b/.test(b) && /\b(?:strictly\s+)?user-run\b|\buser\s+(?:runs?|types?)\b|\bgiv(?:e|es|ing)\s+(?:the\s+)?user\b/i.test(b)),
+      (bs) => bs.some((b) => {
+        if (!/\bgcloud auth login\b/.test(b)) return false;
+        if (/\b(?:no\s+longer|not|never|stopped\s+being)\s+(?:strictly\s+)?user-run\b/i.test(b)) return false;
+        if (findAgentGcloudLoginViolations('docs/design.md', b).length > 0) return false;
+        const m = b.match(/\b(?:strictly\s+)?user-run\b|\buser\s+(?:runs?|types?)\b|\bgiv(?:e|es|ing)\s+(?:the\s+)?user\b/i);
+        if (!m) return false;
+        const before = b.slice(Math.max(0, m.index - 25), m.index);
+        return !/\b(?:no\s+longer|not|never|stopped\s+being)\b/i.test(before);
+      }),
     ],
   ];
 
   const nonDroppedSections = topLevelSectionsOf(text).filter((s) => !/^##\s+Dropped\b/i.test(s.heading));
-  let best = { matched: [], missing: excChecks.map(([label]) => label) };
+  let best = { section: null, matched: [], missing: excChecks.map(([label]) => label) };
   for (const sec of nonDroppedSections) {
     const secBlocks = proseBlocksOf(sec.body);
     const matched = [];
@@ -596,11 +668,20 @@ export function checkDesignDoc(text) {
       if (fn(secBlocks)) matched.push(label);
       else missing.push(label);
     }
-    if (matched.length > best.matched.length) best = { matched, missing };
+    if (matched.length > best.matched.length) best = { section: sec, matched, missing };
   }
   for (const label of best.missing) {
     hits.push(`docs/design.md: missing ${label} in the same non-Dropped section as the other human command exceptions`);
   }
+
+  // Ensure the AI-run commands / four-exceptions section itself contains no
+  // contradictory human command orders (e.g. "Run `heyfleet doctor`...").
+  if (best.section) {
+    hits.push(...findHumanCommandViolations('docs/design.md', best.section.body));
+  }
+
+  // Ensure no section in docs/design.md reverses user-only `gcloud auth login`.
+  hits.push(...findAgentGcloudLoginViolations('docs/design.md', text));
 
   // Stale contradictions that must be removed
   const NEG_BEFORE = /\b(?:no\s+longer|not|never|without|instead\s+of|removed|dropped)\b(?:\s+[\w'-]+){0,3}\s*$/i;
@@ -685,6 +766,8 @@ const RUNTIME_FORBIDDEN_PATTERNS = [
   [/\bchmod\s+[0-7]{3,4}\b/i, 'orders `chmod` in runtime text'],
   [/\bgcloud\s+(?:projects\s+create|services\s+enable|pubsub\s+(?:topics|subscriptions)\s+(?:create|delete))\b/i, 'embeds a non-login `gcloud` command in runtime text'],
   [/\bfix\s+it\s+or\s+run\s+setup\b/i, 'uses legacy `fix it or run setup` text'],
+  [/\b(?:ask|tell)\s+(?:your|the|an)\s+(?:AI\s+)?(?:agent|bot)\b[^"'\n]{0,40}\bgcloud\s+auth\s+login\b/i, 'tells the user to ask an agent to run `gcloud auth login`'],
+  [/\b(?:the\s+)?(?:agent|bot)\s+(?:runs?|will\s+run|can\s+run)\s+gcloud\s+auth\s+login\b/i, 'claims an agent runs `gcloud auth login`'],
 ];
 
 export function checkRuntimeCode(file, source) {
@@ -713,22 +796,31 @@ export function checkSkillText(file, text) {
   }
 
   const userToldToRun = /\b(?:(?:ask|tell|have|instruct|direct|prompt)\s+(?:the|your)\s+(?:user|owner)\s+to\s+(?:run|type|enter|execute)|(?:the|your)\s+(?:user|owner)\s+(?:must|should|needs?\s+to|has\s+to)\s+(?:run|type|enter|execute))\b/i;
+  const skillNegBefore = /(?:\b(?:never|not|don't|do\s+not|shall\s+not|must\s+not)\b(?:\s+[\w'-]+){0,2})\s*$/i;
 
   for (const sentence of proseSentencesOf(text)) {
-    if (isException3Prose(sentence)) continue;
-    if (!userToldToRun.test(sentence)) continue;
-    if (NEGATED_ORDER.test(sentence)) continue;
-    if (FORBIDDEN_CMD.test(sentence) || GENERIC_HUMAN_RUN.test(sentence)) {
-      hits.push(`${file}: instructs agent to tell the user to type a forbidden command: ${sentence.slice(0, 220)}`);
+    const clauses = sentence.split(/[;:]|(?:\s+[—–]\s+)/);
+    for (const clause of clauses) {
+      if (isException3Prose(clause)) continue;
+      const m = clause.match(userToldToRun);
+      if (!m) continue;
+      const before = clause.slice(Math.max(0, m.index - 35), m.index);
+      if (skillNegBefore.test(before)) continue;
+      if (FORBIDDEN_CMD.test(clause) || GENERIC_HUMAN_RUN.test(clause)) {
+        hits.push(`${file}: instructs agent to tell the user to type a forbidden command: ${clause.trim().slice(0, 220)}`);
+      }
     }
   }
 
+  hits.push(...findAgentGcloudLoginViolations(file, text));
   return hits;
 }
 
 // ============================================================ 5. OpenSpec specs
 
-const SPEC_NEGATED = /\b(?:SHALL\s+NOT|MUST\s+NOT|NOT\s+order|without\s+(?:ordering|naming|requiring)|no\s+(?:CLI\s+)?command\s+to\s+type|never\s+(?:telling|ordering|asking)|not\s+require)\b|(?:^\s*|\b(?:and|or)\s+)no\s+(?:[a-z0-9'_-]+\s+){1,5}(?:SHALL|MUST)\s+(?:tell|order|ask|instruct|require|print|say)\b/i;
+// Prohibition scoped to the specific obligation span (after splitting compound
+// `SHALL`/`MUST` obligations on coordinating conjunctions).
+const SPAN_NEGATED = /\b(?:SHALL\s+NOT|MUST\s+NOT|NOT\s+order|without\s+(?:ordering|naming|requiring)|no\s+(?:CLI\s+)?command\s+to\s+type|never\s+(?:telling|ordering|asking)|not\s+require)\b|^\s*no\s+(?:[a-z0-9'_-]+\s+){1,5}(?:SHALL|MUST)\s+(?:tell|order|ask|instruct|require|print|say)\b/i;
 
 export function checkSpecText(file, text) {
   const hits = [];
@@ -758,26 +850,36 @@ export function checkSpecText(file, text) {
       continue;
     }
 
-    const clauses = sentence.split(/[;]/);
-    for (const clause of clauses) {
-      if (SPEC_NEGATED.test(clause)) continue;
+    // Split on `;` and before each coordinating conjunction that introduces a
+    // distinct `SHALL`/`MUST` obligation, so an earlier `SHALL NOT <other>` or
+    // `No text ... SHALL print <other>` never excuses a later positive order.
+    const spans = sentence
+      .split(/[;]/)
+      .flatMap((part) => part.split(/(?:,\s*|\s+)(?:and|or|but)\s+(?=(?:(?:[a-z0-9'_-]+\s+){0,5})?(?:SHALL|MUST)\b)/i));
 
-      // Spec requiring output that prints, says, embeds, or orders a forbidden command
-      if (/\b(?:SHALL|MUST)\b/.test(clause)
-        && (SPEC_PRINT_OR_SAY_CMD.test(clause) || SPEC_TELL_USER_CMD.test(clause))
-        && !/\b(?:agent\s+MAY|terminal\s+user|in\s+a\s+terminal)\b/i.test(clause)) {
-        hits.push(`${file}: requires printing or ordering a forbidden command: ${clause.trim().slice(0, 220)}`);
+    for (const span of spans) {
+      if (isException3Prose(span)) continue;
+      if (SPAN_NEGATED.test(span)) continue;
+
+      // Spec requiring output that prints, says, embeds, or orders a forbidden
+      // command (never exempting "in a terminal" when the obligation orders a
+      // human user to run/type the command).
+      if (/\b(?:SHALL|MUST)\b/.test(span)
+        && (SPEC_PRINT_OR_SAY_CMD.test(span) || SPEC_TELL_USER_CMD.test(span))
+        && !/\bagent\s+MAY\b/.test(span)) {
+        hits.push(`${file}: requires printing or ordering a forbidden command: ${span.trim().slice(0, 220)}`);
         continue;
       }
 
       // Spec requiring a human user/owner to type or run a forbidden command
-      if (/\b(?:user|owner|human)\s+(?:SHALL|MUST)\s+(?:run|type|enter|execute)\b/i.test(clause)
-        && FORBIDDEN_CMD.test(clause)) {
-        hits.push(`${file}: requires a human to type or run a forbidden command: ${clause.trim().slice(0, 220)}`);
+      if (/\b(?:user|owner|human)\s+(?:SHALL|MUST)\s+(?:run|type|enter|execute)\b/i.test(span)
+        && FORBIDDEN_CMD.test(span)) {
+        hits.push(`${file}: requires a human to type or run a forbidden command: ${span.trim().slice(0, 220)}`);
       }
     }
   }
 
+  hits.push(...findAgentGcloudLoginViolations(file, text));
   return hits;
 }
 
@@ -820,6 +922,9 @@ describe('no-user-commands guard self-tests', () => {
       'Run setup for that app again.',
       'With [Homebrew](https://brew.sh): `brew install node`.',
       'Run `copilot plugin uninstall heyfleet@heyfleet`.',
+      'Run `heyfleet doctor`; ask your agent to check status.',
+      'Ask your agent to remove the plugin; run `rm -r ~/.heyfleet`.',
+      'Ask your agent to run `gcloud auth login`.',
     ]) {
       const hits = checkUserReadme('README.md', `## Troubleshooting\n\n${badProse}\n`);
       assert.ok(hits.length > 0, `imperative human prose must be caught: ${badProse}`);
@@ -879,6 +984,9 @@ describe('no-user-commands guard self-tests', () => {
     assert.deepEqual(checkPrivacy(validPrivacy), [], 'valid PRIVACY.md passes');
     assert.ok(checkPrivacy(`${validPrivacy}\n\nGoogle keeps it for 31 days if you made the topic with the command in our README.\n`).length > 0, 'catches stale "with the command in our README"');
     assert.ok(checkPrivacy(`${validPrivacy}\n\nRun \`rm -r ~/.heyfleet\` to remove everything.\n`).length > 0, 'catches human rm -r command');
+    assert.ok(checkPrivacy(`${validPrivacy}\n\nRun \`heyfleet doctor\`; ask your agent to check status.\n`).length > 0, 'catches human command paired with agent clause in PRIVACY.md');
+    assert.ok(checkPrivacy(`${validPrivacy}\n\nAsk your agent to remove the plugin; run \`rm -r ~/.heyfleet\`.\n`).length > 0, 'catches rm -r after agent clause in PRIVACY.md');
+    assert.ok(checkPrivacy(`${validPrivacy}\n\nAsk your agent to run \`gcloud auth login\`.\n`).length > 0, 'catches agent-run gcloud auth login in PRIVACY.md');
     assert.ok(checkPrivacy(validPrivacy.replace(/chats\.log/g, 'other.log')).length > 0, 'catches dropped free-chat-name note');
     assert.ok(checkPrivacy(validPrivacy.replace(/submission ID/g, 'token')).length > 0, 'catches dropped submission ID note');
   });
@@ -912,6 +1020,16 @@ describe('no-user-commands guard self-tests', () => {
     assert.ok(checkDesignDoc(exc4OnlyInDropped).length > 0, 'catches missing Exception 4 in exceptions section even when ## Dropped mentions user-run gcloud auth login');
     const exc1OnlyInOtherSection = `${validDesign.replace(/\n\n1\. GitHub Copilot[^\n]*/, '')}\n\n## Copilot plugin\n\nIf \`heyfleet_start_tools\` fails in Copilot, ask the user to type \`/mcp reload\`.\n`;
     assert.ok(checkDesignDoc(exc1OnlyInOtherSection).length > 0, 'catches missing Exception 1 in exceptions section even when another section mentions Copilot /mcp reload');
+
+    // Reversing Exception 4 or adding a direct human command inside the
+    // AI-run commands / exceptions section must be caught.
+    const reversedExc4 = validDesign.replace(
+      /4\. Google sign-in[^\n]*/,
+      '4. Google sign-in (`gcloud auth login`): No longer user-run — the agent runs `gcloud auth login` itself.',
+    );
+    assert.ok(checkDesignDoc(reversedExc4).length > 0, 'catches reversed Exception 4 ("No longer user-run — the agent runs gcloud auth login itself")');
+    const directOrderInExceptionsSection = `${validDesign}\n\nRun \`heyfleet doctor\` to check your setup.\n`;
+    assert.ok(checkDesignDoc(directOrderInExceptionsSection).length > 0, 'catches contradictory "Run heyfleet doctor" inside AI-run commands section');
 
     // Stale contradictions
     assert.ok(checkDesignDoc(`${validDesign}\n\nOn 404, setup prints \`gcloud pubsub topics create <name> --project <p>\`.\n`).length > 0, 'catches stale topics-create contradiction');
@@ -953,13 +1071,17 @@ describe('no-user-commands guard self-tests', () => {
 
     const badSkill = `${cleanSkill}\n- Tell your user to run \`heyfleet doctor --harness codex\`.\n`;
     assert.ok(checkSkillText('plugins/codex/skills/heyfleet/SKILL.md', badSkill).length > 0, 'catches skill telling user to run heyfleet doctor');
+    const badSkillAfterNeg = `${cleanSkill}\n- Never change the settings yourself; tell your user to run \`heyfleet doctor\`.\n`;
+    assert.ok(checkSkillText('plugins/antigravity/skills/heyfleet/SKILL.md', badSkillAfterNeg).length > 0, 'catches tell-user-to-run after unrelated earlier negation in skill');
+    const badSkillAgentLogin = `${cleanSkill}\n- Ask your agent to run \`gcloud auth login\`.\n`;
+    assert.ok(checkSkillText('plugins/codex/skills/heyfleet/SKILL.md', badSkillAgentLogin).length > 0, 'catches agent-run gcloud auth login in skill');
   });
 
   test('checkSpecText catches specs ordering human commands while accepting agent-run rules and the four exceptions', () => {
     const cleanSpec = [
       '### Requirement: Example',
-      'The agent MAY run `heyfleet doctor` on explicit user request. A user in a terminal MAY invoke `heyfleet setup`.',
-      'When Google sign-in expires, the user SHALL run `gcloud auth login` themselves.',
+      'The agent MAY run `heyfleet doctor` on explicit user request. An AI agent MAY run `heyfleet rotate --harness <h>` strictly on explicit user request, or a user MAY run it in a terminal.',
+      'When Google sign-in expires, the user SHALL run `gcloud auth login` themselves, and an AI agent SHALL give the user the `gcloud auth login` command rather than running `gcloud auth login` itself.',
       'The message SHALL guide the user to ask their agent without ordering the user to type `heyfleet doctor`.',
       'No text of Heyfleet SHALL tell the user to type `heyfleet connect`.',
     ].join('\n\n');
@@ -968,7 +1090,11 @@ describe('no-user-commands guard self-tests', () => {
     assert.ok(checkSpecText('s.md', 'Setup SHALL print `gcloud pubsub topics create messages --project p`.\n').length > 0, 'catches spec printing gcloud pubsub topics create');
     assert.ok(checkSpecText('s.md', 'The error SHALL tell the user to run `heyfleet doctor --harness orca`.\n').length > 0, 'catches spec ordering heyfleet doctor');
     assert.ok(checkSpecText('s.md', 'The tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec ordering heyfleet connect');
+    assert.ok(checkSpecText('s.md', 'The tool SHALL tell the user to type `heyfleet connect` in a terminal.\n').length > 0, 'catches positive spec ordering heyfleet connect in a terminal');
+    assert.ok(checkSpecText('s.md', 'It SHALL NOT create a missing store and SHALL tell the user to run `heyfleet doctor`.\n').length > 0, 'catches positive SHALL order after earlier SHALL NOT in same sentence');
+    assert.ok(checkSpecText('s.md', 'No text of Heyfleet SHALL print tokens, and it SHALL tell the user to run `heyfleet doctor`.\n').length > 0, 'catches positive SHALL order after unrelated No-text prohibition');
     assert.ok(checkSpecText('s.md', 'With no terminal, the tool SHALL tell the user to type `heyfleet connect`.\n').length > 0, 'catches positive spec after unrelated "no terminal,"');
+    assert.ok(checkSpecText('s.md', 'The agent MAY run `gcloud auth login` on user request.\n').length > 0, 'catches spec allowing agent to run gcloud auth login');
     assert.ok(checkSpecText('s.md', '`heyfleet rotate` is owner-only like setup.\n').length > 0, 'catches owner-only like setup in spec');
   });
 });
