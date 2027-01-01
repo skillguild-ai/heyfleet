@@ -116,6 +116,51 @@ async function drainTurns(n = 10) {
   for (let i = 0; i < n; i += 1) await turn();
 }
 
+// Tracks whether a promise has settled without blocking forever if it does not.
+function trackPromise(promise) {
+  const state = { settled: false, value: undefined, error: undefined };
+  promise.then(
+    (v) => {
+      state.settled = true;
+      state.value = v;
+    },
+    (e) => {
+      state.settled = true;
+      state.error = e;
+    },
+  );
+  return state;
+}
+
+async function waitForSettled(state, what, maxTurns = 100) {
+  for (let i = 0; i < maxTurns; i += 1) {
+    if (state.settled) {
+      if (state.error !== undefined) throw state.error;
+      return state.value;
+    }
+    await turn();
+  }
+  assert.fail(`${what} did not settle within ${maxTurns} turns`);
+}
+
+// Starts a render and waits up to `maxTurns` turns so a held lookup cannot stall
+// the test process if a regression triggers an unexpected read.
+async function renderWithinTurns(en, s, srv, component, props = {}, options = {}, maxTurns = 100) {
+  const state = trackPromise(en.render(s, component, props, options));
+  const heldTools = () => (srv ? srv.held.map((h) => h.tool).join(', ') : '');
+  for (let i = 0; i < maxTurns; i += 1) {
+    if (state.settled) {
+      if (state.error !== undefined) throw state.error;
+      return state.value;
+    }
+    await turn();
+  }
+  const tools = heldTools();
+  assert.fail(
+    `render(${component}) did not settle within ${maxTurns} turns (pending=${s.pending}, held=${srv ? srv.held.length : 0}${tools ? `: ${tools}` : ''})`,
+  );
+}
+
 // Runs setImmediate turns until no non-held call is in flight and pending stays
 // stable across consecutive turns.
 async function drainUnheld(s, srv = null, maxTurns = 500) {
@@ -299,6 +344,7 @@ const choiceKeys = (tree) => Object.keys(buttonsOf(tree)).filter((k) => ['start'
 const friendControls = (tree) => Object.keys(buttonsOf(tree)).filter((k) => /^(ask|at-once|remove|add):/.test(k));
 const statesAsked = (s, id) => s.callsOf('choice_state').filter((c) => c.args?.id === id).length;
 const FRESH_MS = 2000; // as the mod exports it (checked in the test of the exports)
+const LOOK_WAIT_MS = 1500;
 const record = (name) => [{ role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_r', name, input: {} }] }];
 
 // ============================================================ the new exports
@@ -342,6 +388,7 @@ test('finding 4: a live tool.call of another server\'s tool brings up no button 
     assert.ok(isPassed(out), `${name}: the call passes`);
     const band = await en.render(s, 'AbovePrompt', BAND);
     await en.render(s, 'ToolUse', row(J1));
+    clock.advance(20);
     await drainUnheld(s, srv);
     assert.ok(!hasButton(band), `${name}: no button`);
   }
@@ -376,7 +423,7 @@ test('finding 4: a show_choice row or group of another server whose name holds h
 
 // Draws each component a few times, with a call of this plugin's tool between,
 // and checks that each passes with the very e it got.
-async function passesExactly(en, s, srv) {
+async function passesExactly(en, s, srv, clock) {
   const components = [
     ['AbovePrompt', BAND, undefined],
     ['Pane', {}, PANE],
@@ -392,6 +439,7 @@ async function passesExactly(en, s, srv) {
       assert.equal(out.e, e, `${component} (round ${round}): with the same e`);
       assert.deepEqual(out.e.props, copy, `${component} (round ${round}): unchanged`);
     }
+    clock.advance(60);
     await drainUnheld(s, srv);
   }
 }
@@ -401,7 +449,7 @@ test('finding 6: on the command line every component passes exactly as it came, 
   const srv = stub({ jobs: { [J1]: waits(J1) } });
   const en = await engine({ answer: srv.answer });
   const s = makeSession(t, en, clock, srv, { id: C1, env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, messages: record(AGENT_TOOL('whoami')) });
-  await passesExactly(en, s, srv);
+  await passesExactly(en, s, srv, clock);
   assert.deepEqual(s.calls, []);
 });
 
@@ -416,7 +464,7 @@ for (const [label, env, mode] of [
     srv.mode = mode;
     const en = await engine({ answer: srv.answer });
     const s = makeSession(t, en, clock, srv, { id: C1, env, messages: record(AGENT_TOOL('whoami')) });
-    await passesExactly(en, s, srv);
+    await passesExactly(en, s, srv, clock);
     assert.equal(s.callsOf('choice_state').length, 0, 'no choice_state while the server is not there');
   });
 }
@@ -486,8 +534,13 @@ test('finding 5: a server that keeps failing is asked by drawings at most 1 + LO
 
   assert.ok(isPassed(await en.render(s, 'AbovePrompt', BAND)));
   await drainUnheld(s, srv);
-  for (let i = 0; i < mod.LOOK_RETRIES + 2; i += 1) {
-    clock.advance(mod.LOOK_RETRY_MS);
+  // First retry draw is strictly past LOOK_RETRY_MS (catches !== LOOK_RETRY_MS).
+  clock.advance(mod.LOOK_RETRY_MS + 150);
+  assert.ok(isPassed(await en.render(s, 'AbovePrompt', BAND)));
+  await drainUnheld(s, srv);
+  assert.equal(s.callsOf('panel_state').length, 2, 'first retry fires strictly past LOOK_RETRY_MS');
+  for (let i = 0; i < mod.LOOK_RETRIES + 1; i += 1) {
+    clock.advance(mod.LOOK_RETRY_MS + 150);
     assert.ok(isPassed(await en.render(s, 'AbovePrompt', BAND)));
     await drainUnheld(s, srv);
   }
@@ -538,9 +591,10 @@ test('finding 2: after a settled read, 20 drawings within FRESH_MS make no furth
   const started = clock.now();
   for (let i = 0; i < 20; i += 1) {
     await en.render(s, 'ToolUse', row(J1));
+    clock.advance(5);
     await drainTurns(2);
   }
-  assert.ok(clock.now() - started < FRESH_MS, 'set-up: the drawings stayed within FRESH_MS');
+  assert.ok(clock.now() - started < 1500, 'set-up: the drawings stayed within FRESH_MS');
   assert.equal(statesAsked(s, J1), asked, 'no further read');
   assert.equal(s.invalidated, redraws, 'no further redraw asked');
 });
@@ -567,6 +621,15 @@ test('finding 2: a change behind the mod\'s back shows at a drawing more than FR
   assert.equal(statesAsked(s, J1), before + 1, 're-read at FRESH_MS');
   assert.deepEqual(choiceKeys(drawn), [], 'no buttons');
   assert.ok(allText(drawn).includes('Started, because you said so in the chat'), allText(drawn));
+
+  // Separate stale read strictly past FRESH_MS with no draw at the exact deadline.
+  const beforePast = statesAsked(s, J1);
+  srv.jobs[J1] = waits(J1, { state: 'ended', ended: 'refused', start: 'none', said: 'Ended: you said no' });
+  clock.advance(mod.FRESH_MS + 300);
+  const drawnPast = await drainSettled(en, s, 'ToolUse', row(J1), {}, srv);
+  assert.equal(statesAsked(s, J1), beforePast + 1, 're-read past FRESH_MS');
+  assert.deepEqual(choiceKeys(drawnPast), [], 'no buttons past FRESH_MS');
+  assert.ok(allText(drawnPast).includes('Ended: you said no'), allText(drawnPast));
 });
 
 test('finding 2: after a press on one job, the other job is read again and the pane asks panel_state again', async (t) => {
@@ -614,7 +677,7 @@ test('finding 3: one change at a time: while a panel_change is in flight, anothe
   fire(buttonsOf(drawn)[`at-once:${CODE_F}`]);
   await srv.waitForHeld('panel_change', 1);
   assert.equal(s.callsOf('panel_change').length, 1, 'set-up: one change in flight');
-  const during = await en.render(s, 'Pane', {}, { requestId: PANE });
+  const during = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
   for (const tree of [drawn, during]) {
     for (const key of [`ask:${CODE_F}`, `remove:${CODE_F}`, `add:${CODE_A}`]) {
       const b = buttonsOf(tree)[key];
@@ -623,6 +686,7 @@ test('finding 3: one change at a time: while a panel_change is in flight, anothe
     const input = inputsOf(tree)['add-code'];
     if (input) input.onSubmit(CODE_A, {})?.catch?.(() => {});
   }
+  clock.advance(30);
   await drainUnheld(s, srv);
   assert.equal(s.callsOf('panel_change').length, 1, 'no second change while one runs');
   srv.release('panel_change');
@@ -645,6 +709,7 @@ test('finding 3: a refresh asked while a change runs (Refresh, a tool.call, a ch
   await en.toolCall(s, AGENT_TOOL('friends'), { action: 'list' });
   fire(buttonsOf(choice).start);
   await srv.waitForCall('choice_press', 1);
+  clock.advance(80);
   await drainUnheld(s, srv);
   assert.equal(s.callsOf('choice_press').length, 1, 'set-up: the choice press went through');
   assert.equal(s.callsOf('panel_state').length, before, 'no panel_state while the change runs');
@@ -677,9 +742,10 @@ test('finding 3: a panel_state that started before a change and answers after it
   // Each drawing right after the late reply, well inside FRESH_MS, so that no
   // read made because the pane grew old can hide a reply drawn late.
   for (let i = 0; i < 5; i += 1) {
-    const after = await en.render(s, 'Pane', {}, { requestId: PANE });
+    const after = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
     assert.ok(buttonsOf(after)[`remove:${CODE_A}`], `drawing ${i}: the friend added by the change is shown: ${Object.keys(buttonsOf(after))}`);
     assert.ok(!buttonsOf(after)[`add:${CODE_A}`], `drawing ${i}: the old reply did not bring back "added you"`);
+    clock.advance(20);
     await drainTurns(2);
   }
   assert.ok(clock.now() - released < FRESH_MS / 2, 'set-up: the drawings stayed well inside FRESH_MS');
@@ -696,12 +762,15 @@ test('finding 3: a change made whose answer has no state shows its result and th
   const s = makeSession(t, en, clock, srv, { id: C1 });
   const drawn = await pane(en, s, srv);
   srv.hold.panel_state = Infinity;
-  fire(buttonsOf(drawn)[`remove:${CODE_F}`]);
-  await srv.waitForCall('panel_change', 1);
+  // Await the Remove press promise directly so any rejection fails the test.
+  await pressBtn(s, buttonsOf(drawn)[`remove:${CODE_F}`], srv);
+  assert.equal(s.callsOf('panel_change').length, 1, 'set-up: the Remove change was sent');
+  clock.advance(60);
   await drainUnheld(s, srv);
-  const shown = await en.render(s, 'Pane', {}, { requestId: PANE });
+  const shown = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
+  clock.advance(60);
   await drainUnheld(s, srv);
-  const again = await en.render(s, 'Pane', {}, { requestId: PANE });
+  const again = await renderWithinTurns(en, s, srv, 'Pane', {}, { requestId: PANE });
   for (const tree of [shown, again]) {
     const lines = textLinesOf(tree).join('\n');
     assert.ok(allText(tree).includes('REMOVED-TEXT'), `the result text:\n${allText(tree)}`);
@@ -726,12 +795,16 @@ test('finding 3: a choice_state read that started before a press and answers aft
   await above(en, s, {}, srv);
   const old = await drainSettled(en, s, 'ToolUse', row(J1), {}, srv);
   assert.equal(choiceKeys(old).length, 3, 'set-up: waits');
-  clock.advance(mod.FRESH_MS);
+  clock.advance(mod.FRESH_MS + 200);
   srv.hold.choice_state = 1;
-  const heldRender = en.render(s, 'ToolUse', row(J1));
-  heldRender.catch(() => {});
+  const heldRender = trackPromise(en.render(s, 'ToolUse', row(J1)));
   await srv.waitForHeld('choice_state', 1);
   assert.equal(srv.held.length, 1, 'set-up: a read in flight, with the old state');
+  assert.equal(heldRender.settled, false, 'set-up: ToolUse waits on the held read before LOOK_WAIT_MS');
+  // Verify the held job render finishes on fake LOOK_WAIT_MS expiry before releasing.
+  clock.advance(LOOK_WAIT_MS);
+  await waitForSettled(heldRender, 'held choice render at LOOK_WAIT_MS');
+  assert.equal(srv.held.length, 1, 'choice render returned on LOOK_WAIT_MS expiry while choice_state is still held');
   // The press runs without waiting for the held read so the answer stays fresh.
   fire(buttonsOf(old).start);
   await srv.waitForCall('choice_press', 1);
@@ -739,14 +812,14 @@ test('finding 3: a choice_state read that started before a press and answers aft
   assert.equal(s.callsOf('choice_press').length, 1, 'set-up: the press was sent');
   assert.equal(srv.jobs[J1].state, 'started', 'set-up: the press started the job');
   srv.release('choice_state');
-  await heldRender;
   const released = clock.now();
   await drainUnheld(s, srv);
   // Each drawing right after the late reply, well inside FRESH_MS.
   for (let i = 0; i < 5; i += 1) {
-    const drawn = await en.render(s, 'ToolUse', row(J1));
+    const drawn = await renderWithinTurns(en, s, srv, 'ToolUse', row(J1));
     assert.deepEqual(choiceKeys(drawn), [], `drawing ${i}: no buttons`);
     assert.ok(allText(drawn).includes('Started by a press of Start'), `drawing ${i}: ${allText(drawn)}`);
+    clock.advance(20);
     await drainTurns(2);
   }
   assert.ok(clock.now() - released < mod.FRESH_MS / 2, 'set-up: the drawings stayed well inside FRESH_MS');
