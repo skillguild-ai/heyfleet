@@ -28,22 +28,6 @@ const linksOf = (text) => {
 };
 const notWhole = (text) => linksOf(text).filter((target) => !/^https:\/\//.test(target));
 
-// The steps as the root README has them, so that the two pages cannot drift.
-const rootCode = codeOf(read('README.md'));
-const step = (start) => {
-  const lines = [...new Set(rootCode.filter((line) => (typeof start === 'string' ? line.startsWith(start) : start.test(line))))];
-  assert.equal(lines.length, 1, `the root README has one command like this: ${start}`);
-  return lines[0];
-};
-const stepsFor = (harness) => [
-  step('npm install -g '),
-  step('gcloud auth login'),
-  step('gcloud services enable pubsub.googleapis.com '),
-  step('gcloud pubsub topics create messages '),
-  step('gcloud pubsub topics create directory '),
-  step(/^heyfleet setup --harness claude-code --project YOUR_PROJECT$/).replace('claude-code', harness),
-];
-
 const ONCE = 'Have the plugin only once';
 const PAGES = {
   'claude-code': { uninstall: 'claude plugin uninstall heyfleet@heyfleet --scope user', list: 'claude plugin list', update: 'Update', next: 'Use', remove: 'Remove' },
@@ -95,18 +79,15 @@ for (const [harness, { uninstall, list, update, next, remove }] of Object.entrie
     assert.match(read(rel), /^#{2,3} Install the plugin$/m, `${rel}: the part for the npm package is still there`);
   });
 
-  test(`${harness} page: that part has the steps of the root README, in the order that works`, () => {
+  // Since 2026-12-31 (ai-runs-heyfleet-commands), user-facing setup leads with
+  // the AI agent prompt (docs/agent-setup.md) and no longer asks a human to
+  // type a manual "Or do it yourself" terminal setup block.
+  test(`${harness} page: that part leads with the AI agent prompt and has no manual terminal setup block`, () => {
     const { part, rel } = directoryPart(harness);
-    const code = codeOf(part);
-    let last = -1;
-    for (const command of stepsFor(harness)) {
-      const at = code.indexOf(command);
-      assert.notEqual(at, -1, `${rel}: in a code block, word for word as in the root README: ${command}`);
-      assert.ok(at > last, `${rel}: in its place in the order: ${command}`);
-      last = at;
-    }
-    assert.match(stepsFor(harness)[4], /--message-retention-duration=31d/, 'cards are kept for 31 days');
-    for (const line of code.filter((text) => text.startsWith('gcloud '))) assert.ok(rootCode.includes(line), `${rel}: the root README has this too: ${line}`);
+    assert.doesNotMatch(part, /\bOr do it yourself\b/i, `${rel}: no manual "Or do it yourself" block`);
+    const forbidden = codeOf(part).filter((line) => /\b(?:npm\s+install|gcloud\b|heyfleet\s+setup\b)/i.test(line));
+    assert.deepEqual(forbidden, [], `${rel}: no manual terminal setup commands in fenced code blocks`);
+    assert.match(part, /docs\/agent-setup\.md/, `${rel}: points to docs/agent-setup.md`);
   });
 
   test(`${harness} page: that part has the sentence for an AI agent, as in the root README`, () => {
@@ -228,11 +209,15 @@ test('orca page: that part leads to "Give the tools to your bots"', () => {
   assert.ok(sentencesOf(part).some((s) => s.includes(next) && !/\b(?:leave out|skip|not)\b/i.test(s)), `${rel}: a sentence that sends the reader to "${next}"`);
 });
 
-test('copilot page: that part says, above its first command, that the plugin approves whoami, send and inbox by itself', () => {
+// Since 2026-12-31 (ai-runs-heyfleet-commands), the directory section has no
+// manual command fence and leads with the agent setup prompt instead.
+test('copilot page: that part says, above the agent setup prompt, that the plugin approves whoami, send and inbox by itself', () => {
   const { part, rel } = directoryPart('copilot');
-  const top = part.slice(0, part.search(/^[ \t]*```/m));
+  const promptAt = part.search(/^>\s*Set up Heyfleet for me:/m);
+  assert.notEqual(promptAt, -1, `${rel}: has the "> Set up Heyfleet for me:" agent setup prompt`);
+  const top = part.slice(0, promptAt);
   assert.ok(blocksOf(top).some((block) => ['whoami', 'send', 'inbox'].every((tool) => new RegExp(`\\b${tool}\\b`).test(block))
-    && /\bapprov|\bwithout asking\b/i.test(block)), `${rel}: above the first code block`);
+    && /\bapprov|\bwithout asking\b/i.test(block)), `${rel}: above the agent setup prompt`);
 });
 
 // ------------------------------------------------------------ the guide for an AI agent

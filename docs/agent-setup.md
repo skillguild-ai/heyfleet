@@ -69,7 +69,7 @@ Then ask, all at once:
 
 1. Is Heyfleet on another computer of theirs, or will it be? Then both need the same project, and this Mac needs a short name of its own, such as "studio". Ask for both, and read [A second machine](../README.md#a-second-machine) now.
 2. Which apps? At least two on this Mac, or one if another computer has Heyfleet.
-3. Which Google account, if there are several, and which project: one from the list, or the ID for a new one (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; [more](../README.md#3-pick-or-create-a-google-cloud-project))? If the project has the two topics but Heyfleet is on no other computer: what are they for?
+3. Which Google account, if there are several, and which project: one from the list, or the ID for a new one (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen)? If the project has the two topics but Heyfleet is on no other computer: what are they for?
 4. Under which name should the chat in each app receive notices? Propose `main`. If a chat has that name already, it moves to the new chat.
 5. With Orca: which bots get the tools, and which one receives the notices that match no name? A bot's name is its folder name. Take the names from `orca worktree ps`, which marks each bot with "home of bot"; the folder `~/.orca/bots` also holds bots that are gone.
 6. May I go on?
@@ -96,7 +96,7 @@ With several accounts, add `--account <email>` to each `gcloud` command here and
 
 1. **Login, if it is missing.** Ask your user to run `gcloud auth login` in the Terminal app; never run `gcloud auth login` yourself. A browser opens; they pick their account and allow access. **Check:** `gcloud projects list` works.
 2. **Project.** For a new one, run `gcloud projects create YOUR_PROJECT`. If the ID is taken, ask for another one. If Google first wants something from your user, such as accepting its terms, give them the message with its link. **Check:** `gcloud projects describe YOUR_PROJECT` works.
-3. **Pub/Sub and the topics.** Run only what is missing (see also [the README](../README.md#4-switch-on-pubsub-and-make-two-topics)):
+3. **Pub/Sub and the topics.** Run only what is missing:
 
    ```sh
    gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
@@ -226,7 +226,7 @@ If Heyfleet is on another computer too, `connect` does not reach it. If the othe
 gcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor
 ```
 
-Then do steps 5 to 7 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, and one notice goes in each direction. If the other computer is not ready, leave this open.
+Then do steps 3 to 5 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, confirm each other as friends on both sides, and send a test notice in each direction. If the other computer is not ready, leave this open.
 
 Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open, the other computer included, and that [Everyday use](../README.md#everyday-use), with its part [Jobs](../README.md#jobs), and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.
 

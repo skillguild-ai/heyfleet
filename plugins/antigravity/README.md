@@ -4,32 +4,15 @@ This plugin lets your Antigravity chats send notices and hand jobs to your agent
 
 ## Install the plugin
 
-Set the app up first, once: [Add another app](../../README.md#add-another-app).
-
 **Know this before you install:** the plugin approves its own tools `whoami`, `send` and `inbox`, so Antigravity does not ask before it uses them, unless you made a rule of your own against it. For `friends`, Antigravity asks you, and it saves your answer if you allow it.
 
-1. Quit the Antigravity app. Open the Terminal app, not a terminal inside Orca.
-2. Run:
+Paste this into an Antigravity chat (or another AI chat that can run commands on your Mac) to set up Heyfleet and install the Antigravity plugin:
 
-   ```sh
-   agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
-   ```
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-   **Without the `agy` command,** copy the plugin into the app's plugin folder instead. Google [describes this way](https://antigravity.google/docs/plugins) too:
+It first shows you what it would change and asks for your yes. Signing in to Google (`gcloud auth login` in the Terminal app) and quitting and reopening the Antigravity app stay with you. The agent installs the plugin with `agy`, or copies it into the app's plugin folder if `agy` is missing (Google [describes this way](https://antigravity.google/docs/plugins) too).
 
-   ```sh
-   mkdir -p ~/.gemini/config/plugins
-   rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
-   ```
-
-3. Open the Antigravity app.
-4. After about a minute, check it in the terminal:
-
-   ```sh
-   heyfleet doctor --harness antigravity
-   ```
-
-   You should see `mailroom: running`, and `ok` as the last line. The mailroom is the part that fetches notices. Here it runs while the app is open, even with no chat open.
+After you reopen Antigravity and wait about a minute, ask your agent to check Heyfleet's status for Antigravity: it should report `mailroom: running` and `ok` as the last line. The mailroom is the part that fetches notices. Here it runs while the app is open, even with no chat open.
 
 ## Use
 
@@ -59,32 +42,14 @@ It never uses Antigravity's Google sign-in, never changes the app, and never con
 ## Update
 
 1. Quit the Antigravity app.
-2. Run:
-
-   ```sh
-   npm install -g @skillguild/heyfleet
-   agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
-   ```
-
-   Without the `agy` command, run this instead:
-
-   ```sh
-   npm install -g @skillguild/heyfleet
-   rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
-   ```
-
+2. Ask your AI agent to update Heyfleet and the Antigravity plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md); it uses `agy` or copies the updated folder if `agy` is missing).
 3. Open the app.
 
 ## Remove
 
 1. Uninstall the plugin in one of two ways:
-   - **With the `agy` command:** quit the Antigravity app, then run:
-
-     ```sh
-     agy plugin uninstall heyfleet
-     ```
-
-   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside Heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
+   - **With your AI agent:** quit the Antigravity app and ask your agent to uninstall the Antigravity plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)).
+   - **In the app (without `agy`):** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside Heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
 
 2. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, quit the app first, then:
    - In `~/.gemini/config/config.json`, remove the entries `sidecars."heyfleet/mailroom"` and `mcp(heyfleet_heyfleet/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.

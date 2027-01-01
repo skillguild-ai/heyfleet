@@ -8,52 +8,25 @@ The whole job can travel in the message; a link to an issue or a file is optiona
 
 You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Until then, the tools of the plugin answer `not set up`. If you see no tools at all: the app must find Node 26 or newer under the plain name `node`. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
 
-**The easy way: let an AI do it.** Write this in a new Claude Code chat:
+Paste this in a new Claude Code chat so your agent finishes setup for you:
 
 > Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-It first shows you what it would change and asks for your yes.
-
-**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Quit the Claude app, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
-
-```sh
-npm install -g @skillguild/heyfleet
-gcloud auth login
-gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
-gcloud pubsub topics create messages --project YOUR_PROJECT
-gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
-heyfleet setup --harness claude-code --project YOUR_PROJECT
-```
-
-If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
+It first shows you what it would change and asks for your yes. Signing in to Google (`gcloud auth login` in the Terminal app) and quitting and reopening the Claude app stay with you, and the agent tells you when.
 
 Then open the Claude app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
 ## Install the plugin
 
-If you followed [Your first notice](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#your-first-notice) with Claude Code, this is done already. If not, set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
+You can add **Heyfleet** from Claude's plugin directory, or ask your AI agent to install and set it up by pasting this into a chat (if you followed [Your first notice](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#your-first-notice) with Claude Code, this is done already):
 
-1. Quit the Claude app. Open the Terminal app, not a terminal inside Orca.
-2. Run:
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
 
-   ```sh
-   claude plugin marketplace add "$(npm root -g)/@skillguild/heyfleet" --scope user
-   claude plugin install heyfleet@heyfleet --scope user
-   ```
-
-   You should see `Successfully installed plugin: heyfleet@heyfleet`.
-3. Open the Claude app.
-
-Claude Code runs the plugin from the folder where npm put it, so this folder must stay in place while the plugin is installed.
+The agent tells you when to quit and reopen the Claude app. Claude Code runs the npm-installed plugin from the folder where npm put it, so this folder must stay in place while the plugin is installed.
 
 ### Have the plugin only once
 
-`claude plugin list` shows what you have. `heyfleet@heyfleet` is the copy from the npm package; a copy from Claude's directory has another name behind the `@`. If you see both, keep the one from the directory. Quit the Claude app and remove the other:
-
-```sh
-claude plugin uninstall heyfleet@heyfleet --scope user
-claude plugin marketplace remove heyfleet --scope user
-```
+If you have both the copy from Claude's directory and `heyfleet@heyfleet` (from the npm package), ask your agent to keep the directory copy and remove the npm copy. After you quit the Claude app, the agent checks `claude plugin list` and removes the npm copy with `claude plugin uninstall heyfleet@heyfleet --scope user` and `claude plugin marketplace remove heyfleet --scope user`.
 
 ## Use
 
@@ -77,24 +50,17 @@ To keep listening, an idle chat that holds the `home` place of a name runs one t
 ## Update
 
 1. Quit the Claude app.
-2. Run `npm install -g @skillguild/heyfleet`.
+2. Ask your AI agent to update Heyfleet (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)).
 3. Open the Claude app.
 
 Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
 
-If the plugin came from Claude's directory, step 2 updates only the command: also run `claude plugin update` with its whole name, but not for `heyfleet@synced`, which gets its versions from claude.ai. Plugin and command should have the same version: compare `claude plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+If the plugin came from Claude's directory, updating `@skillguild/heyfleet` updates only the command: your agent compares `claude plugin list` with `npm ls -g @skillguild/heyfleet` and updates the older one (`claude plugin update` is not for `heyfleet@synced`, which gets its versions from claude.ai). The plugin and command should have the same version. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 ## Remove
 
 1. Quit the Claude app.
-2. Run:
-
-   ```sh
-   claude plugin uninstall heyfleet@heyfleet --scope user
-   claude plugin marketplace remove heyfleet --scope user
-   ```
-
-If the plugin came from Claude's directory, run only `claude plugin uninstall` with its whole name instead; turn `heyfleet@synced` off on claude.ai.
+2. Ask your AI agent to remove the Claude Code plugin (following [docs/agent-setup.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md)). If the plugin came from Claude's directory, it has another name behind the `@`; turn `heyfleet@synced` off on claude.ai.
 
 A folder `~/.claude/plugins/cache/heyfleet` can stay behind. If it is empty, you can delete it.
 

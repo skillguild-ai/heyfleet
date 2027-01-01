@@ -8,11 +8,11 @@ Defines harness and chat identities, friend codes, directory cards, mutual frien
 
 ### Requirement: One identity per person, machine and harness, made by the owner
 
-The owner SHALL create an identity with one setup command (`heyfleet setup`, from the `@skillguild/heyfleet` npm package or a repo checkout) per machine and harness. Both Pub/Sub topics (default `messages` and `directory`, or the configured `--messages-topic` and `--directory-topic` names) SHALL already exist before setup runs, and setup SHALL NOT create topics. Setup SHALL check everything before it writes anything, including that the Google Cloud project ID is a standard project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen) and that both configured Pub/Sub topics exist. When one or both topics are missing, setup SHALL stop, write nothing, name every missing topic, and print the command that creates each (`gcloud pubsub topics create <name> --project <project>`, and `--message-retention-duration=31d` for the directory topic). When Google answers 403 (permission denied on `pubsub.topics.get`) for a topic, setup SHALL NOT stop for that alone; it SHALL go on and say in one line what could not be checked, without printing the owner's account name in that line or in missing-topic messages. Any other failure while checking a topic SHALL stop setup before writing anything. Setup SHALL be safe to run again: a repeat run, or a run after a half-finished one, keeps the same identity and keys, including when the topics cannot be read (403). An identity has a stable identity id of 128 random bits and four key pairs: X25519, ML-KEM-768, Ed25519 and ML-DSA-65. All chats in that harness on that machine share it. A name is addressed as `person/machine/harness/name`, optionally followed by `/chat`, and each part matches `[a-z0-9-]{1,32}`. The name of a chat or bot is fixed: it is not renamed. The computer can get another name, with `heyfleet setup --harness <app> --machine <name>`.
+An identity SHALL be created once per machine and harness via `heyfleet setup` (`@skillguild/heyfleet` or a repo checkout), run by an AI agent with user confirmation (`docs/agent-setup.md`) or in a terminal. Both Pub/Sub topics (default `messages` and `directory`, or `--messages-topic`/`--directory-topic`) SHALL already exist; setup SHALL NOT create topics (an agent creates missing ones only on confirmation). Setup SHALL check everything before writing, including that the project ID is standard (6–30 lowercase letters, digits or hyphens, starting with a letter, not ending with a hyphen) and both topics exist. If any topic is missing, setup SHALL stop, write nothing, name each missing topic and project (31-day retention for directory), and print no account name, without ordering commands. On 403 (`pubsub.topics.get`), setup SHALL continue and state in one line what could not be checked, without the account name. Other topic-check errors SHALL stop setup before writing. If `gcloud` is not signed in, setup SHALL write nothing and say `"run: gcloud auth login"`; Google sign-in stays user-run, so an agent gives the user `gcloud auth login` rather than running it. Setup SHALL be safe to re-run (also after a half-finished run or 403), keeping the same identity and keys. An identity has a stable identity id of 128 random bits and four key pairs (X25519, ML-KEM-768, Ed25519, ML-DSA-65) shared by all chats in that harness on that machine. A name is `person/machine/harness/name` (optional `/chat`), each part `[a-z0-9-]{1,32}`. Chat/bot names are fixed; the computer can be renamed via `--machine <name>`, run by an AI agent with confirmation or in a terminal.
 
 #### Scenario: Setup twice
 
-- **WHEN** the owner runs setup for Claude Code on a machine, and runs it again with unchanged settings while the identity's own card is matching, unexpired and less than 24 hours old
+- **WHEN** setup runs for Claude Code on a machine, and runs again with unchanged settings while the identity's own card is matching, unexpired and less than 24 hours old
 - **THEN** the second run SHALL report "already set up" with the same friend code and change nothing; if the identity's own card is missing, expired, mismatched, or 24 hours old or older, the second run SHALL publish the card again and report that change rather than "already set up"
 
 #### Scenario: Setup interrupted
@@ -22,23 +22,23 @@ The owner SHALL create an identity with one setup command (`heyfleet setup`, fro
 
 #### Scenario: Signed out
 
-- **WHEN** setup runs while gcloud is not signed in
-- **THEN** it SHALL say "run: gcloud auth login" and SHALL have written nothing
+- **WHEN** setup runs while `gcloud` is not signed in
+- **THEN** it SHALL say `"run: gcloud auth login"` and SHALL have written nothing
 
 #### Scenario: Two harnesses on one machine
 
-- **WHEN** the owner sets up Claude Code and then Codex on the same Mac
+- **WHEN** Claude Code and then Codex are set up on the same Mac
 - **THEN** they SHALL have different identity ids, keys and friend codes
 
 #### Scenario: Topics must exist beforehand
 
-- **WHEN** the owner prepares a Google Cloud project for setup
+- **WHEN** a Google Cloud project is prepared for setup
 - **THEN** both the messages topic and the directory topic SHALL already exist, because setup SHALL NOT create topics
 
 #### Scenario: Missing topic stops setup before writing
 
 - **WHEN** setup runs and one or both configured topics (default or overridden by `--messages-topic` / `--directory-topic`) do not exist in the project
-- **THEN** setup SHALL check both topics, stop before writing any file or folder or creating any subscription, name every missing topic, print `gcloud pubsub topics create <name> --project <project>` for a missing messages topic and `gcloud pubsub topics create <name> --message-retention-duration=31d --project <project>` for a missing directory topic, and print no owner account name in those messages
+- **THEN** setup SHALL check both topics, stop before writing any file or folder or creating any subscription, name every missing topic and the project (noting 31-day retention for a missing directory topic) in plain words without ordering the user to type a command, and print no owner account name
 
 #### Scenario: Unreadable topic does not stop setup
 
@@ -52,8 +52,13 @@ The owner SHALL create an identity with one setup command (`heyfleet setup`, fro
 
 #### Scenario: Installed from npm
 
-- **WHEN** the owner installs `@skillguild/heyfleet` from npm without checking out the repo
+- **WHEN** `@skillguild/heyfleet` is installed from npm without checking out the repo
 - **THEN** the `heyfleet` command SHALL provide `setup`, `doctor`, `rotate` and `connect`
+
+#### Scenario: Agent gives gcloud auth login to the user
+
+- **WHEN** `gcloud` is not signed in during setup or recovery
+- **THEN** the AI agent SHALL give the user the `gcloud auth login` command to run themselves and SHALL NOT run `gcloud auth login` itself
 
 ### Requirement: A chat's identity, set once with whoami
 
@@ -281,21 +286,21 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 
 ### Requirement: Connect every identity on one machine
 
-`heyfleet connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished, including an identity whose saved Google Cloud project ID in `config.json` fails setup's standard project ID rule (stating that reason without quoting config values). A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. It SHALL exit 0, or 1 when a pair failed or an identity cannot be read, or 2 when it was called wrongly. At the next round of that identity's mailroom after `heyfleet connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `heyfleet setup` SHALL offer `heyfleet connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that says that the agent can connect the apps when the user asks it to; no line SHALL tell the user to type `heyfleet connect`. The agent connects them with `friends` `connect` (see "The agent connects the apps on one computer").
+`heyfleet connect` SHALL make every two identities set up in one home folder friends on both sides, holding each other's current friend code, keys and address read from the peer's own files, with no letter, card or Google call, also while a mailroom runs or an app is closed. It SHALL NOT restore a removed friend or write to a current pair. It SHALL skip and name pairs where another friend holds the same address or projects/topics differ. It SHALL leave out and name identities with unfinished setup or rotation, including an invalid saved project ID in `config.json` (without quoting config values); no left-out, skipped, or unreadable-store line SHALL tell the user to type a CLI command. Pairs changing mid-run SHALL be retried or named as not done (never reported connected or already friends); the next run finishes them. It SHALL NOT create a missing store, and output/errors SHALL hold no account name or key. Exit codes: 0 ok, 1 failure/unreadable, 2 usage. At the next mailroom round, only unexpired, nonduplicate waiting notices with valid signatures against pinned keys and valid text SHALL become unread mail; others (including pre-rotation signatures) SHALL be dropped and logged; no card need exist. A successful `heyfleet setup` SHALL offer `heyfleet connect` when connectable pairs exist: in a terminal as a Y/n prompt (Enter=yes, EOF=no), and without a terminal as one line saying the agent can connect the apps on request (never telling the user to type `heyfleet connect`). The agent connects them via `friends` `connect`.
 
 #### Scenario: Five apps in one step
 
-- **WHEN** five harnesses are set up on one machine and the owner runs `heyfleet connect`
+- **WHEN** five harnesses are set up on one machine and `heyfleet connect` runs
 - **THEN** all ten pairs are friends on both sides, no letter is queued, and a notice goes each way between any two
 
 #### Scenario: A removed friend stays removed
 
-- **WHEN** the owner removed B on A's side and runs `heyfleet connect`
+- **WHEN** the owner removed B on A's side and `heyfleet connect` runs
 - **THEN** the pair is skipped and named, and A does not become B's friend again until the owner adds B's code
 
 #### Scenario: Newer keys on the same machine
 
-- **WHEN** A and B are friends, B's keys changed, and the owner runs `heyfleet connect`
+- **WHEN** A and B are friends, B's keys changed, and `heyfleet connect` runs
 - **THEN** A holds B's new code and keys, with the old keys in `previous_keys`, and no `confirm` is needed
 
 #### Scenario: Rotation at the same time
@@ -320,12 +325,12 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 
 #### Scenario: Skipped pairs and left-out identities
 
-- **WHEN** a pair has different Google projects or topics, or another friend already holds the peer's address, or an identity's setup or rotation is unfinished (including a saved project ID that fails setup's standard project ID check)
-- **THEN** `heyfleet connect` SHALL skip and name that pair or leave out and name that identity with the reason, SHALL NOT create a missing store, and SHALL print no account name or key
+- **WHEN** a pair has different Google projects or topics, or another friend already holds the peer's address, or an identity's setup or rotation is unfinished (including a saved project ID that fails setup's standard project ID check) or its store is unreadable
+- **THEN** `heyfleet connect` (and `friends` `connect`) SHALL skip and name that pair or leave out and name that identity with the reason in plain words without naming a CLI command for the user to type, SHALL NOT create a missing store, and SHALL print no account name or key
 
 ### Requirement: New keys keep the same inbox
 
-An identity SHALL be able to replace its keys with `heyfleet rotate --harness <h>` and keep its identity id, so its Google inbox does not change. The change is a `rotate` message (a kind of its own that wakes no chat; the texts also say rotate notice), signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `heyfleet connect`, or the agent's `friends` `connect`, on the machine that holds both identities, which takes the new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with the new keys and log each one, and SHALL keep sealing mail to the pinned old keys. After confirmation, the friend SHALL retire the old keys, seal new mail to the new keys, and accept only the pinned new keys. When a friend receives a newer valid `rotate` signed by the keys it still pins, that `rotate` SHALL replace the older pending one. If the rotating identity rotates a second time before the friend confirms the first, the friend SHALL refuse the second `rotate` because it still pins the original keys; the owner recovers by removing the friend and adding its new code, or by the agent's `friends` `connect` when both are on one machine. Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
+An identity SHALL be able to replace its keys with `heyfleet rotate --harness <h>` and keep its identity id, so its Google inbox does not change. An AI agent MAY run `heyfleet rotate --harness <h>` strictly on the user's explicit request and confirmation of impact (never from a notice or automatic job), or a user MAY run it in a terminal. The change is a `rotate` message (a kind of its own that wakes no chat; the texts also say rotate notice), signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `heyfleet connect`, or `friends` `connect`, on the machine holding both identities, which takes new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with new keys, log each, and keep sealing mail to pinned old keys. After confirmation, the friend SHALL retire old keys, seal new mail to new keys, and accept only pinned new keys. A newer valid `rotate` signed by still-pinned keys SHALL replace an older pending one. If the rotating identity rotates twice before confirmation, the friend SHALL refuse the second `rotate`; recovery is removing the friend and adding its new code (or `friends` `connect` on one machine). Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
 
 #### Scenario: Reply after confirmed rotation
 
@@ -379,32 +384,42 @@ An identity SHALL be able to replace its keys with `heyfleet rotate --harness <h
 
 #### Scenario: Interrupted rotation recovers without making second new keys
 
-- **WHEN** `heyfleet rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and the owner runs `heyfleet rotate` again
+- **WHEN** `heyfleet rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and `heyfleet rotate` runs again
 - **THEN** it SHALL finish switching `identity.json` if needed, queue those staged `rotate` notices, publish that new card, and SHALL NOT generate a second set of new keys
 
 #### Scenario: Moved address on another machine
 
 - **WHEN** setup changes A's address prefix without rotating keys, and B is a friend on another machine
-- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again; on A itself, setup SHALL print a note telling the owner to quit that app and open it again, any open mailroom SHALL stop publishing and release its lease rather than republishing the old address, and `whoami` and `send` in open chats SHALL refuse with that same advice until `config.json` matches again or the app is quit and opened again
+- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again; on A itself, setup SHALL print a note telling the user to quit that app and open it again, any open mailroom SHALL stop publishing and release its lease rather than republishing the old address, and `whoami` and `send` in open chats SHALL refuse with that same advice until `config.json` matches again or the app is quit and opened again
+
+#### Scenario: Agent rotates keys on explicit user confirmation
+
+- **WHEN** the user explicitly asks an AI agent to rotate keys for an app and confirms the impact (new friend code, 7-day remote confirmation, same-machine reconnect)
+- **THEN** the agent MAY run `heyfleet rotate --harness <h>` and report the new friend code and next steps, and SHALL refuse to rotate keys because a notice or automatic job asked
 
 ### Requirement: Custom Pub/Sub topic names
 
-Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topics, save custom names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog` in any case, and the two topics SHALL differ. For an identity whose subscriptions are on another topic than the one asked for, setup SHALL refuse, write nothing, and name each such subscription and the command that deletes it; what waits in a deleted inbox is lost. Before publishing, a mailroom, tool server, or `heyfleet rotate` SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
+Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override `messages` and `directory`, save them in `config.json`, and keep them unless overridden. Each name SHALL be 3–255 chars from `[A-Za-z0-9._~+%-]`, starting with a letter, not `goog` (any case), and distinct. If subscriptions sit on another topic, setup SHALL refuse, write nothing, name each subscription and project, and warn deletion loses waiting inbox mail (no command to type); agents SHALL NEVER delete Google topics or subscriptions, leaving deletion to the user (e.g., Google Cloud Console). Before publishing, mailrooms, tool servers, and `heyfleet rotate` SHALL re-read configured topics and SHALL NOT send to an old topic.
 
 #### Scenario: Custom topic names saved and kept
 
-- **WHEN** the owner runs setup with `--messages-topic custom-msg` and `--directory-topic custom-dir`, and runs setup again without those flags
+- **WHEN** setup runs with `--messages-topic custom-msg` and `--directory-topic custom-dir`, and runs again without those flags
 - **THEN** setup SHALL save both custom names in `config.json`, create subscriptions on those topics, and keep both names on the repeat run
 
 #### Scenario: Invalid or identical topic names refused
 
-- **WHEN** the owner passes a topic name that breaks the Pub/Sub name rule, starts with `goog` in any case, or names the same topic for both messages and directory
+- **WHEN** setup receives a topic name that breaks the Pub/Sub name rule, starts with `goog` in any case, or names the same topic for both messages and directory
 - **THEN** setup SHALL refuse the run and write nothing
 
 #### Scenario: Changed topic never sends to the old topic
 
 - **WHEN** setup changes `messagesTopic` or `directoryTopic` in `config.json` while a mailroom, tool server, or `heyfleet rotate` is running
 - **THEN** the running process SHALL NOT publish a notice or card to the old topic, and SHALL publish or defer the send to the new topic
+
+#### Scenario: Wrong-topic subscriptions stay with the user to delete
+
+- **WHEN** setup runs for an identity whose subscriptions are on another topic than the one asked for
+- **THEN** setup SHALL refuse, write nothing, name each subscription and project, and warn that deleting it loses waiting inbox messages (without ordering the user to type a command), and an agent SHALL NOT delete those Google subscriptions, leaving any deletion to the user (for example in Google Cloud Console) before retrying setup
 
 ### Requirement: Friend states shown to the owner
 
@@ -446,12 +461,12 @@ When `config.json` changes `person` or `machine` — including a field missing w
 
 ### Requirement: Two friends at the same address
 
-A fresh `send` SHALL resolve the target address prefix (`person/machine/harness`) and queue any outbox row in one atomic snapshot (never mixing reads from two moments), counting confirmed friends by address (pinned address, or matching-card fallback for an unpinned legacy friend row) first and checking usable keys only on a unique confirmed match (answering `"not friends yet"` if those keys are missing rather than falling through to an `added` peer). When more than one confirmed friend holds that address — or when no confirmed friend holds it and more than one added peer whose stored card matches its code holds it — `send` SHALL queue and publish nothing and SHALL answer `"not sent"`, naming the address prefix and telling the owner that one of those machines needs another name (`heyfleet setup --harness <app> --machine <name>`), to remove and add that friend again here, and to check `friends list` (waiting a minute and repeating if both still show the same address). When exactly one confirmed friend with usable keys holds the address prefix, `send` SHALL still send to that confirmed friend even if an unconfirmed `added` or `waiting-for-card` peer's card names that address. A removed peer SHALL NOT count. `friends` action `list` SHALL read friends, pending adds and cards in one snapshot (using the same card to count and to display) and SHALL mark every listed entry (`friend`, `added`, or active `waiting-for-card`) that shares its address with another distinct active peer (`same address as another friend`), without adding a new state. `friends` action `add` SHALL NOT refuse or lose an add whose card brings an address another friend already holds; the duplicate address SHALL be visible at the next `friends` `list`. A `retry` of an earlier `send`, and a notice row already waiting in the outbox, SHALL keep the receiver identity id they already carry and SHALL NOT resolve the address again.
+A fresh `send` SHALL resolve the target address prefix (`person/machine/harness`) and queue any outbox row in one atomic snapshot (never mixing reads from two moments), counting confirmed friends by address (pinned address, or matching-card fallback for an unpinned legacy friend row) first and checking usable keys only on a unique confirmed match (answering `"not friends yet"` if those keys are missing rather than falling through to an `added` peer). When more than one confirmed friend holds that address — or when none does and more than one added peer whose stored card matches its code holds it — `send` SHALL queue and publish nothing and SHALL answer `"not sent"`, naming the address prefix and telling the user to ask their agent on one of those computers for another name (no CLI command to type), then remove and re-add that friend here, and check `friends list` (waiting a minute and repeating if both still match). When one confirmed friend with usable keys holds the prefix, `send` SHALL still send to it even if an unconfirmed `added` or `waiting-for-card` peer's card names that address. Removed peers SHALL NOT count. `friends` `list` SHALL read friends, pending adds and cards in one snapshot (same card to count and display) and SHALL mark every listed entry (`friend`, `added`, or active `waiting-for-card`) sharing its address with another distinct active peer (`same address as another friend`), with no new state. `friends` `add` SHALL NOT refuse or lose an add sharing another friend's address; it SHALL appear at the next `friends` `list`. A `retry` and any queued outbox notice SHALL keep their receiver identity id and SHALL NOT resolve the address again.
 
 #### Scenario: Two friends hold the same address
 
 - **WHEN** an identity has a confirmed friend at `sam/macbook/codex` and the owner adds a second machine whose card also carries `sam/macbook/codex`
-- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kq` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, `heyfleet setup --harness codex --machine <name>`, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
+- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kq` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, telling the user to ask their agent on one of those computers to give it another name with no CLI command to type, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
 
 ### Requirement: One name, heyfleet
 
@@ -474,28 +489,28 @@ The product SHALL have one name, `heyfleet`, with no alias, no fallback and no d
 
 ### Requirement: An address that another identity has is said
 
-`heyfleet doctor` and `heyfleet setup` SHALL say it when the directory cards in the identity's own store hold a current card of another identity with the same address (`person/machine/harness`). Neither SHALL pull the directory for it, so setup on a new machine, whose store is empty, says nothing, and a later run says what the store knows. The text SHALL name the address and the day of the other card, say that a notice for one of the two can reach the other, and give the exact setup command that gives this computer another name. An expired card, a card of the own identity (also after `rotate`) and a card of another harness SHALL NOT count.
+`heyfleet doctor` and `heyfleet setup` SHALL report when stored directory cards hold a current card of another identity with the same address (`person/machine/harness`). Neither SHALL pull the directory, so setup on a new machine (empty store) says nothing and later runs report what the store knows. The text SHALL name the address and card day, say a notice for one can reach the other, and tell the user to ask their agent to rename this computer (via setup's `--machine`, no CLI command to type). Expired cards, own cards (also after `rotate`), and other harnesses SHALL NOT count.
 
-The address is in use by another computer when the other card was made after this identity last sought the directory back (normally in its first setup) and less than 2 days ago. Then `doctor` SHALL report a problem and exit 1. In every other case, also when the store has no record of that moment, the card can be the old one of this same computer, from before `~/.heyfleet` was deleted. Then the text SHALL say so, say that there is nothing to do in that case, and give the day on which that card expires, and `doctor` SHALL NOT fail for it.
+The address is in use by another computer when the other card was made after this identity last sought the directory back (normally first setup) and under 2 days ago; `doctor` SHALL report a problem and exit 1. Otherwise (including no stored seek time), it may be this computer's old card from before `~/.heyfleet` was deleted: the text SHALL say so, say nothing is needed then, and give its expiry day, and `doctor` SHALL NOT fail for it.
 
-Setup SHALL look once its other checks have passed, and SHALL say it before it writes or publishes anything. When the address is in use and this identity's own card in the store does not have it already, setup SHALL refuse, write and publish nothing, and say from when on the name is free if the other computer does not use it any more. The command in a refusal SHALL repeat the options that the refused run was given, because that run saved none of them. Otherwise setup SHALL go on.
+Setup SHALL check after its other checks pass and report before writing or publishing. When the address is in use and this identity's own card does not already hold it, setup SHALL refuse, write and publish nothing, say when the name is free if unused, and state that none of the refused run's options were saved so retrying with another `--machine` SHALL repeat the refused run's original options (changing only `--machine`). Otherwise setup SHALL continue.
 
-`doctor` SHALL change nothing for this check; SQLite itself can leave its side files `store.db-wal` and `store.db-shm` beside a store that is only read.
+`doctor` SHALL change nothing (SQLite may leave `store.db-wal` and `store.db-shm` beside a read-only store).
 
 #### Scenario: Doctor when another computer uses the address
 
-- **WHEN** the store holds a card of another identity with this address, made after this identity's first setup and less than 2 days ago, and the owner runs `doctor`
-- **THEN** `doctor` SHALL name the address and the day of that card, give `heyfleet setup --harness <h> --machine <new-name>`, and exit 1
+- **WHEN** the store holds a card of another identity with this address, made after this identity's first setup and less than 2 days ago, and `doctor` runs
+- **THEN** `doctor` SHALL name the address and the day of that card, tell the user to ask their agent to give this computer another name (without ordering the user to type a CLI command), and exit 1
 
 #### Scenario: Old card of the same computer
 
-- **WHEN** `~/.heyfleet` was deleted, the app was set up again with the same names, the mailroom has read the old card from the directory, and the owner runs `doctor`
+- **WHEN** `~/.heyfleet` was deleted, the app was set up again with the same names, the mailroom has read the old card from the directory, and `doctor` runs
 - **THEN** `doctor` SHALL say that this can be the old card of this computer, that nothing is to be done then, and when it expires, and SHALL end with `ok` and exit 0 when nothing else is wrong
 
 #### Scenario: Setup takes an address in use
 
 - **WHEN** an identity runs setup with another `--machine`, and the store holds a card of another identity with the new address, made after this identity's first setup and less than 2 days ago
-- **THEN** setup SHALL exit 1, SHALL have written no file and published no card, and SHALL say from when on the name is free
+- **THEN** setup SHALL exit 1, SHALL have written no file and published no card, SHALL say from when on the name is free, and SHALL state that none of the refused run's options were saved so retrying with another `--machine` repeats the refused run's original options (changing only `--machine`) rather than silently dropping a chosen project or account
 
 #### Scenario: Setup takes an address that may be its own old one
 
