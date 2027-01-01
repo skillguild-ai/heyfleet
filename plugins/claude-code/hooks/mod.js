@@ -440,6 +440,10 @@ async function changePanel($, args) {
         panel.state = null;
         panel.text = `The panel could not be refreshed${sc.stateError ? `: ${sc.stateError}` : '.'}`;
         panel.readAt = Date.now();
+      } else {
+        // Text-only MCP error copy (e.g. a redacted stale-holder refusal without
+        // structuredContent): request fresh panel_state so stale rows repaint.
+        panel.refreshWanted = true;
       }
     }
     panel.note = said;
@@ -578,17 +582,23 @@ function drawPanel($, e) {
   const boxRows = [];
   for (const m of mailboxes) {
     const name = `${m.bot}/${m.name}`;
-    const where = m.chat !== null && m.chat !== undefined ? `chat ${m.chat} since ${localTime(m.since)}` : 'held by no chat';
+    const held = typeof m.chat === 'string' && m.chat !== '';
+    const where = held ? `chat ${m.chat} since ${localTime(m.since)}` : 'held by no chat';
     const line = `${name} — ${where}${m.fallback ? ' — the fallback name' : ''}`;
     // A held row with a press is a link to its chat, which the app opens
     // itself when the user clicks it; the plugin starts no program. The row
     // and its link come from the same read of the panel, so the press opens
     // the chat that the row shows. The press is off until the live checks
-    // of step 11 (decision 70).
-    boxRows.push(
+    // of step 11 (decision 70). A held non-Orca-home row also offers a quiet
+    // Free button passing the shown chat id (2026-12-31).
+    const label =
       m.press === true && typeof m.link === 'string' && m.link !== ''
         ? Text({ children: [Link({ href: m.link, label: line })] })
-        : text(line),
+        : text(line);
+    boxRows.push(
+      held && m.homeChat !== true
+        ? spread([label, Button({ key: `free:${name}:${m.chat}`, label: 'Free', onPress: change({ action: 'free', mailbox: name, chat: m.chat }) })])
+        : label,
     );
   }
   children.push(

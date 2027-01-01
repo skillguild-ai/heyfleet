@@ -6,7 +6,7 @@
 // It runs in bin/panel.js on Node 26, which the worker starts for each request
 // of the panel. A change does what the `friends` tool does, through the same
 // tools on the same store, so it is recorded the same way. The panel takes,
-// gives and moves no names.
+// gives and moves no names; it may free a held named chat.
 //
 // Only this panel shows a chat's title: the `title` of the chat in Orca's own
 // list of a bot's chats (`orca bot chats --bot <id> --all`, so that a closed
@@ -251,7 +251,7 @@ export async function panelChange(
   input,
   { home = os.homedir(), orca, clock = Date.now, copy = systemCopy, pressOn = PANEL_PRESS_ON[HARNESS] ?? false } = {},
 ) {
-  const { action, code, address, start, mailbox } = input && typeof input === 'object' ? input : {};
+  const { action, code, address, start, mailbox, chat } = input && typeof input === 'object' ? input : {};
   let opened;
   try {
     opened = open({ home, clock });
@@ -272,8 +272,10 @@ export async function panelChange(
       }
     } else if (action === 'open') {
       result = await press(mailbox, { store: opened.store, home, orca, pressOn });
+    } else if (action === 'free') {
+      result = await opened.tools.panel_change({ action: 'free', mailbox, chat });
     } else {
-      result = { status: 'refused', text: 'action must be add, remove, jobs, copy or open' };
+      result = { status: 'refused', text: 'action must be add, remove, jobs, copy, open or free' };
     }
     return { status: result.status, text: result.text, state: await stateOf(opened, { home, orca, clock, pressOn }) };
   } finally {
