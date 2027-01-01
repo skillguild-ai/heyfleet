@@ -601,6 +601,108 @@ describe('core/rotate.js: bad, unreadable, and locked store.db before key switch
     assert.equal(ok.card, 'published');
     assert.notEqual(ok.code, before.code);
   });
+
+  // Requirement: openspec/specs/harness-plugins/spec.md ("Only a damaged file SHALL suggest deleting anything").
+  test('malformed account or robot in config.json before key switch does not blame store.db or advise deletion, leaves identity unchanged, and recovers when only config.json is restored (API and CLI)', async (t) => {
+    const { rotate } = await rotateMod();
+
+    function assertConfigAccountProblem(text, label) {
+      assertNoCliOrder(text, label);
+      assertDeletesNothing(text);
+      assert.doesNotMatch(text, /\bstore\.db\b/i, `${label}: healthy store.db must not be blamed: ${text}`);
+      assert.doesNotMatch(text, /\bfriends\b|\bchat names\b|\bunread notices\b/i, `${label}: must not warn of store data loss: ${text}`);
+      assert.match(
+        text,
+        /\b(?:account|robot|config\.json)\b|surrogate|cannot be used/i,
+        `${label}: must describe the account or config.json problem plainly: ${text}`,
+      );
+    }
+
+    const cases = [
+      {
+        label: 'malformed account in config.json',
+        setupExtra: {},
+        field: 'account',
+        badValue: 'name\ud800@example.com',
+        expectedCardAccount: OWNER,
+      },
+      {
+        label: 'malformed robot in config.json',
+        setupExtra: { robot: ROBOT },
+        field: 'robot',
+        badValue: 'bot\ud800@example.com',
+        expectedCardAccount: ROBOT,
+      },
+    ];
+
+    for (const c of cases) {
+      await t.test(c.label, async (st) => {
+        const { w, dir } = await setUpCodex(st, c.setupExtra);
+        const before = identityFromFile(dir);
+
+        // Keep a real friend in store.db so recovery proves the store stayed intact without deletion.
+        const store = openStore(path.join(dir, 'store.db'), { now: () => w.T });
+        befriendOn(store, before.identity, B, { now: w.T - DAY });
+        store.close();
+
+        const configFile = path.join(dir, 'config.json');
+        const identityFile = path.join(dir, 'identity.json');
+        const beforeConfigBytes = fs.readFileSync(configFile);
+        const beforeIdentityBytes = fs.readFileSync(identityFile);
+
+        const cfg = JSON.parse(beforeConfigBytes.toString('utf8'));
+        cfg[c.field] = c.badValue;
+        fs.writeFileSync(configFile, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+        assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8'))[c.field].isWellFormed(), false, 'fixture: config carries a lone surrogate');
+
+        const pubMark = w.google.published.length;
+
+        const res = await rotate({ harness: 'codex', ...w.deps() });
+        assert.equal(res.ok, false);
+        assert.equal(res.rotated, false);
+        assert.ok(res.problems.length >= 1, JSON.stringify(res.problems));
+        assert.deepEqual(fs.readFileSync(identityFile), beforeIdentityBytes, 'identity.json must stay byte-identical');
+        assert.equal(fs.existsSync(path.join(dir, 'identity.next.json')), false, 'no staged identity.next.json left behind');
+        assert.equal(w.google.published.length, pubMark, 'nothing published');
+        assertConfigAccountProblem(res.problems.join('\n'), `rotate ${c.label}`);
+        assertNoSecrets(deepText(res), `rotate ${c.label}`, before.seedForms);
+
+        for (const attempt of [1, 2]) {
+          const cli = await runCli(w, ['rotate', '--harness', 'codex']);
+          assert.equal(cli.code, 1, `attempt ${attempt}: ${cli.out + cli.err}`);
+          const problemLines = cli.errLines.filter((l) => l.startsWith('problem: '));
+          assert.ok(problemLines.length >= 1, `attempt ${attempt}: ${cli.err}`);
+          assertConfigAccountProblem(problemLines.join('\n'), `cli rotate ${c.label} attempt ${attempt}`);
+          const fullCli = cli.out + '\n' + cli.err;
+          assertNoCliOrder(fullCli, `cli rotate ${c.label} attempt ${attempt}`);
+          assertDeletesNothing(fullCli);
+          assert.doesNotMatch(fullCli, /\bstore\.db\b/i, `cli rotate ${c.label} attempt ${attempt}: healthy store.db must not be blamed: ${fullCli}`);
+          assert.ok(!fullCli.includes('new friend code:'), `attempt ${attempt}: must not print new friend code when not rotated`);
+          assert.deepEqual(fs.readFileSync(identityFile), beforeIdentityBytes, `attempt ${attempt}: identity.json must stay unchanged`);
+          assert.equal(w.google.published.length, pubMark, `attempt ${attempt}: nothing published`);
+          assertNoSecrets(fullCli, `cli rotate ${c.label} attempt ${attempt}`, before.seedForms);
+        }
+
+        // Recovery contrast: restore ONLY config.json (leave store.db completely untouched).
+        fs.writeFileSync(configFile, beforeConfigBytes, { mode: 0o600 });
+        const ok = await runCli(w, ['rotate', '--harness', 'codex']);
+        assert.equal(ok.code, 0, ok.out + ok.err);
+        const after = identityFromFile(dir);
+        assert.equal(after.id, before.id, 'identity id unchanged after recovery');
+        assert.notEqual(after.code, before.code, 'new rotated keys after recovery');
+        assert.ok(ok.outLines.includes(`new friend code: ${after.code}`), ok.out);
+        assert.ok(ok.outLines.includes('rotate notices: 1 queued (1 published, 0 pending)'), `store.db friend must stay intact without deletion: ${ok.out}`);
+
+        const dirPubs = w.google.published.slice(pubMark).filter((p) => p.topic === 'directory');
+        assert.equal(dirPubs.length, 1, 'one rotated card published after restoring config.json');
+        const publishedCard = readCard(dirPubs[0].messages[0]);
+        assert.equal(publishedCard.id, before.id);
+        assert.equal(publishedCard.code, after.code);
+        assert.equal(publishedCard.account, c.expectedCardAccount);
+        assertNoSecrets(ok.out + '\n' + ok.err, `cli rotate recovery ${c.label}`, [...before.seedForms, ...after.seedForms]);
+      });
+    }
+  });
 });
 
 // ============================================================ 1c. rotate Phase 3 card publication failures

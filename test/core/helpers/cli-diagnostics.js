@@ -33,8 +33,8 @@ const RETRY_ACTION_RE =
 
 const APP_NAME_PATTERNS = {
   'claude-code': {
-    name: 'Claude Code',
-    expected: /\bClaude Code\b/,
+    name: 'Claude',
+    expected: /\bClaude\b(?!\s+Code\b)/,
     others: [/\bCodex\b/i, /\bOrca\b/i, /\bAntigravity\b/i, /\b(?:GitHub\s+)?Copilot\b/i],
   },
   codex: {
