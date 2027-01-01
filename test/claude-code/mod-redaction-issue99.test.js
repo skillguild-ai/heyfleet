@@ -203,7 +203,7 @@ test('with the redaction of the real engine, the mod draws the choice under show
   const { en, seen } = await redactingEngine(client);
   const s = en.session({ id: readerChat(HARNESS) });
   const use = { tool_use_id: 'toolu_choice', tool: PREFIX + 'show_choice', input: { id }, isRunning: false, isErrored: false };
-  const drawn = await en.settled(s, 'ToolUse', use, {}, 4000);
+  const drawn = await en.settled(s, 'ToolUse', use);
   assert.ok(!isPassed(drawn), `the mod draws nothing under the show_choice call: ${summary(s, seen)}`);
   assert.ok(s.callsOf('choice_state').length > 0, `the mod never asks choice_state: ${summary(s, seen)}`);
   assert.deepEqual(Object.keys(buttonsOf(drawn)).filter((k) => CHOICE_KEYS.includes(k)), CHOICE_KEYS, `the choice's buttons:\n${allText(drawn)}`);
@@ -230,7 +230,7 @@ test('with the redaction of the real engine, a chat whose agent called a Heyflee
     last = s;
     await agentCall(s, tool);
     await en.idle(s);
-    const drawn = await en.settled(s, 'AbovePrompt', props, {}, 3000);
+    const drawn = await en.settled(s, 'AbovePrompt', props);
     if (!buttonsOf(drawn).heyfleet) missing.push(tool);
   }
   assert.deepEqual(missing, [], `no Heyfleet button above the prompt after the agent called: ${missing.join(', ')}; ${summary(last, seen)}`);

@@ -22,17 +22,28 @@
 // `$.clock.every(ms, fn)` records a timer { ms, fn, cancelled } and answers
 // { cancel }; it never runs by itself: a test fires the live timers with
 // `s.tick()` (or `en.tick(s)`) and counts them with `s.liveTimers()`.
-// `$.clock.after` and `$.clock.sleep` take real time. `$.ui.panes()` lists the
-// panes the test holds open ({ id, title, isShown, isFocused, isPlaced });
+// `$.clock.after(ms, fn)` and `$.clock.sleep(ms)` are on the test's clock too
+// (2027-01-01): each records a timer { kind, ms, fn, cancelled } in
+// `s.afters` that never fires by itself, so no real time decides when a
+// drawing stops waiting for a lookup (the mod's lookups here always answer);
+// a test that needs one to fire replaces `s.$.clock.after` with its own
+// clock, as mod-review.test.js does.
+// `settled` and `idle` wait on events, not on time: each `$.mcp.call` in
+// flight (`s.inflight`), then turns of the event loop for what follows it,
+// bounded by a count of rounds. At the bound they fail with an
+// AssertionError that names what did not end.
+// `$.ui.panes()` lists the panes the test holds open ({ id, title, isShown,
+// isFocused, isPlaced });
 // `$.ui.open({ id })` adds one as shown, and so does a drawing of `Pane` with
 // that requestId when it is not listed yet (a pane that is drawn is open).
 // `s.showPane(id, bool)` and `s.dropPane(id)` change the list behind the
 // mod's back; `en.close(s, id)` dispatches `ui.close` with { id, origin },
 // and the pane goes from the list only when the mod passes the event on.
 
+import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { PLUGIN_DIR } from './helpers.js';
+import { PLUGIN_DIR, follow } from './helpers.js';
 
 export const MOD_FILE = path.join(PLUGIN_DIR, 'hooks', 'mod.js');
 let loads = 0;
@@ -58,7 +69,12 @@ const COMPONENTS = Object.freeze({
 });
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The bounds of `settled` and `idle`: rounds, not time. A drawing of the mod
+// settles in a few drawings, and its work in a few rounds of calls; these are
+// far above that, so only a mod that never settles reaches them.
+const ROUNDS = 50; // drawings at most in `settled`, rounds of calls at most in `idle`
+const TURNS = 10; // turns of the event loop after each round
 
 // A stable text of a drawing: functions and passed results by a mark.
 export function keyOf(tree) {
@@ -188,6 +204,8 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
       messages, // replace or push: read at each call
       calls: [], // every $.mcp.call: { server, tool, args, options }
       pending: 0,
+      inflight: new Set(), // the promises of the calls in flight
+      afters: [], // every $.clock.after and $.clock.sleep: { kind, ms, fn, cancelled }
       opened: [],
       invalidated: 0,
       copies: [],
@@ -210,15 +228,21 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
         },
       },
       mcp: {
-        call: async (server, tool, args, options) => {
+        call: (server, tool, args, options) => {
           s.calls.push({ server, tool, args: args === undefined ? undefined : JSON.parse(JSON.stringify(args)), options });
-          s.pending += 1;
-          try {
-            await turn();
-            return await answer(tool, args, { session: s, server, options });
-          } finally {
-            s.pending -= 1;
-          }
+          const running = (async () => {
+            s.pending += 1;
+            try {
+              await turn();
+              return await answer(tool, args, { session: s, server, options });
+            } finally {
+              s.pending -= 1;
+            }
+          })();
+          s.inflight.add(running);
+          const gone = () => s.inflight.delete(running);
+          running.then(gone, gone);
+          return running;
         },
       },
       clock: {
@@ -227,11 +251,15 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
           s.timers.push(timer);
           return { cancel: () => { timer.cancelled = true; } };
         },
+        // On the test's clock: recorded, never fired by itself.
         after: (ms, fn) => {
-          const handle = setTimeout(fn, ms);
-          return { cancel: () => clearTimeout(handle) };
+          const timer = { kind: 'after', ms, fn, cancelled: false };
+          s.afters.push(timer);
+          return { cancel: () => { timer.cancelled = true; } };
         },
-        sleep: (ms) => sleep(ms),
+        sleep: (ms) => new Promise((resolve) => {
+          s.afters.push({ kind: 'sleep', ms, fn: resolve, cancelled: false });
+        }),
       },
       ui: {
         open: (options) => {
@@ -281,37 +309,70 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
     return dispatch(s.$, 'ui.render', { component, props, surface: 'desktop', ...(requestId === undefined ? {} : { requestId }) });
   };
 
+  const ended = (p) => p.then(() => {}, () => {});
+
+  // What `promise` (of the mod, in session s) gives, with no clock: while it
+  // has not ended, waits for it or for a call in flight to end (events, however
+  // long a call takes: every stand-in and the real tool server of these tests
+  // answer each call), or, with no call in flight, for turns of the event
+  // loop; at most ROUNDS rounds. The mod does no I/O of its own (it has no
+  // imports), so with no call in flight only turns can move it. Fails, naming
+  // `what`, when it does not end: it then waits on something no event here
+  // ends, such as a timer of `$.clock.after` or `$.clock.sleep`.
+  async function endOf(s, promise, what) {
+    const p = Promise.resolve(promise);
+    const seen = follow(p);
+    for (let round = 0; round < ROUNDS && !seen.settled; round += 1) {
+      if (s.inflight.size > 0) await Promise.race([ended(p), ...[...s.inflight].map(ended)]);
+      else for (let i = 0; i < TURNS && !seen.settled; i += 1) await turn();
+    }
+    if (!seen.settled) {
+      const timers = s.afters.filter((x) => !x.cancelled).map((x) => `${x.kind} ${x.ms} ms`);
+      assert.fail(`${what} did not end in ${ROUNDS} rounds of calls and turns (calls in flight: ${s.inflight.size}; timers of $.clock.after or sleep that only a test fires: ${timers.join(', ') || 'none'})`);
+    }
+    if (seen.error) throw seen.error;
+    return seen.value;
+  }
+
+  // Lets the work in flight end: turns of the event loop, then, while a call
+  // is in flight, waits for the calls in flight to end (an event) and turns
+  // again; at most ROUNDS rounds. Fails, naming `what`, when calls keep coming.
+  async function quiet(s, what) {
+    for (let round = 0; round < ROUNDS; round += 1) {
+      for (let i = 0; i < TURNS; i += 1) await turn();
+      if (s.inflight.size === 0) return;
+      await Promise.all([...s.inflight].map(ended));
+    }
+    assert.fail(`${what}: calls of $.mcp.call still in flight after ${ROUNDS} rounds (${s.inflight.size} now)`);
+  }
+
   // Draws, lets the mod's lookups end, and draws again until two drawings in a
-  // row are the same and no call is in flight (at most `ms`).
-  async function settled(s, component, props = {}, options = {}, ms = 2000) {
-    let last = await render(s, component, props, options);
-    let lastKey = keyOf(last);
+  // row are the same and no call is in flight when the drawing is done; at
+  // most ROUNDS drawings, then it fails, naming the component.
+  async function settled(s, component, props = {}, options = {}) {
+    const what = `the drawing of ${component}`;
+    const draw = async () => {
+      const tree = await endOf(s, render(s, component, props, options), what);
+      return { tree, key: keyOf(tree), busy: s.pending > 0 };
+    };
+    let last = await draw();
     let same = 0;
-    const deadline = Date.now() + ms;
-    while (Date.now() < deadline) {
-      for (let i = 0; i < 5; i += 1) await turn();
-      await sleep(5);
-      const next = await render(s, component, props, options);
-      const key = keyOf(next);
-      if (key === lastKey && s.pending === 0) {
+    for (let round = 1; round < ROUNDS; round += 1) {
+      await quiet(s, `after ${what}`);
+      const next = await draw();
+      if (next.key === last.key && !next.busy) {
         same += 1;
-        if (same >= 2) return next;
+        if (same >= 2) return next.tree;
       } else {
         same = 0;
       }
       last = next;
-      lastKey = key;
     }
-    return last;
+    assert.fail(`${what} did not settle in ${ROUNDS} drawings: never two drawings in a row the same with no call in flight (the last: ${last.key.slice(0, 400)})`);
   }
 
   // Lets work in flight end (no drawing).
-  async function idle(s, ms = 2000) {
-    const deadline = Date.now() + ms;
-    for (let i = 0; i < 10; i += 1) await turn();
-    while (s.pending > 0 && Date.now() < deadline) await sleep(5);
-    for (let i = 0; i < 10; i += 1) await turn();
-  }
+  const idle = (s) => quiet(s, 'the work in flight');
 
   // A tool call of the agent, as Claude Code gives it to the mod.
   const toolCall = (s, tool, args = {}, toolUseId = 'toolu_call_1') =>
@@ -329,7 +390,7 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
   // Fires the live timers of session s (see s.tick).
   const tick = (s) => s.tick();
 
-  return { mod: m, handlers, registered, nexts, session, render, settled, idle, toolCall, dispatch, close, tick };
+  return { mod: m, handlers, registered, nexts, session, render, settled, idle, endOf, toolCall, dispatch, close, tick };
 }
 
 // An MCP tool result as the tool server gives it.
@@ -340,10 +401,10 @@ export const result = (structuredContent, { isError = false } = {}) => ({
 });
 export const errorResult = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
-// Presses a Button and lets the mod's work end.
+// Presses a Button and lets the mod's work end (no clock: see endOf and idle).
 export async function press(en, s, button) {
   if (!button) throw new Error('no such button');
-  await button.onPress({ surface: 'desktop' });
+  await en.endOf(s, button.onPress({ surface: 'desktop' }), `the press of ${button.key ?? button.label}`);
   await en.idle(s);
 }
 

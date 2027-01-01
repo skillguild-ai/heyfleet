@@ -14,6 +14,11 @@
 // whoami stores); notices go into store.db through the real receive path
 // (helpers holdStore). Two tests run the real scripts/ entry points as child
 // processes, to see that a hook records its own parent's pid.
+// Where a waiter in this process has to wait, or ends "at once", it is on the
+// test's clock (helpers holdClock): no real time decides a result
+// (2027-01-01). That it is armed is seen from its record in the store and
+// from its not ending while the clock moves over some of its polls; "at once"
+// is a settle with no clock advance at all.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +28,7 @@ import { setChat } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, envOf, childEnv, ON_ENV, OFF_ENVS, PLUGIN_DIR,
   promptInput, stopInput, preToolInput, promptHint, hintText,
-  settlesWithin, within, runBin, waitFor,
+  within, runBin, sleep, holdClock, advance, follow, endsIn, atOnce, turnsUntil,
 } from './helpers.js';
 
 const P1 = 70101; // the chat's Claude Code process
@@ -81,6 +86,15 @@ const sessionStart = (session, source) => {
   if (source !== undefined) input.source = source;
   return input;
 };
+
+// The waiter with pid `pid` has armed: its record is in the store.
+async function armed(w, pid, what, chat = 'chat-1') {
+  const recorded = () => {
+    const value = w.state(waiterKey(chat));
+    return value !== null && JSON.parse(value).pid === pid;
+  };
+  assert.ok(await turnsUntil(recorded), `${what}: its record { pid: ${pid} } is in the store`);
+}
 
 // ============================================================ the process record
 
@@ -198,14 +212,18 @@ test('the Stop waiter records the process when it starts, with local, while it w
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
+  holdClock(t);
   const before = Date.now();
-  const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
+  const running = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
   const after = Date.now();
-  assert.equal((await settlesWithin(running, 200)).settled, false, 'armed');
+  await armed(w, W1, 'the Stop waiter arms');
+  await advance(t, 10 * LONG.pollMs, LONG.pollMs);
+  assert.equal(running.settled, false, 'armed');
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'its own waiter record as today');
   w.stop.abort();
-  assert.deepEqual(await within(running, 3000, 'the waiter to end'), { code: 0, stderr: '' });
+  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
+  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
 });
 
 test('a Stop waiter that does not arm, because a live waiter is recorded, still records the process', T, async (t) => {
@@ -270,12 +288,29 @@ test('scripts/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_S
   assert.deepEqual(w.record('chat-1'), { pid: process.pid, local: LOCAL });
 });
 
+// The child is a real process, whose clock the test cannot hold: the test
+// waits for the one condition it needs (the record that the child writes when
+// it arms), looking again every 20 ms. The 15 s limit only stops a hang; a
+// pass never depends on it (2027-01-01: no event of the child tells that it
+// armed, so a condition wait stays here).
+async function untilArmed(w, what) {
+  let stop = false;
+  const look = async () => {
+    while (!stop && w.state(waiterKey('chat-1')) === null) await sleep(20);
+  };
+  try {
+    await within(look(), 15_000, what);
+  } finally {
+    stop = true;
+  }
+}
+
 test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
   const w = world(t);
   w.hold('chat-1', 'kq');
   const before = Date.now();
   const run = runBin(t, 'waiter', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: sessionStart('chat-1', 'resume') });
-  await waitFor(() => w.state(waiterKey('chat-1')) !== null, { timeoutMs: 10_000, what: 'the SessionStart waiter to arm' });
+  await untilArmed(w, 'the SessionStart waiter to arm');
   const after = Date.now(); // the child started at some point before its record appeared
   assert.deepEqual(w.record('chat-1'), { pid: process.pid, local: LOCAL });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: run.proc.pid, lifetimeMs: DEFAULT_LIFETIME, before, after }, 'the waiter records its own pid');
@@ -309,10 +344,10 @@ for (const source of ['startup', 'clear', 'compact', undefined]) {
     const before = w.allState();
     const announcedBefore = w.db.announced();
     const live = liveness();
-    const value = await within(
+    holdClock(t);
+    const value = await atOnce(
       P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', source), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }),
-      2000,
-      'the waiter to resolve at once',
+      'the waiter',
     );
     assert.deepEqual(value, { code: 0, stderr: '' });
     assert.deepEqual(w.allState(), before, 'no process record, no waiter record');
@@ -325,14 +360,18 @@ test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
+  holdClock(t);
   const before = Date.now();
-  const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
+  const running = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
   const after = Date.now();
-  assert.equal((await settlesWithin(running, 300)).settled, false, 'armed and waiting: no turn with nothing to announce');
+  await armed(w, W1, 'the SessionStart waiter arms');
+  await advance(t, 15 * LONG.pollMs, LONG.pollMs);
+  assert.equal(running.settled, false, 'armed and waiting: no turn with nothing to announce');
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'its record');
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
   const id = await w.db.put({ bot: 'kq', wake: true });
-  assert.deepEqual(await within(running, 5000, 'the waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+  await advance(t, LONG.pollMs);
+  assert.deepEqual(running, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'its next poll wakes it');
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for this chat');
   assert.equal(w.db.stateOf(id), 'unread');
 });
@@ -359,17 +398,24 @@ test('a notice a Stop waiter claimed before the stop gives the reopened chat\'s 
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
-  const first = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
-  assert.equal((await settlesWithin(first, 200)).settled, false, 'set-up: the Stop waiter is armed');
+  holdClock(t);
+  const first = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
+  await armed(w, W1, 'set-up: the Stop waiter arms');
+  await advance(t, 10 * LONG.pollMs, LONG.pollMs);
+  assert.equal(first.settled, false, 'set-up: the Stop waiter is armed');
   const id = await w.db.put({ bot: 'kq', wake: true });
-  assert.deepEqual(await within(first, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'set-up: claimed by the Stop waiter');
+  await advance(t, LONG.pollMs);
+  assert.deepEqual(first, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'set-up: claimed by the Stop waiter');
   live.kill(P1); // the app stops the session before the turn runs
 
-  const reopened = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P2, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
-  assert.equal((await settlesWithin(reopened, 500)).settled, false, 'the reopened chat\'s waiter arms and gives no hint');
+  const reopened = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P2, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
+  await armed(w, W2, 'the reopened chat\'s waiter arms');
+  await advance(t, 25 * LONG.pollMs, LONG.pollMs);
+  assert.equal(reopened.settled, false, 'the reopened chat\'s waiter arms and gives no hint');
   assert.deepEqual(w.record('chat-1'), { pid: P2, local: LOCAL }, 'the new process is recorded');
   w.stop.abort();
-  assert.deepEqual(await within(reopened, 3000, 'the waiter to end'), { code: 0, stderr: '' });
+  assert.ok(await turnsUntil(() => reopened.settled), 'the waiter ends on abort, with no timer');
+  assert.deepEqual(reopened, { settled: true, value: { code: 0, stderr: '' } });
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed once, as before');
   assert.equal(w.db.stateOf(id), 'unread', 'it stays unread for the inbox');
 });
@@ -379,21 +425,24 @@ test('at most one waiter per chat: a SessionStart resume waiter does not arm whi
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
+  holdClock(t);
   const before = Date.now();
-  const stopWaiter = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
+  const stopWaiter = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
   const after = Date.now();
-  assert.equal((await settlesWithin(stopWaiter, 200)).settled, false, 'set-up: the Stop waiter is armed');
-  const value = await within(
+  await armed(w, W1, 'set-up: the Stop waiter arms');
+  await advance(t, 10 * LONG.pollMs, LONG.pollMs);
+  assert.equal(stopWaiter.settled, false, 'set-up: the Stop waiter is armed');
+  const value = await atOnce(
     P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }),
-    3000,
-    'the SessionStart waiter to end at once',
+    'the SessionStart waiter ends',
   );
   assert.deepEqual(value, { code: 0, stderr: '' });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'the Stop waiter keeps its record');
 
   // The live one still wakes the chat, once.
   const id = await w.db.put({ bot: 'kq', wake: true });
-  assert.deepEqual(await within(stopWaiter, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
+  await advance(t, LONG.pollMs);
+  assert.deepEqual(stopWaiter, { settled: true, value: { code: 2, stderr: `${hintText('kq', 1)}\n` } }, 'the Stop waiter wakes at its next poll');
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
@@ -402,14 +451,16 @@ test('at most one waiter per chat: a Stop waiter does not arm while a SessionSta
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
+  holdClock(t);
   const before = Date.now();
-  const resumed = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
+  const resumed = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
   const after = Date.now();
-  assert.equal((await settlesWithin(resumed, 200)).settled, false, 'set-up: the SessionStart waiter is armed');
-  const value = await within(
+  await armed(w, W1, 'set-up: the SessionStart waiter arms');
+  await advance(t, 10 * LONG.pollMs, LONG.pollMs);
+  assert.equal(resumed.settled, false, 'set-up: the SessionStart waiter is armed');
+  const value = await atOnce(
     P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }),
-    3000,
-    'the Stop waiter to end at once',
+    'the Stop waiter ends',
   );
   assert.deepEqual(value, { code: 0, stderr: '' });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'the SessionStart waiter keeps its record');
@@ -421,13 +472,17 @@ test('SessionStart resume arms when the recorded waiter is dead (the waiter of t
   w.hold('chat-1', 'kq');
   w.db.store.setState(waiterKey('chat-1'), JSON.stringify({ pid: W1 }));
   const live = liveness([W1, P1]);
+  holdClock(t);
   const before = Date.now();
-  const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P2, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
+  const running = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P2, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
   const after = Date.now();
-  assert.equal((await settlesWithin(running, 300)).settled, false, 'armed');
+  await armed(w, W2, 'the SessionStart waiter arms');
+  await advance(t, 15 * LONG.pollMs, LONG.pollMs);
+  assert.equal(running.settled, false, 'armed');
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W2, lifetimeMs: LONG.lifetimeMs, before, after }, 'its record');
   w.stop.abort();
-  assert.deepEqual(await within(running, 3000, 'the waiter to end'), { code: 0, stderr: '' });
+  assert.ok(await turnsUntil(() => running.settled), 'the waiter ends on abort, with no timer');
+  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } });
 });
 
 test('a SessionStart resume waiter ends with { code: 0, stderr: "" } when the chat\'s process is gone, and clears its record', T, async (t) => {
@@ -435,10 +490,14 @@ test('a SessionStart resume waiter ends with { code: 0, stderr: "" } when the ch
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
-  const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
-  assert.equal((await settlesWithin(running, 200)).settled, false, 'armed');
+  holdClock(t);
+  const running = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }));
+  await armed(w, W1, 'the SessionStart waiter arms');
+  await advance(t, 10 * LONG.pollMs, LONG.pollMs);
+  assert.equal(running.settled, false, 'armed');
   live.kill(P1);
-  assert.deepEqual(await within(running, 3000, 'the waiter to end'), { code: 0, stderr: '' });
+  await advance(t, LONG.pollMs);
+  assert.deepEqual(running, { settled: true, value: { code: 0, stderr: '' } }, 'its next poll ends it');
   assert.equal(w.state(waiterKey('chat-1')), null, 'its waiter record is cleared');
 });
 
@@ -447,11 +506,10 @@ test('a SessionStart resume waiter of a home chat gives the daily renewal at its
   const P = await plugin();
   w.hold('chat-1', 'kq');
   const live = liveness();
-  const value = await within(
-    P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, pollMs: 20, lifetimeMs: 400 }),
-    5000,
-    'the waiter to end at its lifetime',
-  );
+  holdClock(t);
+  const running = follow(P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, pollMs: 20, lifetimeMs: 400 }));
+  // It still waits 1 ms before its lifetime ends, and ends with the last ms.
+  const value = await endsIn(t, running, 400, 20);
   assert.equal(typeof P.RENEW_LINE, 'string');
   assert.deepEqual(value, { code: 2, stderr: `${P.RENEW_LINE}\n` });
 });

@@ -14,6 +14,9 @@
 // and a current notice, and no -wal/-shm. store.db is made unreadable
 // during the call, so anything that opens it fails; afterwards every file under
 // home is compared with before.
+// A waiter that is off ends "at once": with the clock held (helpers
+// holdClock), it settles with no clock advance at all (2027-01-01: this
+// replaced a check of the real time it took).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +26,8 @@ import {
   plugin, makeHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS,
   promptInput, stopInput, toolInput, snapshot, assertNoWal, withLockedStore,
   fakeGoogle, mcpStreams, mcpClient, certs, TOKENS, QUIET_MAILROOM,
-  within, timed, runBin, storeFile, preToolInput, postToolInput, failedToolInput, whoamiAs,
+  within, runBin, storeFile, preToolInput, postToolInput, failedToolInput, whoamiAs,
+  holdClock, atOnce,
 } from './helpers.js';
 
 const T = { timeout: 20_000 };
@@ -110,17 +114,16 @@ for (const [name, variant] of OFF_ENVS) {
   test(`off (${name}): waiter resolves { code: 0, stderr: "" } at once and creates nothing under home`, T, async (t) => {
     const { waiter } = await plugin();
     const ctx = await offHome(t);
-    const { value, ms } = await untouched(ctx, () =>
-      timed(() =>
-        within(
-          waiter({ env: envOf(ctx.home, variant), home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }),
-          5000,
-          'the waiter',
-        ),
+    holdClock(t);
+    // Its own pollMs is 60000: with no clock advance it settles only if it
+    // does not wait at all.
+    const value = await untouched(ctx, () =>
+      atOnce(
+        waiter({ env: envOf(ctx.home, variant), home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }),
+        'the waiter',
       ),
     );
     assert.deepEqual(value, { code: 0, stderr: '' });
-    assert.ok(ms < 5000, `at once (${ms} ms)`);
   });
 
   test(`off (${name}): guardHook allows (prints nothing) and creates nothing under home`, T, async (t) => {
@@ -174,16 +177,20 @@ test('off: with a chat holding kq/home and a notice stored, no entry point hints
   const srv = await startServer(ctx);
   await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await db.put({ wake: true });
+  await srv.end();
+  holdClock(t);
 
   for (const [name, variant] of OFF_ENVS) {
     const env = envOf(ctx.home, variant);
     assert.equal(await chatIdentity({ env, home: ctx.home, input: promptInput('chat-1') }), null, `${name}: chatIdentity`);
     assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: PARENT, isAlive: () => true }), '', `${name}: promptHook`);
-    const { value, ms } = await timed(() =>
-      within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
+    // Its own pollMs is 60000: with no clock advance it settles only if it
+    // does not wait at all.
+    const value = await atOnce(
+      waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }),
+      `${name}: waiter`,
     );
     assert.deepEqual(value, { code: 0, stderr: '' }, `${name}: waiter`);
-    assert.ok(ms < 5000, `${name}: waiter at once (${ms} ms)`);
     assert.equal(await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) }), '', `${name}: guardHook`);
     assert.equal(await chatHook({ env, home: ctx.home, input: preToolInput('chat-2', 'whoami', { bot: 'kq' }) }), '', `${name}: chatHook`);
   }
