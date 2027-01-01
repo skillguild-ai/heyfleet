@@ -14,7 +14,9 @@
 // run at the end, each with the context as `this` and as its argument, and no
 // further hook after the first that throws. The stand-in lends the real
 // test's mock, so a clock held stays held while the hooks run, as node:test
-// keeps it. Written from the requirement and the public interface of
+// keeps it. As node:test does, it runs them also when the test fails in its
+// set-up or at a check, so the folder is not left behind with the store open
+// (2027-01-01). Written from the requirement and the public interface of
 // helpers.js, before the fix.
 
 import { test } from 'node:test';
@@ -25,9 +27,11 @@ import { makeHome, holdStore, startServer, fakeGoogle, holdClock, follow, turn, 
 const T = { timeout: 30_000 };
 
 // A stand-in for node:test's `t` with after() and the real test's mock.
-// runHooks() runs the hooks and gives { ok: true } or { ok: false, error }.
+// runHooks() runs the hooks once: every call gives the same promise, of
+// { ok: true } or { ok: false, error }.
 function standIn(t) {
   const hooks = [];
+  let run = null;
   const stand = {
     after(fn) {
       hooks.push(fn);
@@ -36,17 +40,44 @@ function standIn(t) {
       return t.mock;
     },
   };
-  async function runHooks() {
-    for (let i = 0; i < hooks.length; i += 1) {
-      try {
-        await hooks[i].call(stand, stand);
-      } catch (error) {
-        return { ok: false, error };
+  const runHooks = () => {
+    run ??= (async () => {
+      for (let i = 0; i < hooks.length; i += 1) {
+        try {
+          await hooks[i].call(stand, stand);
+        } catch (error) {
+          return { ok: false, error };
+        }
       }
-    }
-    return { ok: true };
+      return { ok: true };
+    })();
+    return run;
+  };
+  return { t: stand, runHooks, started: () => run !== null };
+}
+
+// Runs body({ t, runHooks, letGo }) with a stand-in `t`, and its hooks have run
+// once when this ends, however the body ended. Before it waits for that run, it
+// calls each function given to letGo(fn), so that what the body still holds
+// (pulls held open) cannot keep the hooks from ending. The body's own error
+// fails the test, with an error of the clean-up after it in an AggregateError;
+// an error of the clean-up fails the test alone when the body did not run the
+// hooks itself and judge what they gave.
+async function withStandIn(t, body) {
+  const { t: stand, runHooks, started } = standIn(t);
+  const held = [];
+  let failure = null;
+  try {
+    await body({ t: stand, runHooks, letGo: (fn) => held.push(fn) });
+  } catch (error) {
+    failure = { error };
   }
-  return { t: stand, runHooks };
+  const judged = started();
+  for (const release of held) release();
+  const out = await runHooks();
+  if (failure && !out.ok) throw new AggregateError([failure.error, out.error], `the test failed, and so did its after-hooks: ${failure.error?.message}`);
+  if (failure) throw failure.error;
+  if (!out.ok && !judged) throw out.error;
 }
 
 // `events` records, in order, 'removed' when fs.rmSync is called on the
@@ -115,41 +146,47 @@ test('a test that passes without calling end(): its tool server has closed befor
 });
 
 test('a test whose body fails by an assertion without calling end(): its tool server has closed before its scratch folder is removed', T, async (t) => {
-  const { t: stand, runHooks } = standIn(t);
-  const ctx = makeHome(stand, { prefix: 'server-close-fail-' });
-  const { events, watch, closed } = watchOrder(t, () => ctx.s.dir);
-  holdStore(ctx);
+  let dir = null;
+  const { events, watch, closed } = watchOrder(t, () => dir);
+  await withStandIn(t, async ({ t: stand, runHooks }) => {
+    const ctx = makeHome(stand, { prefix: 'server-close-fail-' });
+    dir = ctx.s.dir;
+    holdStore(ctx);
 
-  const body = async () => {
-    const srv = await startServer(ctx);
-    watch(srv);
-    const listed = await srv.client.call('friends', { action: 'list' });
-    assert.equal(textOf(listed), 'a text that no tool server gives', 'the body of the stand-in test fails here, on purpose');
-  };
-  const failure = await body().then(() => null, (error) => error);
-  assert.ok(failure instanceof assert.AssertionError && /on purpose/.test(failure.message), `set-up: the body failed by its own assertion, got: ${failure}`);
+    // The body of the stand-in test, which fails at its check.
+    const body = async () => {
+      const srv = await startServer(ctx);
+      watch(srv);
+      const listed = await srv.client.call('friends', { action: 'list' });
+      assert.equal(textOf(listed), 'a text that no tool server gives', 'the body of the stand-in test fails here, on purpose');
+    };
+    const failure = await body().then(() => null, (error) => error);
+    assert.notEqual(failure, null, 'set-up: the body of the stand-in test failed');
+    if (!(failure instanceof assert.AssertionError && /on purpose/.test(failure.message))) throw failure; // it failed in its set-up instead
 
-  const out = await runHooks();
+    const out = await runHooks();
 
-  assert.ok(await turnsUntil(closed), 'the tool server closed at all after the failed test');
-  assert.deepEqual(events, ['closed', 'removed'], "the tool server's result.closed settled before the scratch folder was removed");
-  assert.equal(out.ok, true, `the after-hooks ran with no error of their own: ${out.error}`);
-  assert.equal(fs.existsSync(ctx.s.dir), false, 'the scratch folder is removed');
+    assert.ok(await turnsUntil(closed), 'the tool server closed at all after the failed test');
+    assert.deepEqual(events, ['closed', 'removed'], "the tool server's result.closed settled before the scratch folder was removed");
+    assert.equal(out.ok, true, `the after-hooks ran with no error of their own: ${out.error}`);
+    assert.equal(fs.existsSync(dir), false, 'the scratch folder is removed');
+  });
 });
 
 test("with the test's clock held and the tool server left open, the clean-up waits for the server to close before the scratch folder is removed, and no move of the held clock ends that wait", T, async (t) => {
-  const { t: stand, runHooks } = standIn(t);
-  const ctx = makeHome(stand, { prefix: 'server-close-clock-' });
-  const { events, watch, closed } = watchOrder(t, () => ctx.s.dir);
-  const pulls = heldPulls(); // the test holds no lease: the server's mailroom takes it and pulls
-  const srv = await startServer(ctx, { google: pulls.google });
-  watch(srv);
-  let cleanup = null;
-  try {
+  let dir = null;
+  const { events, watch } = watchOrder(t, () => dir);
+  await withStandIn(t, async ({ t: stand, runHooks, letGo }) => {
+    const ctx = makeHome(stand, { prefix: 'server-close-clock-' });
+    dir = ctx.s.dir;
+    const pulls = heldPulls(); // the test holds no lease: the server's mailroom takes it and pulls
+    letGo(() => pulls.release());
+    const srv = await startServer(ctx, { google: pulls.google });
+    watch(srv);
     assert.ok(await turnsUntil(() => pulls.waiting > 0), "set-up: the server's mailroom waits in an empty pull, so the server cannot close until the test lets it");
     holdClock(t); // stays on while the hooks run, as node:test keeps it
 
-    cleanup = follow(runHooks());
+    const cleanup = follow(runHooks());
     await turns(100);
     assert.deepEqual({ settled: cleanup.settled, events: [...events] }, { settled: false, events: [] },
       'the clean-up waits for the tool server, which is still closing, and has not removed the scratch folder');
@@ -163,10 +200,6 @@ test("with the test's clock held and the tool server left open, the clean-up wai
     assert.ok(await turnsUntil(() => cleanup.settled), 'once the server can close, the clean-up ends by turns of the event loop alone');
     assert.deepEqual(events, ['closed', 'removed'], "the tool server's result.closed settled before the scratch folder was removed");
     assert.deepEqual(cleanup, { settled: true, value: { ok: true } }, 'the after-hooks ran with no error of their own');
-    assert.equal(fs.existsSync(ctx.s.dir), false, 'the scratch folder is removed');
-  } finally {
-    pulls.release();
-    cleanup ??= follow(runHooks());
-    await turnsUntil(() => cleanup.settled && closed());
-  }
+    assert.equal(fs.existsSync(dir), false, 'the scratch folder is removed');
+  });
 });
