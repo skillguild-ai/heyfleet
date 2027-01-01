@@ -44,7 +44,7 @@ import {
   CARD_LIFETIME_MS,
   CARD_REFRESH_MS,
 } from './directory.js';
-import { encodeSigned } from './wire.js';
+import { encodeSigned, isAccountLabel } from './wire.js';
 import { signBoth } from './signature.js';
 import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
@@ -54,7 +54,6 @@ import { resolveOwnVersion } from './version.js';
 import {
   HARNESSES,
   CONFIG_FILE,
-  STORE_ERRORS,
   googleStep,
   identityProblem,
   readConfig,
@@ -225,6 +224,7 @@ export async function rotate(options = {}) {
   let account;
   let robot = null;
   let topics = null;
+  let validLabel = true;
   if (saved.damaged) {
     problems.push(saved.damaged);
   } else if (!saved.config) {
@@ -255,6 +255,14 @@ export async function rotate(options = {}) {
     if (topics.problems.length > 0) {
       problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${setUpAppAgain(harness)}.`);
     }
+    const label = robot ?? account;
+    if (label && !isAccountLabel(label)) {
+      validLabel = false;
+      problems.push(
+        `${robot ? 'the robot account' : 'the account'} "${label.replace(/[^\x20-\x7e\p{L}]/gu, '?')}" in ${CONFIG_FILE} cannot be used: it must be an email address or a ` +
+          `principal:// name of 1 to 320 characters, with no space, bracket or letter outside a-z: have the user fix ${CONFIG_FILE} or ${setUpAppAgain(harness)}.`,
+      );
+    }
   }
 
   const rights = storeRights(dir);
@@ -265,7 +273,7 @@ export async function rotate(options = {}) {
   }
 
   let tokens = options.tokens ?? null;
-  if (account && project) {
+  if (account && project && validLabel) {
     if (!tokens) {
       const gcloudPath = findGcloud(gcloud, env, platform);
       if (!gcloudPath) problems.push(gcloudMissing(gcloud));
@@ -540,7 +548,7 @@ export async function rotate(options = {}) {
     };
   } catch (error) {
     if (!rotated) {
-      if (STORE_ERRORS.has(error?.code)) {
+      if (error?.code === 'ERR_SQLITE_ERROR') {
         const again = `ask your agent to try rotating keys for ${appName(harness)} again`;
         return {
           ok: false,
