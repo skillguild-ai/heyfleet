@@ -1,6 +1,5 @@
-// Red-first tests for Group 2 of OpenSpec change `free-chat-name`
-// (skillguild-ai/heyfleet#249, Refs #148) in Claude Code's mod
-// (`plugins/claude-code/hooks/mod.js`):
+// Red-first tests for Group 2 of OpenSpec change `free-chat-name` (2026-12-31)
+// in Claude Code's mod (`plugins/claude-code/hooks/mod.js`):
 //   - Held non-Orca-home mailbox rows render a `Free` button beside the row
 //     both when `press: false` and when `press: true` with a `Link`
 //   - Unheld rows (`chat: null`) and `homeChat: true` rows render NO `Free`
@@ -269,17 +268,30 @@ test('claude-code mod: text-only MCP error copy refusal WITHOUT structuredConten
     { bot: 'kq', name: 'home', chat: C2, since: BASE_TIME, fallback: false, press: false },
     { bot: 'main', name: 'home', chat: null, since: null, fallback: true, press: false },
   ]);
+  const freedState = stateOf([
+    { bot: 'main', name: 'home', chat: null, since: null, fallback: true, press: false },
+  ]);
   const refusalText = 'nothing was changed: another chat now holds kq/home; the panel now shows who holds it';
+  const freedText = `Freed kq/home from chat ${C2}.`;
 
   let current = staleState;
+  const changes = [];
   const en = await engine({
     answer: async (tool, args) => {
       if (tool === 'panel_state') return result(current);
       if (tool === 'panel_change') {
-        assert.deepEqual(args, { action: 'free', mailbox: 'kq/home', chat: C1 });
-        // Behind the scenes, C2 now holds kq/home; Claude Code strips structuredContent on isError: true.
-        current = freshState;
-        return errorResult(refusalText);
+        changes.push(args);
+        if (args.chat === C1) {
+          // Behind the scenes, C2 now holds kq/home; Claude Code strips structuredContent on isError: true.
+          current = freshState;
+          return errorResult(refusalText);
+        }
+        assert.deepEqual(args, { action: 'free', mailbox: 'kq/home', chat: C2 });
+        current = freedState;
+        return {
+          content: [{ type: 'text', text: freedText }],
+          structuredContent: { result: { status: 'freed', text: freedText }, state: freedState },
+        };
       }
       throw new Error(`unexpected ${tool}`);
     },
@@ -303,6 +315,21 @@ test('claude-code mod: text-only MCP error copy refusal WITHOUT structuredConten
   assert.ok(textAfter.includes(refusalText), `refusal text preserved in panel.note:\n${textAfter}`);
   assert.ok(textAfter.includes(`chat ${C2}`), `pane repainted with fresh holder C2:\n${textAfter}`);
   assert.ok(!textAfter.includes(`chat ${C1}`), `stale holder C1 no longer painted:\n${textAfter}`);
+  assert.ok(!Object.keys(buttonsOf(drawnAfter)).some((k) => k.includes(C1)), `stale C1 Free button removed: ${Object.keys(buttonsOf(drawnAfter))}`);
+  const refreshedFrees = freeButtonsOf(drawnAfter);
+  assert.equal(refreshedFrees.length, 1, `refreshed holder C2 keeps one Free button:\n${textAfter}`);
+
+  // Pressing the refreshed Free button frees C2 and updates the pane.
+  await pressBtn(s, refreshedFrees[0]);
+  assert.deepEqual(changes, [
+    { action: 'free', mailbox: 'kq/home', chat: C1 },
+    { action: 'free', mailbox: 'kq/home', chat: C2 },
+  ]);
+  const drawnFreed = await en.render(s, 'Pane', {}, { requestId: PANE });
+  const textFreed = allText(drawnFreed);
+  assert.ok(textFreed.includes(freedText), `result text shown after freeing C2:\n${textFreed}`);
+  assert.ok(!textFreed.includes(`kq/home — chat ${C2}`), `kq/home row for C2 gone after freeing:\n${textFreed}`);
+  assert.deepEqual(freeButtonsOf(drawnFreed), [], 'no Free button left once kq/home is freed');
   assertCallsShape(s);
 });
 
@@ -373,5 +400,22 @@ test('claude-code mod + real tool server behind modelCopy: stale Free click trig
   assert.match(textAfter, /another chat now holds kq\/home/i, `refusal note shown:\n${textAfter}`);
   assert.ok(textAfter.includes(`chat ${C2}`), `pane repainted with C2:\n${textAfter}`);
   assert.ok(!textAfter.includes(`chat ${C1}`), `stale C1 replaced:\n${textAfter}`);
-  assert.ok(buttonsOf(drawnAfter), 'buttons remain valid after repaint');
+  assert.ok(!Object.keys(buttonsOf(drawnAfter)).some((k) => k.includes(C1)), `stale C1 Free button removed: ${Object.keys(buttonsOf(drawnAfter))}`);
+  const refreshedFrees = freeButtonsOf(drawnAfter);
+  assert.equal(refreshedFrees.length, 1, `refreshed holder C2 has one Free button while refusal note is shown:\n${textAfter}`);
+
+  // Pressing the refreshed Free button sends { action: 'free', mailbox: 'kq/home', chat: C2 } and actually frees C2 in store.db.
+  await pressBtn(s, refreshedFrees[0]);
+  assert.deepEqual(
+    s.callsOf('panel_change').map((c) => c.args),
+    [
+      { action: 'free', mailbox: 'kq/home', chat: C1 },
+      { action: 'free', mailbox: 'kq/home', chat: C2 },
+    ],
+  );
+  assert.equal(h.dump('claude-code').chats.find((r) => r.bot === 'kq' && r.name === 'home'), undefined, 'C2 freed in store');
+  const drawnFreed = await en.render(s, 'Pane', {}, { requestId: PANE });
+  const textFreed = allText(drawnFreed);
+  assert.ok(textFreed.includes(`Freed kq/home from chat ${C2}.`), `freed result shown:\n${textFreed}`);
+  assert.deepEqual(freeButtonsOf(drawnFreed), [], 'no Free button left after freeing C2');
 });

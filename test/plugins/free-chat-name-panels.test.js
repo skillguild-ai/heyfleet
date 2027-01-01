@@ -1,5 +1,4 @@
-// Red-first tests for Group 2 of OpenSpec change `free-chat-name`
-// (skillguild-ai/heyfleet#249, Refs #148):
+// Red-first tests for Group 2 of OpenSpec change `free-chat-name` (2026-12-31):
 //   - core/panel.js: PANEL_TOOL_DEFINITIONS (`panel_change` `free` + `chat`),
 //     PANEL_HTML and panelPageFor('copilot') quiet sibling `Free` button
 //   - core/tools.js: `panel_change` `action: 'free'` (matching `chat`,

@@ -259,10 +259,13 @@ test('Mailboxes: a row held by no chat says so', async () => {
 test('Mailboxes: without press, only held named-chat rows show a quiet Free button; homeChat and unheld rows have no control', async () => {
   const p = await mount(panel, { host: world(SET_UP) })
   for (const label of ['kq/home', 'main/home', 'qa/review']) noControl(rowOf(p, label), label)
-  const reviewButtons = rowOf(p, 'kq/review').filter((e) => e.type === 'Button')
-  assert.equal(reviewButtons.length, 1, `kq/review: one Free button: ${rowText(rowOf(p, 'kq/review'))}`)
-  assert.equal(reviewButtons[0].text, 'Free', 'kq/review: the button says Free')
-  assert.equal(reviewButtons[0].props.variant, 'ghost', 'kq/review: Free is quiet (ghost)')
+  const reviewRow = rowOf(p, 'kq/review')
+  const reviewButtons = reviewRow.filter((e) => e.type === 'Button')
+  assert.equal(reviewButtons.length, 1, `kq/review: one Free button: ${rowText(reviewRow)}`)
+  const [freeBtn] = reviewButtons
+  assert.equal(freeBtn.text, 'Free', 'kq/review: the button says Free')
+  assert.equal(freeBtn.props.variant, 'ghost', 'kq/review: Free is quiet (ghost)')
+  noControl(reviewRow.filter((e) => e !== freeBtn), 'kq/review')
   assert.deepEqual(handlersHolding(p.tree(), [...LABELS, 'Daily work', 'Code review', HOME_S, OWN_S]), [])
 })
 
@@ -516,10 +519,13 @@ test('Mailboxes: with press false on every row, no row has Open chat; kq/home an
   const off = { ...copy(PRESS), mailboxes: (PRESS.mailboxes as any[]).map((m) => ({ ...m, press: false })) }
   const p = await mount(panel, { host: world(off) })
   for (const label of ['kq/home', 'main/home', 'qa/review']) noControl(rowOf(p, label), label)
-  const reviewButtons = buttonsOf(rowOf(p, 'kq/review'))
-  assert.equal(reviewButtons.length, 1, `kq/review: only Free: ${rowText(rowOf(p, 'kq/review'))}`)
-  assert.equal(reviewButtons[0].text, 'Free')
-  assert.equal(reviewButtons[0].props.variant, 'ghost', 'Free button is quiet (variant="ghost")')
+  const reviewRow = rowOf(p, 'kq/review')
+  const reviewButtons = buttonsOf(reviewRow)
+  assert.equal(reviewButtons.length, 1, `kq/review: only Free: ${rowText(reviewRow)}`)
+  const [freeBtn] = reviewButtons
+  assert.equal(freeBtn.text, 'Free')
+  assert.equal(freeBtn.props.variant, 'ghost', 'Free button is quiet (variant="ghost")')
+  noControl(reviewRow.filter((e) => e !== freeBtn), 'kq/review')
   assert.equal(p.find({ type: 'Button', text: 'Open chat' }), null)
 })
 
@@ -529,6 +535,15 @@ function freeButton(p: any, label: string) {
   const buttons = buttonsOf(rowOf(p, label)).filter((e) => e.text === 'Free')
   assert.equal(buttons.length, 1, `${label}: one Free button in the row: ${rowText(rowOf(p, label))}`)
   return buttons[0]
+}
+
+// All rendered elements inside the Mailboxes section (excluding the footer note).
+function mailboxesSectionText(p: any) {
+  const heading = p.find({ type: 'Heading', text: 'Mailboxes' })
+  assert.ok(heading, 'Mailboxes heading is shown')
+  const sectionPath = segments(heading.path).slice(0, -1).join('/')
+  const sectionNodes = (p.findAll({}) as any[]).filter((e) => e.path === sectionPath || e.path.startsWith(sectionPath + '/'))
+  return rowText(sectionNodes)
 }
 
 test('Free button: pressing Free on kq/review (press true) sends action free with mailbox and chat (not open), refreshes state, and shows result in footer note', async () => {
@@ -547,6 +562,8 @@ test('Free button: pressing Free on kq/review (press true) sends action free wit
     },
   })
   const p = await mount(panel, { host })
+  const beforeSection = mailboxesSectionText(p)
+  assert.ok(loose('kq/review').test(beforeSection) && beforeSection.includes(OWN_S), `set-up: kq/review in Mailboxes section: ${beforeSection}`)
   const btn = freeButton(p, 'kq/review')
   assert.equal(btn.props.variant, 'ghost', 'Free is styled quietly (variant="ghost")')
   await p.press(btn)
@@ -554,7 +571,13 @@ test('Free button: pressing Free on kq/review (press true) sends action free wit
   assert.deepEqual(changes(p), [{ action: 'free', mailbox: 'kq/review', chat: OWN_S }])
   const text = drawn(p)
   assert.ok(text.includes(answer), `footer note shows result: ${text}`)
-  assert.ok(!text.includes(OWN_S) || text.includes(answer), 'state refreshed')
+  const afterSection = mailboxesSectionText(p)
+  assert.ok(!loose('kq/review').test(afterSection), `kq/review removed from Mailboxes section: ${afterSection}`)
+  assert.ok(!afterSection.includes(OWN_S), `OWN_S removed from Mailboxes section: ${afterSection}`)
+  assert.ok(!afterSection.includes('Code review'), `Code review title removed from Mailboxes section: ${afterSection}`)
+  for (const remaining of ['kq/home', 'main/home', 'qa/review']) {
+    assert.ok(loose(remaining).test(afterSection), `remaining mailbox ${remaining} still in Mailboxes section: ${afterSection}`)
+  }
   assert.equal(p.find({ type: 'Button', text: 'Free' }), null, 'no Free button left once kq/review is removed')
 })
 
