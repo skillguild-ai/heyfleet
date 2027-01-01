@@ -55,7 +55,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { underOrca, parentExecutable as executableOf } from './gate.js';
-import { startWaker, codexQueue, isBundledCodex } from './waker.js';
+import { startWaker, codexQueue, codexDequeue, isBundledCodex } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import { heyfleetDir, identityReader } from '../core/identity.js';
@@ -203,6 +203,7 @@ export async function startCodexMailroom({
   tokens,
   certs,
   queue,
+  dequeue,
   opener = null,
   wakeEveryMs = 1000,
   log = (line) => process.stderr.write(`${line}\n`),
@@ -269,6 +270,17 @@ export async function startCodexMailroom({
     makePubSub?.({ project: config.project, account: config.account, impersonate: robot ?? undefined, tokens });
   const lines = { harness: HARNESS, from: 'heyfleet codex mailroom', write: (line) => log(line.trimEnd()) };
   const fallback = () => fallbackOf(home);
+  let activeLeaseAbort = null;
+  const onMailroomState = (state) => {
+    if (state === 'active') {
+      activeLeaseAbort?.abort();
+      activeLeaseAbort = new AbortController();
+    } else {
+      activeLeaseAbort?.abort();
+      activeLeaseAbort = null;
+    }
+    mailroomOptions.onState?.(state);
+  };
   const mailroom = startMailroom({
     store,
     identity: identityReader(dir),
@@ -284,6 +296,7 @@ export async function startCodexMailroom({
     fallback,
     onLogin: (_problem, line) => log(`heyfleet codex mailroom: ${line}`),
     ...mailroomOptions,
+    onState: onMailroomState,
     onError: mailroomOptions.onError ?? problemLines(lines),
     topics: topicsReader(dir, config),
   });
@@ -317,11 +330,13 @@ export async function startCodexMailroom({
     store,
     lease: mailroom.lease,
     queue: queue ?? codexQueue(parentExecutable),
+    dequeue: dequeue ?? codexDequeue(parentExecutable, { env, home }),
     opener,
     everyMs: wakeEveryMs,
     log: wakeLog,
     onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
     fallback,
+    leaseSignal: () => activeLeaseAbort?.signal ?? null,
   });
 
   // Real elapsed time, as core's intervals: `clock` is for the row's times.
@@ -687,7 +702,7 @@ async function run(argv, deps, started) {
     certs = deps.certs ?? googleCerts();
   }
   const passed = {};
-  for (const key of ['lookUp', 'alive', 'clock', 'every', 'renewMs', 'watchEveryMs', 'lookCloserMs', 'staleMs', 'pubsub', 'queue', 'log']) {
+  for (const key of ['lookUp', 'alive', 'clock', 'every', 'renewMs', 'watchEveryMs', 'lookCloserMs', 'staleMs', 'pubsub', 'queue', 'dequeue', 'log']) {
     if (deps[key] !== undefined) passed[key] = deps[key];
   }
   const handle = await startCodexMailroom({
