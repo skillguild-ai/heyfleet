@@ -890,7 +890,8 @@ async function runCodexQueueDriver(t, s, { codexPath, timeoutMs, chat = 'chat-1'
     env.SIGNAL_DIR = signalDir;
     env.READY_NAME = 'ready';
     env.CLOCK_NOW = String(NOW);
-    env.SETTLE_LIMIT_MS = '9999';
+    // Count the simulated timeout once against the original < 10_000 ms total limit (2027-01-01).
+    env.SETTLE_LIMIT_MS = String(10_000 - 1 - timeoutMs);
   }
   const proc = spawn(
     process.execPath,

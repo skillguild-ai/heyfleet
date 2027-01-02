@@ -884,7 +884,8 @@ test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 
       const answerPromise = codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
       answerPromise.catch(() => {});
       if (closed.length > 0) await Promise.all(closed);
-      const answer = await clock.finish(answerPromise, 'codexQueue to settle after kill', timeoutMs + 2000 - 1);
+      // Count the simulated timeout once against the original < timeoutMs + 2000 limit (2027-01-01).
+      const answer = await clock.finish(answerPromise, 'codexQueue to settle after kill', 2000 - 1);
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], BUNDLED);
       assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
@@ -950,7 +951,8 @@ test('codexQueue default execFile resolves \'unknown\' when a fake bundled codex
             TRAP_MODE: mode,
             PID_FILE: codex.pidFile,
             CLOCK_NOW: String(NOW),
-            SETTLE_LIMIT_MS: String(timeoutMs + 2000 - 1),
+            // Count the simulated timeout once against the original < timeoutMs + 2000 limit (2027-01-01).
+            SETTLE_LIMIT_MS: String(2000 - 1),
           },
         },
       );
