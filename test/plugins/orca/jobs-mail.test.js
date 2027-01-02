@@ -244,8 +244,12 @@ test('startWaker hands the own address and the kick on to each round', T, async 
   // queues it, the test fails at once by assertion (2027-01-02).
   await w.held.until(() => w.waits(id).length === 1, 'the notice that the job waits', 5000);
   await w.held.until(() => rounds > 1, 'a round after everyMs');
-  await stop();
+  // To 1 ms before the next interval round, so that it is due right after stop()
+  // is called and a stop() that takes effect late lets it start (2027-01-02).
+  await w.held.advance(9);
+  // Counted before the call: a round that stop() itself starts counts too (2027-01-02).
   const atStop = rounds;
+  await stop();
   await w.held.advance(100);
   assert.equal(rounds, atStop, 'no round after stop()');
   assert.equal(w.waits(id)[0].payload.replyTo, `${OWN}/kq/home`);
