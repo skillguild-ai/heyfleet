@@ -16,10 +16,9 @@
 // held clock (fixtures/held-clock.js), holding the clock still while the real
 // shell writes its exit file so no delivery deadline can fire during OS work.
 // The child test runs `node plugins/orca/bin/mailroom.js` with HOME set to a
-// scratch home and PATH holding static fake `orca` and `gcloud` stand-ins plus
-// a static preload that anchors Date.now and clears positive execFile timeouts
-// on the fake tools; waits are event-driven with no real-time timeouts
-// (2027-01-01).
+// scratch home, PATH holding static fake `orca` and `gcloud` stand-ins, and a
+// static --import preload that puts the child's clock under IPC control so no
+// real time or external timer collapse decides the outcome (2027-01-02).
 
 process.env.TZ = 'UTC';
 
@@ -31,6 +30,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import util from 'node:util';
 import { startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
@@ -50,6 +50,30 @@ import {
 const EMPTY_WAIT_MS = 20;
 const AFTER_STOP_MS = 200;
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
+
+// Observe a call immediately so synchronous throws (including falsy values)
+// fail fast by assertion and rejected promises never surface as unhandled
+// rejections (2027-01-02).
+function startTracked(fn, what) {
+  const seen = { settled: false, ok: false, value: undefined, error: undefined };
+  let promise;
+  try {
+    promise = fn();
+  } catch (error) {
+    assert.fail(`${what}: threw synchronously: ${util.inspect(error)}`);
+  }
+  Promise.resolve(promise).then(
+    (value) => Object.assign(seen, { settled: true, ok: true, value }),
+    (error) => Object.assign(seen, { settled: true, ok: false, error }),
+  );
+  return seen;
+}
+
+function assertResolved(seen, what) {
+  if (seen.ok) return seen.value;
+  if (seen.error instanceof assert.AssertionError) throw seen.error;
+  assert.fail(`${what}: rejected with ${util.inspect(seen.error)}`);
+}
 
 // Tracks SQLite handles opened during a test and closes any still open on a
 // failed run before scratch removes the directory. Clean passing runs skip
@@ -80,13 +104,16 @@ function trackDbsForFailure(t, s) {
   return state;
 }
 
-async function awaitEvent(t, promise) {
+async function awaitEvent(t, promise, what = 'event') {
   const seen = follow(promise);
   while (!seen.settled) {
     await turn();
     t.signal.throwIfAborted();
   }
-  if (!seen.ok) throw seen.error;
+  if (!seen.ok) {
+    if (seen.error instanceof assert.AssertionError) throw seen.error;
+    assert.fail(`${what}: ${seen.error?.message ?? util.inspect(seen.error)}`);
+  }
   return seen.value;
 }
 
@@ -114,14 +141,18 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
   });
   let stopped = false;
   const stop = async (what = 'running.stop()') => {
-    await clock.finish(running.stop(), what, pullsStillOut());
+    const seen = startTracked(() => running.stop(), what);
+    await clock.until(() => seen.settled, what, pullsStillOut());
+    assertResolved(seen, what);
     stopped = true;
   };
   s.onCleanup(async () => {
     if (stopped) return;
     try {
-      await clock.finish(running.stop(), 'cleanup stop()', Math.max(pullsStillOut(), 200));
+      const seen = startTracked(() => running.stop(), 'cleanup stop()');
+      await clock.until(() => seen.settled, 'cleanup stop()', Math.max(pullsStillOut(), 200));
     } catch {}
+    try { running.mailroom?.lease?.release(); } catch {}
   });
 
   const m = notice({ n: 1, toBot: 'kq', wake: true, body: 'tests pass', created: NOW - 1000, expires: NOW + HOUR });
@@ -179,18 +210,71 @@ const FAKE_ORCA_SCRIPT = [
 
 const FAKE_GCLOUD_SCRIPT = '#!/bin/sh\necho "gcloud: not in this test" >&2\nexit 1\n';
 
-// Static --import preload for the mailroom child: anchors Date.now to
-// TEST_CLOCK_START advancing monotonically by hrtime, and clears positive
-// execFile timeouts on the fake orca/gcloud tools (2027-01-01).
+// Static --import preload for the mailroom child: installs an IPC-controlled
+// simulated clock before mailroom.js loads (overriding timers/promises onto
+// the mocked setTimeout so external timer probes cannot shorten waits), and
+// clears positive execFile timeouts on the fake orca/gcloud tools (2027-01-02).
 const CHILD_PRELOAD_SCRIPT = [
   'import cp from "node:child_process";',
   'import path from "node:path";',
+  'import timersPromises from "node:timers/promises";',
+  'import { mock } from "node:test";',
   'import { syncBuiltinESMExports } from "node:module";',
+  'import { performance } from "node:perf_hooks";',
   'import { promisify } from "node:util";',
   '',
+  'const realSetImmediate = globalThis.setImmediate;',
+  'const turn = () => new Promise((resolve) => realSetImmediate(resolve));',
   'const startMs = Number(process.env.TEST_CLOCK_START);',
-  'const startNs = process.hrtime.bigint();',
-  'Date.now = () => startMs + Number((process.hrtime.bigint() - startNs) / 1_000_000n);',
+  'mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval", "AbortSignal.timeout"], now: startMs });',
+  '',
+  'function clearOwnTimersOnly() {',
+  '  const mocked = {',
+  '    setTimeout: globalThis.setTimeout,',
+  '    setInterval: globalThis.setInterval,',
+  '    clearTimeout: globalThis.clearTimeout,',
+  '    clearInterval: globalThis.clearInterval,',
+  '  };',
+  '  const own = new WeakSet();',
+  '  for (const [set, clear] of [["setTimeout", "clearTimeout"], ["setInterval", "clearInterval"]]) {',
+  '    globalThis[set] = (...args) => {',
+  '      const timer = mocked[set](...args);',
+  '      own.add(timer);',
+  '      return timer;',
+  '    };',
+  '    globalThis[clear] = (timer) => {',
+  '      if (own.has(timer)) mocked[clear](timer);',
+  '    };',
+  '  }',
+  '}',
+  'clearOwnTimersOnly();',
+  '',
+  'timersPromises.setTimeout = function simulatedSetTimeout(delay = 1, value, options) {',
+  '  const signal = options?.signal;',
+  '  if (signal?.aborted) {',
+  '    return Promise.reject(signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" }));',
+  '  }',
+  '  return new Promise((resolve, reject) => {',
+  '    const ms = Math.max(0, Number(delay) || 0);',
+  '    let done = false;',
+  '    const onAbort = () => {',
+  '      if (done) return;',
+  '      done = true;',
+  '      globalThis.clearTimeout(timer);',
+  '      reject(signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" }));',
+  '    };',
+  '    const timer = globalThis.setTimeout(() => {',
+  '      if (done) return;',
+  '      done = true;',
+  '      signal?.removeEventListener("abort", onAbort);',
+  '      resolve(value);',
+  '    }, ms);',
+  '    if (options?.ref === false) timer?.unref?.();',
+  '    signal?.addEventListener("abort", onAbort, { once: true });',
+  '  });',
+  '};',
+  '',
+  'performance.now = () => Date.now();',
   '',
   'const binDir = path.resolve(process.env.TEST_BIN_DIR);',
   'const isFakeTool = (file) => {',
@@ -226,6 +310,29 @@ const CHILD_PRELOAD_SCRIPT = [
   '}',
   'cp.execFile = wrappedExecFile;',
   'syncBuiltinESMExports();',
+  '',
+  'let ipcQueue = Promise.resolve();',
+  'process.on("message", (msg) => {',
+  '  if (!msg || typeof msg.rid !== "number") return;',
+  '  ipcQueue = ipcQueue.then(async () => {',
+  '    try {',
+  '      if (msg.cmd === "settle") {',
+  '        mock.timers.tick(0);',
+  '        for (let i = 0; i < 6; i += 1) await turn();',
+  '      } else if (msg.cmd === "tick") {',
+  '        const total = Math.max(0, Number(msg.ms) || 0);',
+  '        const step = Math.max(1, Number(msg.step) || total || 1);',
+  '        for (let left = total; left > 0; left -= step) {',
+  '          mock.timers.tick(Math.min(step, left));',
+  '          for (let i = 0; i < 4; i += 1) await turn();',
+  '        }',
+  '      }',
+  '      if (process.connected) process.send?.({ rid: msg.rid, ok: true }, () => {});',
+  '    } catch (error) {',
+  '      if (process.connected) process.send?.({ rid: msg.rid, ok: false, error: String(error?.message ?? error) }, () => {});',
+  '    }',
+  '  });',
+  '});',
   '',
 ].join('\n');
 
@@ -263,10 +370,11 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
       env: {
         HOME: home,
         PATH: `${fake.dir}:/usr/bin:/bin`,
+        TZ: 'UTC',
         TEST_CLOCK_START: String(NOW),
         TEST_BIN_DIR: fake.dir,
       },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     },
   );
   let stderr = '';
@@ -275,16 +383,59 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   child.stderr.on('data', (d) => { stderr += d; });
   const open = deferred();
   open.promise.catch(() => {});
+  let settled = false;
   let childClosed = false;
-  const closed = new Promise((resolve) => child.once('close', (code, signal) => {
+  let spawnError = null;
+  let nextRid = 1;
+  const pendingIpc = new Map();
+  const rejectPendingIpc = (reason) => {
+    for (const { reject } of pendingIpc.values()) reject(reason);
+    pendingIpc.clear();
+  };
+  let resolveClosed;
+  const closed = new Promise((resolve) => { resolveClosed = resolve; });
+  const finish = (info) => {
+    if (settled) return;
+    settled = true;
     childClosed = true;
-    open.reject(new Error(`mailroom child closed (code=${code}, signal=${signal}) before sending an open request\nstderr: ${stderr.slice(0, 2000)}`));
-    resolve({ code, signal });
-  }));
+    if (info.error) spawnError = info.error;
+    const reason = info.error
+      ? new Error(`mailroom child failed to spawn: ${info.error.message}\nstderr: ${stderr.slice(0, 2000)}`)
+      : new Error(`mailroom child closed (code=${info.code}, signal=${info.signal}) before sending an open request\nstderr: ${stderr.slice(0, 2000)}`);
+    open.reject(reason);
+    rejectPendingIpc(reason);
+    resolveClosed(info);
+  };
+  child.once('error', (error) => finish({ code: null, signal: null, error }));
+  child.once('close', (code, signal) => finish({ code, signal, error: null }));
+  child.once('disconnect', () => {
+    rejectPendingIpc(new Error(`mailroom child IPC disconnected\nstderr: ${stderr.slice(0, 2000)}`));
+  });
+  child.on('message', (msg) => {
+    if (!msg || typeof msg.rid !== 'number') return;
+    const entry = pendingIpc.get(msg.rid);
+    if (!entry) return;
+    pendingIpc.delete(msg.rid);
+    if (msg.ok === false) entry.reject(new Error(msg.error ?? 'child IPC command failed'));
+    else entry.resolve(msg);
+  });
+  const ipc = (cmd, payload = {}) => {
+    if (settled || !child.connected) {
+      return Promise.reject(new Error(`mailroom child IPC unavailable for ${cmd}\nstderr: ${stderr.slice(0, 2000)}`));
+    }
+    const rid = nextRid++;
+    return new Promise((resolve, reject) => {
+      pendingIpc.set(rid, { resolve, reject });
+      child.send({ rid, cmd, ...payload }, (err) => {
+        if (!err) return;
+        if (pendingIpc.delete(rid)) reject(err);
+      });
+    });
+  };
   s.onCleanup(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.stdin.end();
-      child.kill('SIGKILL');
+    if (!settled && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try { child.stdin.end(); } catch {}
+      try { child.kill('SIGKILL'); } catch {}
     }
     await closed;
   });
@@ -299,7 +450,8 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
     }
   });
 
-  const openReq = await awaitEvent(t, open.promise);
+  const openReq = await awaitEvent(t, open.promise, 'mailroom child open request');
+  assert.equal(spawnError, null, `mailroom child spawn error: ${spawnError?.message}`);
   assert.equal(openReq.path, kq.path, 'the terminal is for kq\'s folder');
   const claimed = () => announcedRows(check).some((r) => r.message_id === made.id);
   assert.equal(claimed(), true, 'set-up: the mailroom claimed the notice before sending open');
@@ -308,18 +460,39 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   await term.openTerminal(openReq);
   child.stdin.write(JSON.stringify({ id: openReq.id, ok: true }) + '\n');
 
-  while (messageState(check, made.id) !== 'read') {
+  // Hold the child's simulated clock still while the real OS shell runs
+  // fake-orca and writes mail.exit, then advance simulated time so deliverMail's
+  // pollMs reads mail.exit and marks the notice read (2027-01-02).
+  const mailDir = path.join(orcaDir(home), 'mail');
+  const hasExitFile = () => {
+    if (!fs.existsSync(mailDir)) return false;
+    for (const entry of fs.readdirSync(mailDir)) {
+      if (fs.existsSync(path.join(mailDir, entry, 'mail.exit'))) return true;
+    }
+    return false;
+  };
+  const checkHealthy = () => {
+    assert.equal(spawnError, null, `mailroom child spawn error: ${spawnError?.message}`);
     assert.equal(childClosed, false, `mailroom child closed before the notice read as read\nstderr: ${stderr.slice(0, 2000)}`);
     assert.equal(stderr.includes(made.id), false, `mailroom child logged a delivery failure for ${made.id}\nstderr: ${stderr.slice(0, 2000)}`);
     assert.equal(!claimed() && messageState(check, made.id) !== 'read', false, `mailroom child released claim on ${made.id} without marking it read\nstderr: ${stderr.slice(0, 2000)}`);
+  };
+  while (messageState(check, made.id) !== 'read' && !hasExitFile()) {
+    checkHealthy();
     await turn();
     t.signal.throwIfAborted();
   }
+  for (let stepped = 0; messageState(check, made.id) !== 'read' && stepped < 5_000; stepped += 250) {
+    checkHealthy();
+    await awaitEvent(t, ipc('tick', { ms: 250, step: 10 }), 'child simulated clock tick');
+  }
+  assert.equal(messageState(check, made.id), 'read', `the notice did not read as read within 5000 ms of child simulated time\nstderr: ${stderr.slice(0, 2000)}`);
   const text = fake.body();
   assert.ok(text?.includes(WRAP) && split(text, LAST_MAIL).text === 'from the child test', `the mail text: ${text}`);
   assert.deepEqual(requests.filter((r) => r.op === 'close'), [], 'no close request: there is no terminal id');
 
   child.stdin.end();
-  await awaitEvent(t, closed);
+  const exit = await awaitEvent(t, closed, 'mailroom child clean shutdown');
+  assert.equal(exit.error, null, `mailroom child spawn error: ${exit.error?.message}`);
   assert.deepEqual(requests.filter((r) => r.op === 'close'), [], 'still no close request after clean shutdown');
 });

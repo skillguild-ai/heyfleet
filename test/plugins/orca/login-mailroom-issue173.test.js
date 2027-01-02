@@ -22,6 +22,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
+import util from 'node:util';
 import { startOrcaMailroom, main } from '../../../plugins/orca/bin/mailroom.js';
 import { startCopilotMailroom } from '../../../plugins/orca/bin/copilot.js';
 import { TokenError } from '../../../plugins/orca/core/gcloud-tokens.js';
@@ -44,6 +45,30 @@ const AFTER_LINE_MS = 200;
 const INBOX_A = `inbox-${idText(A.id)}`;
 const WELL = { state: 'well', today: 0 }; // no notice comes in here
 const LOGIN = { state: 'login', problem: PROBLEM };
+
+// Observe a call immediately so synchronous throws (including falsy values)
+// fail fast by assertion and rejected promises never surface as unhandled
+// rejections (2027-01-02).
+function startTracked(fn, what) {
+  const seen = { settled: false, ok: false, value: undefined, error: undefined };
+  let promise;
+  try {
+    promise = fn();
+  } catch (error) {
+    assert.fail(`${what}: threw synchronously: ${util.inspect(error)}`);
+  }
+  Promise.resolve(promise).then(
+    (value) => Object.assign(seen, { settled: true, ok: true, value }),
+    (error) => Object.assign(seen, { settled: true, ok: false, error }),
+  );
+  return seen;
+}
+
+function assertResolved(seen, what) {
+  if (seen.ok) return seen.value;
+  if (seen.error instanceof assert.AssertionError) throw seen.error;
+  assert.fail(`${what}: rejected with ${util.inspect(seen.error)}`);
+}
 
 // Tracks SQLite handles opened during a test and closes any still open on a
 // failed run before scratch removes the directory. Clean passing runs skip
@@ -104,14 +129,18 @@ async function startOrca(w, gate, options = {}) {
   });
   let stopped = false;
   const stop = async (what = 'stop()') => {
-    await w.clock.finish(running.stop(), what, pullsStillOut());
+    const seen = startTracked(() => running.stop(), what);
+    await w.clock.until(() => seen.settled, what, pullsStillOut());
+    assertResolved(seen, what);
     stopped = true;
   };
   w.s.onCleanup(async () => {
     if (stopped) return;
     try {
-      await w.clock.finish(running.stop(), 'cleanup stop()', Math.max(pullsStillOut(), 200));
+      const seen = startTracked(() => running.stop(), 'cleanup stop()');
+      await w.clock.until(() => seen.settled, 'cleanup stop()', Math.max(pullsStillOut(), 200));
     } catch {}
+    try { running.mailroom?.lease?.release(); } catch {}
   });
   return { ...running, stop, lines, pubsub, pullsStillOut };
 }
@@ -220,7 +249,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', () => 
     let out = true;
     let pubsub = null;
     let pullsStillOut = () => 0;
-    const ended = main({
+    const ended = startTracked(() => main({
       home: w.home,
       input,
       output,
@@ -233,28 +262,30 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', () => 
         pullsStillOut = pullsOut(pubsub, EMPTY_WAIT_MS);
         return pubsub;
       },
-    });
-    ended.catch(() => {});
+    }), 'main()');
     let stopped = false;
     w.s.onCleanup(async () => {
       if (stopped) return;
       input.end();
       try {
-        await w.clock.finish(ended, 'cleanup main()', Math.max(pullsStillOut(), 200));
+        await w.clock.until(() => ended.settled, 'cleanup main()', Math.max(pullsStillOut(), 200));
       } catch {}
     });
 
-    await w.clock.until(() => requests.length > 1, 'the request about the failed login', 30_000);
+    await w.clock.until(() => requests.length > 1 || ended.settled, 'the request about the failed login', 30_000);
+    if (ended.settled) assertResolved(ended, 'main() before failed login request');
     out = false;
     // The next pull is up to 16 s away; a notice goes out at once, and it has a token.
     const tools = createTools({ store: w.store, identity: A, address: 'owner/mac-a/orca', account: ACCOUNT_A });
-    const sent = await w.clock.finish(
-      tools.send({ from: 'kq', reply_to: 'owner/mac-a/orca/kq', to: 'owner/mac-b/codex/kq', body: 'hello' }),
+    const sentSeen = startTracked(
+      () => tools.send({ from: 'kq', reply_to: 'owner/mac-a/orca/kq', to: 'owner/mac-b/codex/kq', body: 'hello' }),
       'tools.send()',
-      5000,
     );
+    await w.clock.until(() => sentSeen.settled, 'tools.send()', 5000);
+    const sent = assertResolved(sentSeen, 'tools.send()');
     assert.equal(sent.status, 'published', sent.text);
-    await w.clock.until(() => requests.length > 2, 'the request about the login that works', 30_000);
+    await w.clock.until(() => requests.length > 2 || ended.settled, 'the request about the login that works', 30_000);
+    if (ended.settled) assertResolved(ended, 'main() before recovery request');
 
     const expectedRequests = [WELL, LOGIN, WELL].map((status) => ({ op: 'status', ...status }));
     const checkRequests = () => {
@@ -269,7 +300,8 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', () => 
     const callsBeforeStop = pubsub.tries.length;
     const reqsBeforeStop = requests.length;
     input.end();
-    await w.clock.finish(ended, 'main() to end when its input ends', pullsStillOut());
+    await w.clock.until(() => ended.settled, 'main() to end when its input ends', pullsStillOut());
+    assertResolved(ended, 'main() to end when its input ends');
     stopped = true;
     await watch(w.clock, AFTER_LINE_MS, () => {
       assert.equal(pubsub.tries.length, callsBeforeStop, 'no call to Google after input.end()');
@@ -306,14 +338,18 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', () => 
     });
     let stopped = false;
     const stop = async (what = 'stop()') => {
-      await clock.finish(child.stop(), what, pullsStillOut());
+      const seen = startTracked(() => child.stop(), what);
+      await clock.until(() => seen.settled, what, pullsStillOut());
+      assertResolved(seen, what);
       stopped = true;
     };
     s.onCleanup(async () => {
       if (stopped) return;
       try {
-        await clock.finish(child.stop(), 'cleanup stop()', Math.max(pullsStillOut(), 200));
+        const seen = startTracked(() => child.stop(), 'cleanup stop()');
+        await clock.until(() => seen.settled, 'cleanup stop()', Math.max(pullsStillOut(), 200));
       } catch {}
+      try { child.mailroom?.lease?.release(); } catch {}
     });
 
     const started = `heyfleet Copilot mailroom: ${STARTED}`;

@@ -10,8 +10,9 @@
 //   200 reply, logs zero errors, and exits 0.
 //
 // All HTTP traffic stays on 127.0.0.1 (port 0) via a static --import preload in
-// the test's scratch folder. No real-time waits, sleeps, server timers, or
-// wall-clock assertions decide a result (2027-01-01).
+// the test's scratch folder that puts the child's clock under IPC control so
+// the full 250 ms card hold window is driven deterministically with no real-time
+// sleeps or wall-clock assertions (2027-01-02).
 
 process.env.TZ = 'UTC';
 
@@ -22,6 +23,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import util from 'node:util';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
 import { scratch } from '../../core/helpers/procs.js';
@@ -60,13 +62,16 @@ function topicOf(url) {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-async function awaitEvent(t, promise) {
+async function awaitEvent(t, promise, what = 'event') {
   const seen = follow(promise);
   while (!seen.settled) {
     await turn();
     t.signal.throwIfAborted();
   }
-  if (!seen.ok) throw seen.error;
+  if (!seen.ok) {
+    if (seen.error instanceof assert.AssertionError) throw seen.error;
+    assert.fail(`${what}: ${seen.error?.message ?? util.inspect(seen.error)}`);
+  }
   return seen.value;
 }
 
@@ -154,10 +159,10 @@ async function createChildHttpGoogle(t) {
 // Static stand-in scripts and --import preload (zero dynamic interpolation):
 // - fake orca reads ps.json beside itself;
 // - fake gcloud returns a fixed far-future expiry;
-// - redirect-pubsub.mjs anchors Date.now, clears positive execFile timeouts on
-//   the fake tools, rewrites Pub/Sub URLs to TEST_PUBSUB_ENDPOINT, and writes
-//   TEST_PULLS_SETTLED_FILE a few setImmediate turns after both pulls settle
-//   while the directory publish is still in flight (2027-01-01).
+// - redirect-pubsub.mjs installs an IPC-controlled simulated clock (including
+//   AbortSignal.timeout and timers/promises setTimeout), clears positive
+//   execFile timeouts on the fake tools, and rewrites Pub/Sub URLs to
+//   TEST_PUBSUB_ENDPOINT (2027-01-02).
 const FAKE_ORCA_SCRIPT = [
   '#!/bin/sh',
   'd="${0%/*}"',
@@ -177,14 +182,65 @@ const FAKE_GCLOUD_SCRIPT = [
 
 const REDIRECT_PRELOAD_SCRIPT = [
   'import cp from "node:child_process";',
-  'import fs from "node:fs";',
   'import path from "node:path";',
+  'import timersPromises from "node:timers/promises";',
+  'import { mock } from "node:test";',
   'import { syncBuiltinESMExports } from "node:module";',
+  'import { performance } from "node:perf_hooks";',
   'import { promisify } from "node:util";',
   '',
+  'const realSetImmediate = globalThis.setImmediate;',
+  'const turn = () => new Promise((resolve) => realSetImmediate(resolve));',
   'const startMs = Number(process.env.TEST_CLOCK_START);',
-  'const startNs = process.hrtime.bigint();',
-  'Date.now = () => startMs + Number((process.hrtime.bigint() - startNs) / 1_000_000n);',
+  'mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval", "AbortSignal.timeout"], now: startMs });',
+  '',
+  'function clearOwnTimersOnly() {',
+  '  const mocked = {',
+  '    setTimeout: globalThis.setTimeout,',
+  '    setInterval: globalThis.setInterval,',
+  '    clearTimeout: globalThis.clearTimeout,',
+  '    clearInterval: globalThis.clearInterval,',
+  '  };',
+  '  const own = new WeakSet();',
+  '  for (const [set, clear] of [["setTimeout", "clearTimeout"], ["setInterval", "clearInterval"]]) {',
+  '    globalThis[set] = (...args) => {',
+  '      const timer = mocked[set](...args);',
+  '      own.add(timer);',
+  '      return timer;',
+  '    };',
+  '    globalThis[clear] = (timer) => {',
+  '      if (own.has(timer)) mocked[clear](timer);',
+  '    };',
+  '  }',
+  '}',
+  'clearOwnTimersOnly();',
+  '',
+  'timersPromises.setTimeout = function simulatedSetTimeout(delay = 1, value, options) {',
+  '  const signal = options?.signal;',
+  '  if (signal?.aborted) {',
+  '    return Promise.reject(signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" }));',
+  '  }',
+  '  return new Promise((resolve, reject) => {',
+  '    const ms = Math.max(0, Number(delay) || 0);',
+  '    let done = false;',
+  '    const onAbort = () => {',
+  '      if (done) return;',
+  '      done = true;',
+  '      globalThis.clearTimeout(timer);',
+  '      reject(signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" }));',
+  '    };',
+  '    const timer = globalThis.setTimeout(() => {',
+  '      if (done) return;',
+  '      done = true;',
+  '      signal?.removeEventListener("abort", onAbort);',
+  '      resolve(value);',
+  '    }, ms);',
+  '    if (options?.ref === false) timer?.unref?.();',
+  '    signal?.addEventListener("abort", onAbort, { once: true });',
+  '  });',
+  '};',
+  '',
+  'performance.now = () => Date.now();',
   '',
   'const binDir = path.resolve(process.env.TEST_BIN_DIR);',
   'const isFakeTool = (file) => {',
@@ -222,44 +278,38 @@ const REDIRECT_PRELOAD_SCRIPT = [
   'syncBuiltinESMExports();',
   '',
   'const target = process.env.TEST_PUBSUB_ENDPOINT;',
-  'const markerFile = process.env.TEST_PULLS_SETTLED_FILE;',
   'const origFetch = globalThis.fetch;',
-  'let pullsStarted = 0;',
-  'let pullsSettled = 0;',
-  'let cardPending = false;',
-  'let markerStarted = false;',
-  'const maybeMarkPullsSettled = () => {',
-  '  if (markerStarted || !markerFile || !cardPending || pullsStarted < 2 || pullsSettled < 2) return;',
-  '  markerStarted = true;',
-  '  (async () => {',
-  '    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));',
-  '    if (!cardPending) return;',
-  '    const tmp = `${markerFile}.tmp`;',
-  '    fs.writeFileSync(tmp, "settled\\n");',
-  '    fs.renameSync(tmp, markerFile);',
-  '  })();',
-  '};',
   'globalThis.fetch = function (input, init) {',
   '  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;',
   '  if (typeof raw === "string" && raw.startsWith("https://pubsub.googleapis.com")) {',
-  '    const clean = raw.split("?")[0];',
-  '    const isPull = clean.endsWith(":pull");',
-  '    const isDirPublish = clean.endsWith("/topics/directory:publish");',
   '    const rewritten = target + raw.slice("https://pubsub.googleapis.com".length);',
-  '    const p = origFetch.call(this, rewritten, init);',
-  '    if (isPull) {',
-  '      pullsStarted += 1;',
-  '      const onDone = () => { pullsSettled += 1; maybeMarkPullsSettled(); };',
-  '      p.then(onDone, onDone);',
-  '    } else if (isDirPublish) {',
-  '      cardPending = true;',
-  '      const onDone = () => { cardPending = false; };',
-  '      p.then(onDone, onDone);',
-  '    }',
-  '    return p;',
+  '    return origFetch.call(this, rewritten, init);',
   '  }',
   '  return origFetch.call(this, input, init);',
   '};',
+  '',
+  'let ipcQueue = Promise.resolve();',
+  'process.on("message", (msg) => {',
+  '  if (!msg || typeof msg.rid !== "number") return;',
+  '  ipcQueue = ipcQueue.then(async () => {',
+  '    try {',
+  '      if (msg.cmd === "settle") {',
+  '        mock.timers.tick(0);',
+  '        for (let i = 0; i < 6; i += 1) await turn();',
+  '      } else if (msg.cmd === "tick") {',
+  '        const total = Math.max(0, Number(msg.ms) || 0);',
+  '        const step = Math.max(1, Number(msg.step) || total || 1);',
+  '        for (let left = total; left > 0; left -= step) {',
+  '          mock.timers.tick(Math.min(step, left));',
+  '          for (let i = 0; i < 4; i += 1) await turn();',
+  '        }',
+  '      }',
+  '      if (process.connected) process.send?.({ rid: msg.rid, ok: true }, () => {});',
+  '    } catch (error) {',
+  '      if (process.connected) process.send?.({ rid: msg.rid, ok: false, error: String(error?.message ?? error) }, () => {});',
+  '    }',
+  '  });',
+  '});',
   '',
 ].join('\n');
 
@@ -282,7 +332,6 @@ function writeChildSupportFiles(s, kq) {
   return {
     binDir,
     preloadUrl: pathToFileURL(preloadFile).href,
-    pullsSettledFile: path.join(s.dir, 'pulls-settled'),
   };
 }
 
@@ -301,7 +350,7 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       s.onCleanup(() => check.close());
 
       const g = await createChildHttpGoogle(s);
-      const { binDir, preloadUrl, pullsSettledFile } = writeChildSupportFiles(s, kq);
+      const { binDir, preloadUrl } = writeChildSupportFiles(s, kq);
 
       const child = spawn(
         process.execPath,
@@ -315,52 +364,99 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
             TEST_CLOCK_START: String(NOW),
             TEST_BIN_DIR: binDir,
             TEST_PUBSUB_ENDPOINT: g.endpoint,
-            TEST_PULLS_SETTLED_FILE: pullsSettledFile,
           },
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
         },
       );
       let stderr = '';
+      child.stdin.on('error', () => {});
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (d) => { stderr += d; });
       let replySent = false;
       let exitedBeforeReply = false;
+      let settled = false;
       let childClosed = false;
-      const closed = new Promise((resolve) => {
-        child.once('close', (code, signal) => {
-          childClosed = true;
-          if (!replySent) exitedBeforeReply = true;
-          g.cardArrived.reject(new Error(`child exited (code=${code}, signal=${signal}) before card publish reached HTTP server (stderr: ${stderr})`));
-          resolve({ code, signal });
-        });
+      let spawnError = null;
+      let nextRid = 1;
+      const pendingIpc = new Map();
+      const rejectPendingIpc = (reason) => {
+        for (const { reject } of pendingIpc.values()) reject(reason);
+        pendingIpc.clear();
+      };
+      let resolveClosed;
+      const closed = new Promise((resolve) => { resolveClosed = resolve; });
+      const finish = (info) => {
+        if (settled) return;
+        settled = true;
+        childClosed = true;
+        if (info.error) spawnError = info.error;
+        if (!replySent) exitedBeforeReply = true;
+        const reason = info.error
+          ? new Error(`child failed to spawn: ${info.error.message} (stderr: ${stderr})`)
+          : new Error(`child exited (code=${info.code}, signal=${info.signal}) before card publish reached HTTP server (stderr: ${stderr})`);
+        g.cardArrived.reject(reason);
+        rejectPendingIpc(reason);
+        resolveClosed(info);
+      };
+      child.once('error', (error) => finish({ code: null, signal: null, error }));
+      child.once('close', (code, signal) => finish({ code, signal, error: null }));
+      child.once('disconnect', () => {
+        rejectPendingIpc(new Error(`child IPC disconnected (stderr: ${stderr})`));
       });
+      child.on('message', (msg) => {
+        if (!msg || typeof msg.rid !== 'number') return;
+        const entry = pendingIpc.get(msg.rid);
+        if (!entry) return;
+        pendingIpc.delete(msg.rid);
+        if (msg.ok === false) entry.reject(new Error(msg.error ?? 'child IPC command failed'));
+        else entry.resolve(msg);
+      });
+      const ipc = (cmd, payload = {}) => {
+        if (settled || !child.connected) {
+          return Promise.reject(new Error(`child IPC unavailable for ${cmd} (stderr: ${stderr})`));
+        }
+        const rid = nextRid++;
+        return new Promise((resolve, reject) => {
+          pendingIpc.set(rid, { resolve, reject });
+          child.send({ rid, cmd, ...payload }, (err) => {
+            if (!err) return;
+            if (pendingIpc.delete(rid)) reject(err);
+          });
+        });
+      };
       g.cardArrived.promise.catch(() => {});
       s.onCleanup(async () => {
         g.cardGate.resolve();
         await g.close();
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        if (!settled && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGKILL'); } catch {}
+        }
         await closed;
       });
 
-      // Wait until the child holds the lease, has both pulls held open,
-      // and its startup directory card publish is paused at our local HTTP server.
-      const cardReq = await awaitEvent(t, g.cardArrived.promise);
+      // Wait until the child holds the lease and both held pulls are open,
+      // then settle its 0 ms timer so the startup directory card publish runs
+      // and pauses at our local HTTP server.
       while (!(leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A))) {
+        assert.equal(spawnError, null, `child failed to spawn: ${spawnError?.message}`);
         assert.equal(childClosed, false, `child exited before holding lease and both pulls (stderr: ${stderr})`);
         await turn();
         t.signal.throwIfAborted();
       }
+      await awaitEvent(t, ipc('settle'), 'child startup settle');
+      const cardReq = await awaitEvent(t, g.cardArrived.promise, 'card publish to reach HTTP server');
       const inboxReq = g.openPullFor(INBOX_A);
       const dirReq = g.openPullFor(DIR_A);
+      assert.ok(inboxReq && dirReq, 'both inbox and directory pulls are held open');
 
       // Stop the child process while the card publish is paused.
       triggerStop(child);
 
-      // Lease must be released, both held pulls aborted, and both pull fetches
-      // settled inside the child while the card publish remains in flight.
+      // Lease must be released and both held pulls aborted while the card
+      // publish remains in flight.
       while (
         !(
-          (leaseHolder(check) === null && inboxReq.abortedByClient && dirReq.abortedByClient && fs.existsSync(pullsSettledFile)) ||
+          (leaseHolder(check) === null && inboxReq.abortedByClient && dirReq.abortedByClient) ||
           childClosed ||
           cardReq.abortedByClient
         )
@@ -378,12 +474,38 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       assert.equal(inboxReq.abortedByClient, true, 'inbox pull aborted before card publish finished');
       assert.equal(dirReq.abortedByClient, true, 'directory pull aborted before card publish finished');
 
+      // Drive the child's simulated clock across the full 250 ms card hold
+      // window: a premature cutoff (e.g., 100 ms) must exit early and fail here
+      // by direct assertion (2027-01-02).
+      const runIpcOrCheckClose = async (cmd, payload, at) => {
+        try {
+          await ipc(cmd, payload);
+        } catch (error) {
+          await awaitEvent(t, closed, `child close after IPC loss (${at})`);
+          assert.equal(childClosed, false, `child exited prematurely at ${at} (code=${child.exitCode}, signal=${child.signalCode}, ipc=${error?.message}, stderr: ${stderr})`);
+        }
+      };
+      await runIpcOrCheckClose('settle', {}, 'stop settle');
+      assert.equal(childClosed, false, `child exited prematurely after stop settle before card publish finished (stderr: ${stderr})`);
+      assert.equal(child.exitCode, null, `child exited prematurely (code=${child.exitCode}) after stop settle`);
+      assert.equal(child.signalCode, null, `child killed by signal ${child.signalCode} after stop settle`);
+      assert.equal(cardReq.abortedByClient, false, 'child must NOT drop the in-flight card publish after stop settle');
+
+      for (let heldMs = 10; heldMs <= 250; heldMs += 10) {
+        await runIpcOrCheckClose('tick', { ms: 10, step: 1 }, `${heldMs} ms of 250 ms card hold window`);
+        assert.equal(childClosed, false, `child exited prematurely at ${heldMs} ms of 250 ms card hold window (code=${child.exitCode}, signal=${child.signalCode}, stderr: ${stderr})`);
+        assert.equal(child.exitCode, null, `child exited prematurely (code=${child.exitCode}) at ${heldMs} ms of 250 ms card hold window`);
+        assert.equal(child.signalCode, null, `child killed by signal ${child.signalCode} at ${heldMs} ms of 250 ms card hold window`);
+        assert.equal(cardReq.abortedByClient, false, `child dropped in-flight card publish at ${heldMs} ms of 250 ms card hold window`);
+      }
+
       // Send the server's 200 OK reply to the card publish.
       replySent = true;
       g.cardGate.resolve();
 
-      const exit = await awaitEvent(t, closed);
-      assert.deepEqual(exit, { code: 0, signal: null }, `expected clean exit 0, stderr: ${stderr}`);
+      const exit = await awaitEvent(t, closed, 'child clean exit');
+      assert.equal(exit.error, null, `child spawn error: ${exit.error?.message}`);
+      assert.deepEqual({ code: exit.code, signal: exit.signal }, { code: 0, signal: null }, `expected clean exit 0, stderr: ${stderr}`);
       assert.equal(exitedBeforeReply, false, 'child exited only after the 200 reply was sent');
       assert.equal(cardReq.finished, true, 'card publish received server 200 reply');
       assert.equal(cardReq.abortedByClient, false, 'card publish was not aborted by client');

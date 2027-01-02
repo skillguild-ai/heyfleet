@@ -24,6 +24,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
+import util from 'node:util';
 // Import createPubSub from the built plugin core copy that plugins/orca/bin/mailroom.js uses.
 import { createPubSub } from '../../../plugins/orca/core/pubsub.js';
 import { startOrcaMailroom, main as mailroomMain } from '../../../plugins/orca/bin/mailroom.js';
@@ -32,7 +33,7 @@ import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { certs, MINUTE, NOW } from '../../core/helpers/messages.js';
-import { holdTime, noDeadline, follow, sendJson, turn } from '../../core/helpers/held-google.js';
+import { holdTime, noDeadline, sendJson, turn } from '../../core/helpers/held-google.js';
 import { heldClock } from '../../core/fixtures/held-clock.js';
 import {
   A,
@@ -54,6 +55,30 @@ const HOLD_PULL_MS = 18_000;
 const AFTER_MS = 1_000;
 const INBOX_A = `inbox-${idText(A.id)}`;
 const DIR_A = `dir-${idText(A.id)}`;
+
+// Observe a call immediately so synchronous throws (including falsy values)
+// fail fast by assertion and rejected promises never surface as unhandled
+// rejections (2027-01-02).
+function startTracked(fn, what) {
+  const seen = { settled: false, ok: false, value: undefined, error: undefined, promise: null };
+  let raw;
+  try {
+    raw = fn();
+  } catch (error) {
+    assert.fail(`${what}: threw synchronously: ${util.inspect(error)}`);
+  }
+  seen.promise = Promise.resolve(raw).then(
+    (value) => Object.assign(seen, { settled: true, ok: true, value }),
+    (error) => Object.assign(seen, { settled: true, ok: false, error }),
+  );
+  return seen;
+}
+
+function assertResolved(seen, what) {
+  if (seen.ok) return seen.value;
+  if (seen.error instanceof assert.AssertionError) throw seen.error;
+  assert.fail(`${what}: rejected with ${util.inspect(seen.error)}`);
+}
 
 // Tracks SQLite handles opened during a test and closes any still open on a
 // failed run before scratch removes the directory. Clean passing runs skip
@@ -179,7 +204,9 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
       const dirReq = g.openPullFor(DIR_A);
       const requestsBeforeStop = g.requests.length;
 
-      await h.result(running.stop(), 'startOrcaMailroom().stop()');
+      const stopSeen = startTracked(() => running.stop(), 'startOrcaMailroom().stop()');
+      await h.until(() => stopSeen.settled, 'startOrcaMailroom().stop()');
+      assertResolved(stopSeen, 'startOrcaMailroom().stop()');
 
       assert.equal(leaseHolder(check), null, 'lease released');
       await h.until(() => inboxReq.abortedByClient && dirReq.abortedByClient, 'both Orca mailroom HTTP pulls aborted');
@@ -192,7 +219,12 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     } finally {
       if (!dbs.clean) {
         await g.close();
-        await h.drain(running.stop());
+        try {
+          const p = Promise.resolve(running.stop());
+          p.catch(() => {});
+          await h.drain(p);
+        } catch {}
+        try { running.mailroom?.lease?.release(); } catch {}
       }
     }
   });
@@ -213,7 +245,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const errCap = captureStderr(t);
     const input = new PassThrough();
     const output = new PassThrough();
-    const ended = mailroomMain({
+    const ended = startTracked(() => mailroomMain({
       home,
       input,
       output,
@@ -231,21 +263,22 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
           pullTimeoutMs: 30_000,
           timeoutSignal: noDeadline,
         }),
-    });
-    ended.catch(() => {});
+    }), 'plugins/orca/bin/mailroom.js main()');
 
     try {
       await h.until(
-        () => leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A),
+        () => (leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A)) || ended.settled,
         'Orca mailroom main() lease and both held HTTP pulls',
       );
+      if (ended.settled) assertResolved(ended, 'plugins/orca/bin/mailroom.js main() before stdin EOF');
       await h.settle();
       const inboxReq = g.openPullFor(INBOX_A);
       const dirReq = g.openPullFor(DIR_A);
       const requestsBeforeStop = g.requests.length;
 
       input.end();
-      await h.result(ended, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
+      await h.until(() => ended.settled, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
+      assertResolved(ended, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
 
       assert.equal(leaseHolder(check), null, 'lease released');
       await h.until(() => inboxReq.abortedByClient && dirReq.abortedByClient, 'both Orca main() HTTP pulls aborted');
@@ -258,7 +291,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
       if (!dbs.clean) {
         input.end();
         await g.close();
-        await h.drain(ended);
+        await h.drain(ended.promise);
       }
     }
   });
@@ -350,9 +383,14 @@ function setupWorker(t, { hostCall } = {}) {
   });
 
   s.onCleanup(async () => {
-    const stopped = worker.stop();
+    let seen = null;
+    try {
+      seen = startTracked(() => worker.stop(), 'cleanup worker.stop()');
+    } catch {}
     for (const { child } of spawned) child.end(null, 'SIGKILL');
-    await stopped;
+    if (seen) {
+      for (let i = 0; i < 50 && !seen.settled; i += 1) await turn();
+    }
   });
 
   const mailrooms = () => spawned.filter((x) => x.kind === 'mailroom');
@@ -375,14 +413,15 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     assert.equal(w.mailrooms().length, 1, 'mailroom child started');
     t.mock.timers.tick(100); // trigger reopenEveryMs
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1, 'still one mailroom child');
     assert.equal(w.passes().length, 1, 'reopener pass started');
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
-    const totalBeforeStop = w.spawned.length;
 
     // Start stop() while both are running and pass ignores SIGTERM.
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
 
     // BOTH children must receive SIGTERM immediately (not waiting 6 s for pass!).
@@ -414,11 +453,11 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     assert.deepEqual(pass.kills, ['SIGTERM', 'SIGKILL'], 'SIGKILL at 6000 ms');
     assert.deepEqual(mailroom.kills, ['SIGTERM'], 'mailroom still only got SIGTERM');
     assert.equal(seen.settled, true, 'stop() resolves once both children have closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
 
     t.mock.timers.tick(10_000);
     await flushTurns();
-    assert.equal(w.spawned.length, totalBeforeStop, 'nothing respawned during or after stop()');
+    assert.equal(w.spawned.length, 2, 'nothing respawned during or after stop()');
   });
 
   test('when both children ignore SIGTERM, both get SIGTERM at once and both get independent 6 s SIGKILL fallbacks', T, async (t) => {
@@ -428,12 +467,12 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     assert.equal(w.mailrooms().length, 1);
     assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
-    const totalBeforeStop = w.spawned.length;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
 
     assert.deepEqual(pass.kills, ['SIGTERM']);
@@ -453,11 +492,11 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     assert.deepEqual(pass.kills, ['SIGTERM', 'SIGKILL'], 'pass killed at 6 s');
     assert.deepEqual(mailroom.kills, ['SIGTERM', 'SIGKILL'], 'mailroom killed at 6 s');
     assert.equal(seen.settled, true, 'stop() resolves once both closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
 
     t.mock.timers.tick(10_000);
     await flushTurns();
-    assert.equal(w.spawned.length, totalBeforeStop, 'nothing respawned during or after stop()');
+    assert.equal(w.spawned.length, 2, 'nothing respawned during or after stop()');
   });
 
   test('when reopener closes at once on SIGTERM and mailroom ignores SIGTERM, stop() keeps mailroom stdin open, kills mailroom at 6 s, and respawns nothing', T, async (t) => {
@@ -465,12 +504,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     t.mock.timers.tick(100);
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1);
+    assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
-    const totalBeforeStop = w.spawned.length;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
@@ -491,11 +532,12 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     assert.deepEqual(mailroom.kills, ['SIGTERM', 'SIGKILL']);
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.equal(seen.settled, true);
+    assertResolved(seen, 'worker.stop()');
 
     // Neither child is respawned afterwards.
     t.mock.timers.tick(10_000);
     await flushTurns();
-    assert.equal(w.spawned.length, totalBeforeStop, 'nothing respawned after stop()');
+    assert.equal(w.spawned.length, 2, 'nothing respawned after stop()');
   });
 
   test('when both children close cleanly on SIGTERM, stop() resolves only after both close and sends no SIGKILL', T, async (t) => {
@@ -503,12 +545,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     t.mock.timers.tick(100);
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1);
+    assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
-    const totalBeforeStop = w.spawned.length;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
@@ -522,13 +566,13 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     mailroom.end(0, null);
     await flushTurns();
     assert.equal(seen.settled, true, 'resolved once both closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
 
     // Advance well past 6 s: neither child gets SIGKILL and nothing respawns.
     t.mock.timers.tick(10_000);
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
-    assert.equal(w.spawned.length, totalBeforeStop);
+    assert.equal(w.spawned.length, 2);
   });
 });
