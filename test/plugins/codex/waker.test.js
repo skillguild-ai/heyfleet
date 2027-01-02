@@ -645,20 +645,50 @@ const HANG_SCRIPT = [
 
 // Static preload wrapping child_process.execFile (and promisify.custom) so
 // codexQueue tests run with timeout: 0 on the real child while verifying the
-// exact options passed. When READY_NAME is set, waits for it via fs.watch and
+// exact options passed. When READY_NAME is set, waits for it via fs.watch,
+// tracks ready/killAttempted/killSucceeded/childClosed in RECORD_FILE, and
 // signals the child with options.killSignal ?? 'SIGTERM' to simulate a timeout
-// deterministically (2027-01-01).
+// deterministically. When SETTLE_LIMIT_MS is set, holds JS timers while real
+// child I/O and fs.watch stay live (2027-01-01).
 const EXECFILE_PRELOAD_SCRIPT = [
+  "import assert from 'node:assert/strict';",
   "import childProcess from 'node:child_process';",
   "import fs from 'node:fs';",
   "import path from 'node:path';",
   "import { syncBuiltinESMExports } from 'node:module';",
+  "import { performance } from 'node:perf_hooks';",
+  "import { mock } from 'node:test';",
   "import { promisify } from 'node:util';",
+  "const realSetImmediate = setImmediate;",
+  "const turn = () => new Promise((resolve) => realSetImmediate(resolve));",
   "const origExecFile = childProcess.execFile;",
   "const recordFile = process.env.RECORD_FILE;",
   "const signalDir = process.env.SIGNAL_DIR;",
   "const readyName = process.env.READY_NAME;",
   "const pidFile = process.env.PID_FILE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "if (settleLimitMs !== null) {",
+  "  const startNow = Number(process.env.CLOCK_NOW) || Date.now();",
+  "  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startNow });",
+  "  syncBuiltinESMExports();",
+  "  mock.method(performance, 'now', () => Date.now());",
+  "}",
+  "const settle = async (turns) => {",
+  "  for (let i = 0; i < turns; i += 1) await turn();",
+  "};",
+  "const finish = async (promise, what, limitMs) => {",
+  "  let done = false;",
+  "  const result = Promise.resolve(promise);",
+  "  const mark = () => { done = true; };",
+  "  result.then(mark, mark);",
+  "  await settle(4);",
+  "  for (let i = 0; i < limitMs && !done; i += 1) {",
+  "    mock.timers.tick(1);",
+  "    await settle(2);",
+  "  }",
+  "  assert.ok(done, `${what}: not within ${limitMs} ms of the test's clock`);",
+  "  return result;",
+  "};",
   "const watchForReady = (dir, name, child) => {",
   "  const target = path.join(dir, name);",
   "  let done = false;",
@@ -693,27 +723,56 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "  return { promise, stop };",
   "};",
   "const recorded = [];",
+  "const children = [];",
+  "const watchers = [];",
+  "const closedPromises = [];",
+  "const persist = () => fs.writeFileSync(recordFile, JSON.stringify(recorded));",
   "const wrapped = (file, args, options, callback) => {",
   "  let argv = args;",
   "  let opts = options;",
   "  let cb = callback;",
   "  if (typeof argv === 'function') { cb = argv; argv = []; opts = {}; }",
   "  else if (typeof opts === 'function') { cb = opts; opts = {}; }",
-  "  recorded.push({",
+  "  const entry = {",
   "    file,",
   "    args: Array.isArray(argv) ? [...argv] : [],",
   "    options: opts ? { timeout: opts.timeout, shell: opts.shell, killSignal: opts.killSignal } : null,",
-  "  });",
-  "  fs.writeFileSync(recordFile, JSON.stringify(recorded));",
+  "    ready: false,",
+  "    killAttempted: false,",
+  "    killSucceeded: false,",
+  "    childClosed: false,",
+  "  };",
+  "  recorded.push(entry);",
+  "  persist();",
   "  const childOpts = opts ? { ...opts, timeout: 0 } : { timeout: 0 };",
   "  const child = origExecFile(file, argv, childOpts, cb);",
   "  if (child?.pid && pidFile) fs.writeFileSync(pidFile, String(child.pid));",
+  "  children.push(child);",
+  "  const closed = new Promise((resolve) => {",
+  "    if (child.exitCode !== null || child.signalCode !== null) {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "      return;",
+  "    }",
+  "    child.once('close', () => {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "    });",
+  "  });",
+  "  closedPromises.push(closed);",
   "  if (signalDir && readyName) {",
   "    const readyWatch = watchForReady(signalDir, readyName, child);",
+  "    watchers.push(readyWatch);",
   "    readyWatch.promise.then((ready) => {",
-  "      if (ready && child.exitCode === null && child.signalCode === null) {",
-  "        child.kill(opts?.killSignal ?? 'SIGTERM');",
+  "      if (!ready) return;",
+  "      entry.ready = true;",
+  "      if (child.exitCode === null && child.signalCode === null) {",
+  "        entry.killAttempted = true;",
+  "        entry.killSucceeded = child.kill(opts?.killSignal ?? 'SIGTERM') === true;",
   "      }",
+  "      persist();",
   "    });",
   "    child.once('close', () => readyWatch.stop());",
   "  }",
@@ -737,6 +796,23 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "};",
   "childProcess.execFile = wrapped;",
   "syncBuiltinESMExports();",
+  "globalThis[Symbol.for('heyfleet.testExecFile')] = {",
+  "  hasChild: () => closedPromises.length > 0,",
+  "  waitForChildrenClosed: () => Promise.all(closedPromises),",
+  "  finish,",
+  "  cleanup: async () => {",
+  "    for (const w of watchers) w.stop();",
+  "    for (const child of children) {",
+  "      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');",
+  "    }",
+  "    await Promise.all(closedPromises);",
+  "    if (settleLimitMs !== null) {",
+  "      mock.timers.reset();",
+  "      mock.restoreAll();",
+  "      syncBuiltinESMExports();",
+  "    }",
+  "  },",
+  "};",
 ].join('\n');
 
 const CODEX_QUEUE_DRIVER_SCRIPT = [
@@ -745,8 +821,22 @@ const CODEX_QUEUE_DRIVER_SCRIPT = [
   "const timeoutMs = Number(process.env.TIMEOUT_MS);",
   "const chat = process.env.CHAT;",
   "const message = process.env.MESSAGE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "const hook = globalThis[Symbol.for('heyfleet.testExecFile')];",
   "const { codexQueue } = await import(wakerUrl);",
-  "const answer = await codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "let answer;",
+  "try {",
+  "  const answerPromise = codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "  answerPromise.catch(() => {});",
+  "  if (settleLimitMs !== null && hook) {",
+  "    if (hook.hasChild()) await hook.waitForChildrenClosed();",
+  "    answer = await hook.finish(answerPromise, 'codexQueue to settle after kill', settleLimitMs);",
+  "  } else {",
+  "    answer = await answerPromise;",
+  "  }",
+  "} finally {",
+  "  await hook?.cleanup();",
+  "}",
   "process.stdout.write(JSON.stringify({ answer }));",
 ].join('\n');
 
@@ -799,6 +889,8 @@ async function runCodexQueueDriver(t, s, { codexPath, timeoutMs, chat = 'chat-1'
     env.WATCH_DIR = watchDir;
     env.SIGNAL_DIR = signalDir;
     env.READY_NAME = 'ready';
+    env.CLOCK_NOW = String(NOW);
+    env.SETTLE_LIMIT_MS = '9999';
   }
   const proc = spawn(
     process.execPath,
@@ -860,9 +952,13 @@ test('codexQueue runs a real codex program: exit 3 gives false', posixOnly, asyn
 test('codexQueue gives \'unknown\' when a real codex program runs past timeoutMs', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'slow', { hang: true });
-  const { answer } = await runCodexQueueDriver(t, s, {
+  const { answer, recorded } = await runCodexQueueDriver(t, s, {
     codexPath: codex.file, timeoutMs: 300, message: 'm', argsFile: codex.argsFile, pidFile: codex.pidFile, hang: true,
   });
+  assert.equal(recorded.childClosed, true, 'child must close');
+  assert.equal(recorded.ready, true, 'stand-in must report ready before exit');
+  assert.equal(recorded.killAttempted, true, 'test must trigger the kill itself');
+  assert.equal(recorded.killSucceeded, true, 'test-triggered kill must succeed');
   assert.equal(answer, 'unknown');
   assert.equal(fs.readFileSync(codex.argsFile, 'utf8'), ['queue', '--thread', 'chat-1', '--message', 'm'].join('\n') + '\n');
 });

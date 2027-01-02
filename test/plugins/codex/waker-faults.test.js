@@ -37,6 +37,7 @@ import { Lease } from '../../../core/lease.js';
 import { attemptCount } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, setIdentity, queueRecorder, scriptsDir } from './helpers.js';
 import { lines } from './wake-lines.js';
@@ -558,18 +559,25 @@ const TRAP_SCRIPT = [
   "fs.writeFileSync(path.join(signalDir, readyName), 'ready');",
 ].join('\n');
 
-// Static preload for the default execFile test: records the options passed by
-// codexQueue, runs the real execFile with timeout: 0 so a collapsed deadline
-// cannot kill startup, waits for READY_FILE via fs.watch, then signals the
-// child with options.killSignal ?? 'SIGTERM'. If SIGTERM_NAME appears (only if
-// SIGTERM was sent instead of SIGKILL), writes RELEASE_NAME so the delayed
-// trap exits 0 cleanly without hanging (2027-01-01).
+// Static preload for the default execFile test: holds JS timers (while real
+// child I/O and fs.watch stay live), records the options and trigger flags
+// (ready, killAttempted, killSucceeded, childClosed), runs the real execFile
+// with timeout: 0 so a collapsed deadline cannot kill startup, waits for
+// READY_FILE via fs.watch, then signals the child with
+// options.killSignal ?? 'SIGTERM'. If SIGTERM_NAME appears (only if SIGTERM
+// was sent instead of SIGKILL), writes RELEASE_NAME so the delayed trap exits
+// 0 cleanly without hanging (2027-01-01).
 const EXECFILE_PRELOAD_SCRIPT = [
+  "import assert from 'node:assert/strict';",
   "import childProcess from 'node:child_process';",
   "import fs from 'node:fs';",
   "import path from 'node:path';",
   "import { syncBuiltinESMExports } from 'node:module';",
+  "import { performance } from 'node:perf_hooks';",
+  "import { mock } from 'node:test';",
   "import { promisify } from 'node:util';",
+  "const realSetImmediate = setImmediate;",
+  "const turn = () => new Promise((resolve) => realSetImmediate(resolve));",
   "const origExecFile = childProcess.execFile;",
   "const recordFile = process.env.RECORD_FILE;",
   "const signalDir = process.env.SIGNAL_DIR;",
@@ -578,6 +586,29 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "const watchDir = process.env.WATCH_DIR;",
   "const releaseName = process.env.RELEASE_NAME;",
   "const pidFile = process.env.PID_FILE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "if (settleLimitMs !== null) {",
+  "  const startNow = Number(process.env.CLOCK_NOW) || Date.now();",
+  "  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startNow });",
+  "  syncBuiltinESMExports();",
+  "  mock.method(performance, 'now', () => Date.now());",
+  "}",
+  "const settle = async () => {",
+  "  for (let i = 0; i < 4; i += 1) await turn();",
+  "};",
+  "const finish = async (promise, what, limitMs) => {",
+  "  let done = false;",
+  "  const result = Promise.resolve(promise);",
+  "  const mark = () => { done = true; };",
+  "  result.then(mark, mark);",
+  "  await settle();",
+  "  for (let i = 0; i < limitMs && !done; i += 1) {",
+  "    mock.timers.tick(1);",
+  "    await settle();",
+  "  }",
+  "  assert.ok(done, `${what}: not within ${limitMs} ms of the test's clock`);",
+  "  return result;",
+  "};",
   "const watchFor = (dir, name, child) => {",
   "  const target = path.join(dir, name);",
   "  let done = false;",
@@ -612,24 +643,50 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "  return { promise, stop };",
   "};",
   "const recorded = [];",
+  "const children = [];",
+  "const watchers = [];",
+  "const closedPromises = [];",
+  "const persist = () => fs.writeFileSync(recordFile, JSON.stringify(recorded));",
   "const runWithTrigger = (file, args, options, callback) => {",
   "  let argv = args;",
   "  let opts = options;",
   "  let cb = callback;",
   "  if (typeof argv === 'function') { cb = argv; argv = []; opts = {}; }",
   "  else if (typeof opts === 'function') { cb = opts; opts = {}; }",
-  "  recorded.push({",
+  "  const entry = {",
   "    file,",
   "    args: Array.isArray(argv) ? [...argv] : [],",
   "    options: opts ? { timeout: opts.timeout, shell: opts.shell, killSignal: opts.killSignal } : null,",
-  "  });",
-  "  fs.writeFileSync(recordFile, JSON.stringify(recorded));",
+  "    ready: false,",
+  "    killAttempted: false,",
+  "    killSucceeded: false,",
+  "    childClosed: false,",
+  "  };",
+  "  recorded.push(entry);",
+  "  persist();",
   "  const childOpts = opts ? { ...opts, timeout: 0 } : { timeout: 0 };",
   "  const child = origExecFile(file, argv, childOpts, cb);",
   "  if (child?.pid && pidFile) fs.writeFileSync(pidFile, String(child.pid));",
+  "  children.push(child);",
+  "  const closed = new Promise((resolve) => {",
+  "    if (child.exitCode !== null || child.signalCode !== null) {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "      return;",
+  "    }",
+  "    child.once('close', () => {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "    });",
+  "  });",
+  "  closedPromises.push(closed);",
   "  const readyWatch = watchFor(signalDir, readyName, child);",
   "  const sigtermWatch = sigtermName ? watchFor(signalDir, sigtermName, child) : null;",
+  "  watchers.push(readyWatch);",
   "  if (sigtermWatch) {",
+  "    watchers.push(sigtermWatch);",
   "    sigtermWatch.promise.then((seen) => {",
   "      if (seen && watchDir && releaseName) {",
   "        fs.writeFileSync(path.join(watchDir, releaseName), 'release');",
@@ -637,9 +694,13 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "    });",
   "  }",
   "  readyWatch.promise.then((ready) => {",
-  "    if (ready && child.exitCode === null && child.signalCode === null) {",
-  "      child.kill(opts?.killSignal ?? 'SIGTERM');",
+  "    if (!ready) return;",
+  "    entry.ready = true;",
+  "    if (child.exitCode === null && child.signalCode === null) {",
+  "      entry.killAttempted = true;",
+  "      entry.killSucceeded = child.kill(opts?.killSignal ?? 'SIGTERM') === true;",
   "    }",
+  "    persist();",
   "  });",
   "  child.once('close', () => {",
   "    readyWatch.stop();",
@@ -665,6 +726,23 @@ const EXECFILE_PRELOAD_SCRIPT = [
   "};",
   "childProcess.execFile = runWithTrigger;",
   "syncBuiltinESMExports();",
+  "globalThis[Symbol.for('heyfleet.testExecFile')] = {",
+  "  hasChild: () => closedPromises.length > 0,",
+  "  waitForChildrenClosed: () => Promise.all(closedPromises),",
+  "  finish,",
+  "  cleanup: async () => {",
+  "    for (const w of watchers) w.stop();",
+  "    for (const child of children) {",
+  "      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');",
+  "    }",
+  "    await Promise.all(closedPromises);",
+  "    if (settleLimitMs !== null) {",
+  "      mock.timers.reset();",
+  "      mock.restoreAll();",
+  "      syncBuiltinESMExports();",
+  "    }",
+  "  },",
+  "};",
 ].join('\n');
 
 const CODEX_QUEUE_DRIVER_SCRIPT = [
@@ -673,8 +751,22 @@ const CODEX_QUEUE_DRIVER_SCRIPT = [
   "const timeoutMs = Number(process.env.TIMEOUT_MS);",
   "const chat = process.env.CHAT;",
   "const message = process.env.MESSAGE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "const hook = globalThis[Symbol.for('heyfleet.testExecFile')];",
   "const { codexQueue } = await import(wakerUrl);",
-  "const answer = await codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "let answer;",
+  "try {",
+  "  const answerPromise = codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "  answerPromise.catch(() => {});",
+  "  if (settleLimitMs !== null && hook) {",
+  "    if (hook.hasChild()) await hook.waitForChildrenClosed();",
+  "    answer = await hook.finish(answerPromise, 'codexQueue to settle after kill', settleLimitMs);",
+  "  } else {",
+  "    answer = await answerPromise;",
+  "  }",
+  "} finally {",
+  "  await hook?.cleanup();",
+  "}",
   "process.stdout.write(JSON.stringify({ answer }));",
 ].join('\n');
 
@@ -727,10 +819,12 @@ test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 
   for (const [what, mode] of SIGTERM_TRAP_CASES) {
     await t.test(what, async (st) => {
       const s = scratch(st, 'issue96-wrap-');
+      const clock = heldClock(st, NOW);
       const dirs = trapDirs(s);
       const children = [];
       const watchers = [];
       const closed = [];
+      const state = { ready: false, killAttempted: false, killSucceeded: false, childClosed: false };
       st.after(async () => {
         for (const w of watchers) w.stop();
         for (const child of children) {
@@ -754,8 +848,15 @@ test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 
         const child = pending.child;
         children.push(child);
         closed.push(new Promise((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null) resolve();
-          else child.once('close', resolve);
+          if (child.exitCode !== null || child.signalCode !== null) {
+            state.childClosed = true;
+            resolve();
+            return;
+          }
+          child.once('close', () => {
+            state.childClosed = true;
+            resolve();
+          });
         }));
         const readyWatch = watchForFile(dirs.signalDir, dirs.readyName, child);
         const sigtermWatch = mode === 'delayed' ? watchForFile(dirs.signalDir, dirs.sigtermName, child) : null;
@@ -767,8 +868,11 @@ test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 
           });
         }
         readyWatch.promise.then((ready) => {
-          if (ready && child.exitCode === null && child.signalCode === null) {
-            child.kill(options.killSignal ?? 'SIGTERM');
+          if (!ready) return;
+          state.ready = true;
+          if (child.exitCode === null && child.signalCode === null) {
+            state.killAttempted = true;
+            state.killSucceeded = child.kill(options.killSignal ?? 'SIGTERM') === true;
           }
         });
         child.once('close', () => {
@@ -777,12 +881,19 @@ test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 
         });
         return pending;
       };
-      const answer = await codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
+      const answerPromise = codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
+      answerPromise.catch(() => {});
+      if (closed.length > 0) await Promise.all(closed);
+      const answer = await clock.finish(answerPromise, 'codexQueue to settle after kill', timeoutMs + 2000 - 1);
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], BUNDLED);
       assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
       assert.equal(seen[0][2].timeout, timeoutMs);
       assert.equal(seen[0][2].shell, false);
+      assert.equal(state.childClosed, true, `${what}: child must close`);
+      assert.equal(state.ready, true, `${what}: stand-in must report ready before exit`);
+      assert.equal(state.killAttempted, true, `${what}: test must trigger the kill itself`);
+      assert.equal(state.killSucceeded, true, `${what}: test-triggered kill must succeed`);
       assert.equal(answer, 'unknown', `${what}: a timed-out child must never count as queued (true)`);
       assert.equal(seen[0][2].killSignal, 'SIGKILL');
     });
@@ -838,6 +949,8 @@ test('codexQueue default execFile resolves \'unknown\' when a fake bundled codex
             RELEASE_NAME: dirs.releaseName,
             TRAP_MODE: mode,
             PID_FILE: codex.pidFile,
+            CLOCK_NOW: String(NOW),
+            SETTLE_LIMIT_MS: String(timeoutMs + 2000 - 1),
           },
         },
       );
@@ -870,6 +983,10 @@ test('codexQueue default execFile resolves \'unknown\' when a fake bundled codex
       assert.deepEqual(recorded[0].args, ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
       assert.equal(recorded[0].options.timeout, timeoutMs);
       assert.equal(recorded[0].options.shell, false);
+      assert.equal(recorded[0].childClosed, true, `${what}: child must close`);
+      assert.equal(recorded[0].ready, true, `${what}: stand-in must report ready before exit`);
+      assert.equal(recorded[0].killAttempted, true, `${what}: test must trigger the kill itself`);
+      assert.equal(recorded[0].killSucceeded, true, `${what}: test-triggered kill must succeed`);
       assert.equal(answer, 'unknown', `${what}: default execFile must resolve 'unknown', never true`);
       assert.equal(recorded[0].options.killSignal, 'SIGKILL');
     });

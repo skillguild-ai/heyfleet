@@ -105,19 +105,33 @@ async function withWorld(t, { notices = [] } = {}, body) {
         ...options,
       });
       let stopping = null;
+      let stopPromise = null;
+      const callStop = () => {
+        if (!stopPromise) {
+          try {
+            stopPromise = Promise.resolve(handle.stop());
+          } catch (error) {
+            stopPromise = Promise.reject(error);
+          }
+          // Observe immediately so an already-rejected stop never triggers an
+          // unhandled rejection while runDue() ticks (2027-01-01).
+          stopPromise.catch(() => {});
+        }
+        return stopPromise;
+      };
       const entry = register({
         label: 'background',
         done: handle.ended,
         outMs,
-        forcePrep: () => { handle.stop(); },
+        forcePrep: () => { callStop(); },
         release: () => handle.mailroom?.lease?.release(),
         closeStore: () => handle.mailroom?.lease?.store?.close(),
         close: () => {
           entry.attempted = true;
           stopping ??= (async () => {
-            const stopPromise = handle.stop();
+            const p = callStop();
             await clock.runDue();
-            await clock.finish(stopPromise, 'a handle to stop', outMs());
+            await clock.finish(p, 'a handle to stop', outMs());
             entry.settled = true;
           })();
           return stopping;
@@ -165,7 +179,9 @@ async function withWorld(t, { notices = [] } = {}, body) {
         ...options,
       });
       const end = trackServer({ server, client, outMs });
-      await client.initialize();
+      const initPromise = client.initialize();
+      initPromise.catch(() => {});
+      await clock.finish(initPromise, 'tool server initialize', 10_000);
       return { client, server, end };
     };
 
@@ -331,7 +347,9 @@ test('a writeLine that throws leaves the row, and a later call writes it', T, as
     assert.equal(seen[1], 1, 'the row stayed after the failed write');
     assert.deepEqual(out.texts, [`${NOT_QUEUED('kq', 'chat-kq')}\n`]);
     assert.deepEqual(untoldRows(w.store), []);
-    assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
+    const listPromise = ts.client.request('tools/list');
+    listPromise.catch(() => {});
+    assert.ok((await w.clock.finish(listPromise, 'tools/list reply', 10_000)).result.tools.length > 0, 'the server still answers');
   });
 });
 
@@ -414,7 +432,9 @@ test('a tool server writes no untold line after its input ended, while its close
     const end = w.trackServer({ server, client, outMs, forcePrep: open });
     let closed = false;
     server.closed.then(() => { closed = true; }, () => { closed = true; });
-    await client.initialize();
+    const initPromise = client.initialize();
+    initPromise.catch(() => {});
+    await w.clock.finish(initPromise, 'tool server initialize', 10_000);
     await w.clock.until(() => server.mailroom.state === 'active', 'set-up: the tool server holds the lease', SOON);
     await w.clock.until(() => started.length >= 1, 'set-up: a publish to be held open', SOON);
     // The contrast: while the input is open, a row is written out.

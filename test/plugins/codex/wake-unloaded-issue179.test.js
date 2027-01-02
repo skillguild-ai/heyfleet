@@ -1859,8 +1859,34 @@ function startedWaker(t, w, { now, ...options }) {
   const time = { now };
   const errors = [];
   const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => time.now, log: w.log, onError: (e) => errors.push(e), ...options });
-  t.after(() => running.stop());
-  return { time, errors, running };
+  let stopPromise = null;
+  let done = false;
+  const callStop = () => {
+    if (!stopPromise) {
+      try {
+        stopPromise = Promise.resolve(running.stop());
+      } catch (error) {
+        stopPromise = Promise.reject(error);
+      }
+      // Observe immediately so a rejection never becomes unhandled while
+      // settled() runs or t.after unwinds (2027-01-01).
+      stopPromise.catch(() => {});
+      const mark = () => { done = true; };
+      stopPromise.then(mark, mark);
+    }
+    return stopPromise;
+  };
+  const stop = async () => {
+    const p = callStop();
+    await settled();
+    assert.ok(done, 'waker stop settled');
+    return p;
+  };
+  t.after(async () => {
+    callStop();
+    await settled();
+  });
+  return { time, errors, running, stop };
 }
 
 // Since 2026-12-28 the rounds of this test run on node:test's fake
@@ -1872,12 +1898,12 @@ const settled = async () => {
 };
 
 test('startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
-  const w = world(t);
-  await w.take(CHAT, 'kq');
-  await w.notice();
   const realSetInterval = globalThis.setInterval;
   t.mock.timers.enable({ apis: ['setInterval'] });
   assert.notEqual(globalThis.setInterval, realSetInterval, 'set-up: the fake setInterval is in place');
+  const w = world(t);
+  await w.take(CHAT, 'kq');
+  await w.notice();
   const rounds = async (n) => {
     for (let i = 0; i < n; i += 1) {
       t.mock.timers.tick(10);
@@ -1898,13 +1924,13 @@ test('startWaker with an opener queues the line as waiting, opens the chat once 
   assert.deepEqual(w.o.opened, [CHAT], 'opened in the first round at 30 s');
   one.time.now = NOW + 5 * MINUTE;
   await rounds(15);
-  await one.running.stop();
+  await one.stop();
 
   // Before the retry of that line is due, 5 min after its chat was opened (2026-12-28).
   const two = startedWaker(t, w, { now: NOW + 5 * MINUTE, opener: w.o.opener });
   await settled();
   await rounds(15);
-  await two.running.stop();
+  await two.stop();
   assert.deepEqual(w.o.opened, [CHAT], 'once');
   assert.equal(w.q.calls.length, 1, 'and one line');
   assert.deepEqual([...one.errors, ...two.errors], []);
@@ -1920,17 +1946,17 @@ test('startWaker with an opener queues the line as waiting, opens the chat once 
 // for both. Since the same day the rounds run on node:test's fake
 // setInterval, as in the test above, so that no wait on the clock decides.
 test('startWaker without an opener is as today: the line is kept as not to be opened, a new notice while it waits gets no line of its own, and one retry counts for both', { timeout: 30_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const w = world(t);
   await w.take(CHAT, 'kq');
   await w.notice();
-  t.mock.timers.enable({ apis: ['setInterval'] });
   const rounds = async (n) => {
     for (let i = 0; i < n; i += 1) {
       t.mock.timers.tick(10);
       await settled();
     }
   };
-  const { time, errors } = startedWaker(t, w, { now: NOW });
+  const { time, errors, stop } = startedWaker(t, w, { now: NOW });
   await settled(); // the first round runs at the start
   assert.equal(w.q.calls.length, 1, 'the line is queued');
   assert.deepEqual(w.lines(), [{ at: NOW, ids: 1 }], 'and kept as not to be opened');
@@ -1949,6 +1975,7 @@ test('startWaker without an opener is as today: the line is kept as not to be op
   time.now = NOW + SECOND + AGAIN;
   await rounds(15);
   assert.equal(w.q.calls.length, 2, 'nothing more: the one retry counted for both');
+  await stop();
   assert.deepEqual(errors, []);
 });
 
@@ -1978,16 +2005,30 @@ test('stop() aborts an opener that asks or opens, and ends; nothing is opened af
     w.o.say.behind = ask.fn;
     const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => NOW + GIVEN, log: w.log, opener: w.o.opener });
     let ok = false;
+    let stopPromise = null;
+    const callStop = () => {
+      if (!stopPromise) {
+        try {
+          stopPromise = Promise.resolve(running.stop());
+        } catch (error) {
+          stopPromise = Promise.reject(error);
+        }
+        // Observe immediately so a rejection never becomes unhandled while
+        // clock.finish advances or cleanup unwinds (2027-01-01).
+        stopPromise.catch(() => {});
+      }
+      return stopPromise;
+    };
     try {
       await w.clock.until(() => w.o.asked.length === 1, 'the front app to be asked', 1000);
-      await w.clock.finish(running.stop(), 'the waker to stop', 1000);
+      await w.clock.finish(callStop(), 'the waker to stop', 1000);
       assert.deepEqual(w.o.opened, []);
       assert.deepEqual(w.lines(), [WAITING], 'not marked: the next mailroom opens it');
       ok = true;
     } finally {
       if (!ok) {
         ask.release();
-        await running.stop();
+        try { await w.clock.finish(callStop(), 'cleanup stop', 1000); } catch {}
       }
     }
   });
@@ -1997,15 +2038,27 @@ test('stop() aborts an opener that asks or opens, and ends; nothing is opened af
     w.o.say.open = (chat, options) => open.fn(options);
     const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => NOW + GIVEN, log: w.log, opener: w.o.opener });
     let ok = false;
+    let stopPromise = null;
+    const callStop = () => {
+      if (!stopPromise) {
+        try {
+          stopPromise = Promise.resolve(running.stop());
+        } catch (error) {
+          stopPromise = Promise.reject(error);
+        }
+        stopPromise.catch(() => {});
+      }
+      return stopPromise;
+    };
     try {
       await w.clock.until(() => w.o.opened.length === 1, 'the open to run', 1000);
-      await w.clock.finish(running.stop(), 'the waker to stop', 1000);
+      await w.clock.finish(callStop(), 'the waker to stop', 1000);
       assert.deepEqual(w.o.opened, [CHAT]);
       ok = true;
     } finally {
       if (!ok) {
         open.release();
-        await running.stop();
+        try { await w.clock.finish(callStop(), 'cleanup stop', 1000); } catch {}
       }
     }
   });
@@ -2083,7 +2136,9 @@ async function withServerWorld(t, body) {
       entry.end = end;
       opened.push(entry);
       assert.equal(server.on, true, 'set-up: the server is on');
-      await client.initialize();
+      const initPromise = client.initialize();
+      initPromise.catch(() => {});
+      await clock.finish(initPromise, 'server initialize', 2000);
       return { client, end };
     };
     await body({ s, clock, b, ctx, q, wake, notice, start });
@@ -2137,7 +2192,7 @@ test('startCodexToolServer passes its opener to the waker: a line that waits sin
       }),
     });
     const { end } = await w.start({ opener: o.opener });
-    await w.clock.until(() => o.opened.length > 0, 'the chat to be opened', 5000);
+    await w.clock.until(() => o.opened.length > 0, 'the chat to be opened', 2000);
     assert.equal(aborted, false);
     await end();
     assert.equal(aborted, true, 'closing the server aborted it');
@@ -2152,7 +2207,7 @@ test('startCodexToolServer without an opener is as today: the line is kept, with
   await withServerWorld(t, async (w) => {
     w.ctx.lease.release();
     await w.start({});
-    await w.clock.until(() => w.q.calls.length === 1, 'the line to be queued', 5000);
+    await w.clock.until(() => w.q.calls.length === 1, 'the line to be queued', 2000);
     const lines = wakeRecords(w.ctx.store, CHAT).map(lineView);
     assert.equal(lines.length, 1, JSON.stringify(lines));
     assert.ok(Number.isFinite(lines[0].at), 'the time its queue ended');
@@ -2176,8 +2231,13 @@ test('startCodexToolServer: an inbox call while the line waits leaves it waiting
     const inbox = () => client.text('inbox', JSON.parse(chatFor({
       input: preToolCall({ session: CHAT, transcriptPath: desktop, tool: 'inbox', args: {} }), env: {}, home: w.b.home,
     })).hookSpecificOutput.updatedInput);
+    const readInbox = () => {
+      const p = inbox();
+      p.catch(() => {});
+      return w.clock.finish(p, 'inbox reply', 2000);
+    };
 
-    assert.ok((await inbox()).includes('notice 1 body'), 'set-up: read');
+    assert.ok((await readInbox()).includes('notice 1 body'), 'set-up: read');
     const readAt = Date.now();
     const lines = () => wakeRecords(w.ctx.store, CHAT).map(lineView);
     assert.deepEqual(lines(), [{ at, ids: 0, open: true }], 'it still waits, with no retry left');
@@ -2193,7 +2253,7 @@ test('startCodexToolServer: an inbox call while the line waits leaves it waiting
     const start = (prompt) => hintFor({ input: hookInput({ session: CHAT, transcriptPath: desktop, prompt }), env: {}, home: w.b.home });
     assert.equal(start(w.q.calls[0][1]), '', 'not stopped: notice 2 is unread');
     assert.deepEqual(lines().map((line) => Number.isFinite(line.started)), [true], 'the line started, and keeps notice 2\'s retry');
-    assert.ok((await inbox()).includes('notice 2 body'), 'set-up: read again');
+    assert.ok((await readInbox()).includes('notice 2 body'), 'set-up: read again');
     assert.deepEqual(lines(), [], 'the started line has nothing left, and goes');
   });
 });
