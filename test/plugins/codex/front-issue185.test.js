@@ -13,19 +13,23 @@
 //
 // No test runs open, lsappinfo, ioreg or codex: `mac` below is a stand-in for a
 // Mac with a time of its own, which only `sleep`, the tools and the test move.
-// What must come is given 2 s of real time.
+// Tests drive the process clock with heldClock (2027-01-01).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { openWaiting, startWaker, wakeDue } from '../../../plugins/codex/scripts/waker.js';
 import { setChat } from '../../../core/chats.js';
-import { scratch, sleep as realSleep, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { DAY, HOUR, MINUTE, SECOND, T0 } from '../../core/helpers/messages.js';
-import { codexStore, queueRecorder, scriptsDir, within } from './helpers.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch } from '../../core/fixtures/held-watch.js';
+import { codexStore, queueRecorder, scriptsDir } from './helpers.js';
 import { lines } from './wake-lines.js';
+
+// Saved before any test puts timers on heldClock.
+const realSetInterval = globalThis.setInterval;
 
 // Loaded per test, so that a missing module fails each test by name.
 const chatOpener = async (options) => (await import(pathToFileURL(path.join(scriptsDir, 'opener.js')).href)).chatOpener(options);
@@ -33,7 +37,6 @@ const chatOpener = async (options) => (await import(pathToFileURL(path.join(scri
 const CHAT = '019b3a51-7d10-7c21-9a01-0a1b2c3d4e5f';
 const OTHER = '019b3a52-1f00-7abc-8def-112233445566';
 const T = 1_800_000_000_000;
-const SOON = 2000; // real time
 const LOOKING = 3000;
 const EVERY = 250;
 
@@ -44,7 +47,7 @@ const LOGIN = 'com.apple.loginwindow';
 const SAVER = 'com.apple.ScreenSaver.Engine';
 
 const failure = (props) => Object.assign(new Error('Command failed'), props);
-const soon = (promise, what) => within(promise, SOON, what);
+const soon = (promise) => promise;
 
 // ------------------------------------------------------------ a Mac to stand in
 
@@ -762,23 +765,34 @@ test('what an opening saw does not keep the next behind from asking', async (t) 
 });
 
 test('without clock and sleep it takes the real ones: 250 ms between two looks, and an abort ends the wait', { timeout: 20_000 }, async (t) => {
+  const clock = heldClock(t, T);
   const m = mac(t);
   m.say.chatgpt = (text, nth) => info(CHATGPT, nth === 2);
-  const started = performance.now();
   const opener = await chatOpener({ run: m.run, platform: 'darwin' });
-  assert.equal(await soon(opener.open(CHAT, { front: { app: FINDER, askedAt: Date.now() } }), 'the opening to end'), true);
-  const took = performance.now() - started;
+  const pending = opener.open(CHAT, { front: { app: FINDER, askedAt: Date.now() } });
+  await clock.runDue();
+  assert.deepEqual(m.kinds(), ['link', 'chatgpt'], 'set-up: first look ran and waits');
+  await watch(clock, EVERY - 1, (passed) => {
+    assert.equal(m.of('chatgpt').length, 1, `no second look at ${passed} ms`);
+    assert.deepEqual(m.brought(), [], `nothing brought back at ${passed} ms`);
+  });
+  await clock.advance(1);
+  assert.equal(m.of('chatgpt').length, 2, 'second look ran at 250 ms');
+  assert.deepEqual(m.brought(), [FINDER], 'app brought back at 250 ms');
+  assert.equal(await clock.finish(pending, 'the opening to end', 0), true);
   assert.deepEqual(m.kinds(), ['link', 'chatgpt', 'chatgpt', 'idle', 'back']);
-  assert.ok(took >= 200, `waited between the looks: ${took} ms`);
 
   const stopped = mac(t);
   const controller = new AbortController();
-  const pending = (await chatOpener({ run: stopped.run, platform: 'darwin' })).open(CHAT, { front: { app: FINDER, askedAt: Date.now() }, signal: controller.signal });
-  await settle();
+  const pendingAbort = (await chatOpener({ run: stopped.run, platform: 'darwin' })).open(CHAT, { front: { app: FINDER, askedAt: Date.now() }, signal: controller.signal });
+  await clock.runDue();
   assert.deepEqual(stopped.kinds(), ['link', 'chatgpt'], 'set-up: it waits after the first look');
   controller.abort();
-  assert.equal(await soon(pending, 'the end after the abort'), true);
+  assert.equal(await clock.finish(pendingAbort, 'the end after the abort', 200), true);
   assert.deepEqual(stopped.kinds(), ['link', 'chatgpt']);
+  await watch(clock, 300, (passed) => {
+    assert.deepEqual(stopped.kinds(), ['link', 'chatgpt'], `no look after abort at ${passed} ms`);
+  });
 });
 
 // ============================================================ the waker
@@ -793,8 +807,9 @@ const FRONT = { app: FINDER, askedAt: NOW }; // a yes of a stand-in opener
 
 // CHAT holds kq/home and OTHER kq/review since a day; one line waits in CHAT
 // since NOW. The queue records its calls.
-async function waitingWorld(t, { both = false } = {}) {
+async function waitingWorld(t, { both = false, hold = false } = {}) {
   const s = scratch(t, 'front-');
+  const clock = hold ? heldClock(t, NOW + GIVEN) : null;
   const ctx = codexStore(s, path.join(s.dir, 'home'));
   const { store, lease } = ctx;
   for (const [chat, name] of [[CHAT, 'home'], [OTHER, 'review']]) {
@@ -803,7 +818,7 @@ async function waitingWorld(t, { both = false } = {}) {
   const q = queueRecorder(true);
   let n = 0;
   const w = {
-    ctx, store, lease, q,
+    s, clock, ctx, store, lease, q,
     notice: (toChat, now = NOW) => {
       n += 1;
       return ctx.seed([{ n, toBot: 'kq', toChat, wake: true, expires: T0 + DAY }], { now });
@@ -924,84 +939,75 @@ function heldOpener(...holds) {
   return o;
 }
 
-function started(t, w, { now = NOW + GIVEN, held, ...options }) {
+function started(_t, w, { now = NOW + GIVEN, held, ...options }) {
   const time = { now };
   const errors = [];
   const running = startWaker({
     store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => time.now, log: () => {}, onError: (e) => errors.push(e), ...options,
   });
-  t.after(() => {
-    const stopped = running.stop();
+  let stopPromise = null;
+  const stop = () => {
+    if (!stopPromise) stopPromise = running.stop();
+    return stopPromise;
+  };
+  // Registered on w.s so it runs LIFO before lease release, store close, and heldClock reset.
+  w.s.onCleanup(async () => {
     held?.pending.splice(0).forEach((resolve) => resolve(null));
-    return within(stopped, SOON, 'the waker to stop after the test');
+    const p = stop();
+    if (w.clock) await w.clock.finish(p, 'the waker to stop after the test', 200);
+    else await p;
   });
-  return { time, errors, running };
+  return { time, errors, running: { stop } };
 }
-
-const until = (fn, what) => waitFor(fn, { timeoutMs: SOON, intervalMs: 5, what });
 
 test("while an opening is pending the rounds go on: another chat's notice is queued", { timeout: 30_000 }, async (t) => {
   for (const [step, answer] of [['behind', FRONT], ['open', true]]) {
     await t.test(`${step} is pending`, async (st) => {
-      const w = await waitingWorld(st);
+      const w = await waitingWorld(st, { hold: true });
       const held = heldOpener(step);
       const { errors } = started(st, w, { held, opener: held.opener });
-      await until(() => held.pending.length === 1, `${step} to be asked`);
+      await w.clock.until(() => held.pending.length === 1, `${step} to be asked`, 200);
       await w.notice('review', NOW + GIVEN);
-      await until(() => w.q.calls.length === 2, "the other chat's line to be queued");
+      await w.clock.until(() => w.q.calls.length === 2, "the other chat's line to be queued", 200);
       assert.deepEqual(w.queued(), [CHAT, OTHER]);
       assert.equal(held.pending.length, 1, `${step} is still pending`);
       held.answer(answer);
-      await until(() => held.opened.length === 1 && held.live === 0, 'the opening to end');
+      await w.clock.until(() => held.opened.length === 1 && held.live === 0, 'the opening to end', 200);
       assert.deepEqual(held.opened, [CHAT]);
       assert.deepEqual(errors, []);
     });
   }
 });
 
-// Since 2026-12-28 the rounds of this test run on node:test's fake
-// setInterval, not on real time: each tick of 10 ms runs one round, and
-// settled() lets it end. The opener's calls end only when the test answers
-// them, and everything else answers at once, so a round ends within a few
-// turns of the event loop; no wait on the clock decides a result.
-const settled = async () => {
-  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
-};
-
+// Since 2026-12-28 the rounds of this test run on heldClock's mock timers
+// (installed before waitingWorld creates the lease, so no real interval leaks).
 test('never two openings at the same time: a second waiting chat has its turn after the first', { timeout: 30_000 }, async (t) => {
   for (const [step, answer] of [['behind', FRONT], ['open', true]]) {
     await t.test(`${step} is pending`, async (st) => {
-      const w = await waitingWorld(st, { both: true });
+      const w = await waitingWorld(st, { both: true, hold: true });
       const held = heldOpener(step);
-      const realSetInterval = globalThis.setInterval;
-      st.mock.timers.enable({ apis: ['setInterval'] });
       assert.notEqual(globalThis.setInterval, realSetInterval, 'set-up: the fake setInterval is in place');
-      const rounds = async (n) => {
-        for (let i = 0; i < n; i += 1) {
-          st.mock.timers.tick(10);
-          await settled();
-        }
-      };
       const { time, errors } = started(st, w, { held, opener: held.opener });
-      await settled(); // the first round runs at the start
+      await w.clock.runDue(); // the first round runs at the start
       assert.equal(held.pending.length, 1, `${step} is asked`);
       // The second chat may be opened by now; it is still before any retry is
       // due, 5 min after a line was queued or its chat opened (2026-12-28).
       time.now = NOW + 2 * MINUTE;
-      await rounds(20);
-      assert.equal(held.asked, 1);
-      assert.equal(held.opened.length, step === 'open' ? 1 : 0);
+      await watch(w.clock, 200, (passed) => {
+        assert.equal(held.asked, 1, `only one asked at ${passed} ms`);
+        assert.equal(held.opened.length, step === 'open' ? 1 : 0, `opening count at ${passed} ms`);
+      });
       held.answer(answer);
-      await settled();
+      await w.clock.runDue();
       assert.equal(held.opened.length, 1, 'the first is opened');
       assert.equal(held.pending.length, 0, 'and has ended');
       time.now = NOW + 3 * MINUTE;
-      await settled();
+      await w.clock.runDue();
       assert.equal(held.pending.length, 0, 'no round runs before the next tick: the fake timers took over');
-      await rounds(1);
+      await w.clock.advance(10);
       assert.equal(held.pending.length, 1, 'the second has its turn');
       held.answer(answer);
-      await settled();
+      await w.clock.runDue();
       assert.equal(held.opened.length, 2, 'the second is opened');
       assert.equal(held.live, 0, 'and has ended');
       assert.deepEqual(held.opened, [CHAT, OTHER]);
@@ -1014,27 +1020,41 @@ test('never two openings at the same time: a second waiting chat has its turn af
 test('stop() ends only when the running round and the running opening are both over, and nothing runs after it', { timeout: 30_000 }, async (t) => {
   for (const first of ['the round', 'the opening']) {
     await t.test(`${first} ends first`, async (st) => {
-      const w = await waitingWorld(st);
+      const w = await waitingWorld(st, { hold: true });
       const held = heldOpener('open');
       const lines = [];
       const queue = (chat) => new Promise((resolve) => lines.push({ chat, resolve }));
-      st.after(() => lines.forEach(({ resolve }) => resolve(true)));
       const { running, errors } = started(st, w, { held, opener: held.opener, queue });
-      await until(() => held.pending.length === 1, 'the open to run');
+      w.s.onCleanup(() => lines.forEach(({ resolve }) => resolve(true)));
+      await w.clock.until(() => held.pending.length === 1, 'the open to run', 200);
       await w.notice('review', NOW + GIVEN);
-      await until(() => lines.length === 1, "the other chat's line to be on its way");
+      await w.clock.until(() => lines.length === 1, "the other chat's line to be on its way", 200);
+      const askedBefore = held.asked;
+      const openedBefore = held.opened.length;
+      const linesBefore = lines.length;
       let over = false;
       const stopped = Promise.resolve(running.stop()).then(() => { over = true; });
-      await realSleep(50);
-      assert.equal(over, false, 'both still run');
+      await watch(w.clock, 50, () => {
+        assert.equal(over, false, 'both still run');
+      });
       const ends = [() => lines[0].resolve(true), () => held.answer(true)];
       if (first === 'the opening') ends.reverse();
       ends[0]();
-      await realSleep(50);
-      assert.equal(over, false, `only ${first} is over`);
+      await watch(w.clock, 50, () => {
+        assert.equal(over, false, `only ${first} is over`);
+      });
       ends[1]();
-      await soon(stopped, 'stop() to end');
-      await realSleep(100); // an absence
+      await w.clock.runDue();
+      assert.equal(over, true, 'stop() ends at once once both are over');
+      await w.clock.finish(stopped, 'stop() to end', 0);
+      assert.equal(held.asked, askedBefore, 'no late behind immediately after stop');
+      assert.equal(held.opened.length, openedBefore, 'no late open immediately after stop');
+      assert.equal(lines.length, linesBefore, 'no late queue immediately after stop');
+      await watch(w.clock, 100, (passed) => {
+        assert.equal(held.asked, askedBefore, `no late behind ${passed} ms after stop`);
+        assert.equal(held.opened.length, openedBefore, `no late open ${passed} ms after stop`);
+        assert.equal(lines.length, linesBefore, `no late queue ${passed} ms after stop`);
+      });
       assert.equal(held.asked, 1);
       assert.deepEqual(held.opened, [CHAT]);
       assert.deepEqual(lines.map(({ chat }) => chat), [OTHER]);
@@ -1045,32 +1065,51 @@ test('stop() ends only when the running round and the running opening are both o
 
 test('no opening begins after stop(), also when a round was still running or the front app was still asked', { timeout: 30_000 }, async (t) => {
   await t.test('a round was running', async (st) => {
-    const w = await waitingWorld(st);
+    const w = await waitingWorld(st, { hold: true });
     await w.notice('review', NOW + GIVEN);
     const held = heldOpener();
     const lines = [];
     const queue = () => new Promise((resolve) => lines.push(resolve));
     const { time, running, errors } = started(st, w, { held, now: NOW + GIVEN - 1, opener: held.opener, queue });
-    await until(() => lines.length === 1, 'a line to be on its way');
+    w.s.onCleanup(() => lines.forEach((resolve) => resolve(true)));
+    await w.clock.until(() => lines.length === 1, 'a line to be on its way', 200);
     time.now = NOW + GIVEN; // from now on CHAT is due
-    const stopped = running.stop();
-    const { asked } = held;
+    const askedBefore = held.asked;
+    const openedBefore = held.opened.length;
+    let over = false;
+    const stopped = Promise.resolve(running.stop()).then(() => { over = true; });
     lines[0](true);
-    await soon(stopped, 'stop() to end');
-    await realSleep(50);
-    assert.equal(held.asked, asked);
+    await w.clock.runDue();
+    assert.equal(over, true, 'stop() ends at once once the round ends');
+    await w.clock.finish(stopped, 'stop() to end', 0);
+    assert.equal(held.asked, askedBefore, 'no late behind immediately after stop');
+    assert.equal(held.opened.length, openedBefore, 'no late open immediately after stop');
+    await watch(w.clock, 100, (passed) => {
+      assert.equal(held.asked, askedBefore, `no late behind ${passed} ms after stop`);
+      assert.equal(held.opened.length, openedBefore, `no late open ${passed} ms after stop`);
+    });
     assert.deepEqual(held.opened, []);
     assert.deepEqual(errors, []);
   });
   await t.test('the front app was asked', async (st) => {
-    const w = await waitingWorld(st);
+    const w = await waitingWorld(st, { hold: true });
     const held = heldOpener('behind');
     const { running } = started(st, w, { held, opener: held.opener });
-    await until(() => held.pending.length === 1, 'the front app to be asked');
-    const stopped = running.stop();
+    await w.clock.until(() => held.pending.length === 1, 'the front app to be asked', 200);
+    const askedBefore = held.asked;
+    const openedBefore = held.opened.length;
+    let over = false;
+    const stopped = Promise.resolve(running.stop()).then(() => { over = true; });
     held.answer(FRONT);
-    await soon(stopped, 'stop() to end');
-    await realSleep(50);
+    await w.clock.runDue();
+    assert.equal(over, true, 'stop() ends at once once the front app question ends');
+    await w.clock.finish(stopped, 'stop() to end', 0);
+    assert.equal(held.asked, askedBefore, 'no late behind immediately after stop');
+    assert.equal(held.opened.length, openedBefore, 'no late open immediately after stop');
+    await watch(w.clock, 100, (passed) => {
+      assert.equal(held.asked, askedBefore, `no late behind ${passed} ms after stop`);
+      assert.equal(held.opened.length, openedBefore, `no late open ${passed} ms after stop`);
+    });
     assert.deepEqual(held.opened, []);
     assert.deepEqual(lines(w.store, CHAT), WAITING, 'not marked: the next mailroom opens it');
   });
@@ -1086,7 +1125,7 @@ test('an opener that rejects or throws reaches onError, and the rounds and later
   for (const [what, step, bad] of cases) {
     for (const callbackThrows of [false, true]) {
       await t.test(`${what}${callbackThrows ? ', and so does onError' : ''}`, async (st) => {
-        const w = await waitingWorld(st);
+        const w = await waitingWorld(st, { hold: true });
         const errors = [];
         const opened = [];
         let broken = true;
@@ -1096,16 +1135,16 @@ test('an opener that rejects or throws reaches onError, and the rounds and later
         };
         const onError = (error) => { errors.push(error); if (callbackThrows) throw new Error('the callback fails too'); };
         const { time } = started(st, w, { opener, onError });
-        await until(() => errors.length > 0, 'the error to reach onError');
+        await w.clock.until(() => errors.length > 0, 'the error to reach onError', 200);
         assert.ok(errors.every((error) => error === boom), String(errors));
         broken = false;
         await w.notice('review', NOW + GIVEN);
-        await until(() => w.q.calls.length === 2, "the other chat's line to be queued");
+        await w.clock.until(() => w.q.calls.length === 2, "the other chat's line to be queued", 200);
         // After a broken question CHAT is still to be opened; after a broken open only OTHER is.
         // Before any retry is due, 5 min after a line went out (2026-12-28).
         time.now = NOW + 2 * MINUTE;
         const next = step === 'behind' ? CHAT : OTHER;
-        await until(() => opened.includes(next), 'a later opening');
+        await w.clock.until(() => opened.includes(next), 'a later opening', 200);
       });
     }
   }

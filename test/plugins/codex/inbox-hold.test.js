@@ -32,11 +32,13 @@ import assert from 'node:assert/strict';
 import { startToolServer } from '../../../core/tool-server.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { wakeDue, clearWake } from '../../../plugins/codex/scripts/waker.js';
-import { scratch, sleep } from '../../core/helpers/procs.js';
-import { certs, MINUTE } from '../../core/helpers/messages.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { TOKENS, APP_CODEX, makeHome, codexStore, transcript, within, setIdentity, codexChat, preToolCall, queueRecorder, unreadLine } from './helpers.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
+import { TOKENS, APP_CODEX, makeHome, codexStore, transcript, setIdentity, codexChat, preToolCall, queueRecorder, unreadLine } from './helpers.js';
 import { retrying } from './wake-lines.js';
 
 // Since 2026-12-28 each line keeps its own record, and what was the hold here
@@ -50,15 +52,30 @@ const held = (store) => retrying(store, 'chat-1');
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 const HOLD = 600_000;
 
+const NOW = T0 + 5 * MINUTE;
+
+// Release and close a server's mailroom lease/store on failed shutdown before
+// scratch removes the temp directory; clean closes are left untouched (2027-01-01).
+function closeServerOnFailure(s, server, isClosedCleanly) {
+  s.onCleanup(() => {
+    if (isClosedCleanly()) return;
+    try { server.mailroom?.lease?.release?.(); } catch {}
+    try { server.mailroom?.lease?.store?.close?.(); } catch {}
+  });
+}
+
 // A Codex home, its store seeded under the test's lease, chat-1 holding
 // kq/home and a wake already queued for it (notice 1: hold present).
 async function heldWorld(t, prefix) {
   const s = scratch(t, prefix);
+  const clock = heldClock(t, NOW);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
-  const ctx = codexStore(s, b.home, { base: Date.now() - MINUTE });
+  const pubsub = google.client('codex');
+  const pulls = pullsOut(pubsub, 20);
+  const ctx = codexStore(s, b.home, { base: NOW - MINUTE });
   await setIdentity(ctx.store, 'chat-1', 'kq');
   const q = queueRecorder(true);
   const wake = () => wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, holdMs: HOLD, log: () => {} });
@@ -72,8 +89,8 @@ async function heldWorld(t, prefix) {
   const inboxArgs = () =>
     JSON.parse(chatFor({ input: preToolCall({ session: 'chat-1', transcriptPath: desktop, tool: 'inbox', args: {} }), env: {}, home: b.home })).hookSpecificOutput.updatedInput;
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 20_000 });
-  return { s, b, google, ctx, q, wake, first, inboxArgs, input, output, client };
+  const client = mcpClient(input, output, { timeoutMs: null });
+  return { s, clock, b, google, pubsub, pulls, ctx, q, wake, first, inboxArgs, input, output, client };
 }
 
 // onCall for chat-1's inbox: notes the hold at entry, then (notice 2 arrives
@@ -96,10 +113,18 @@ function lateWake(w) {
 // lineKept: the read kept notice 1's line, which still waits (the Codex
 // server's read), so notice 2 is announced by it; else (clearWake alone) the
 // read deleted that line's record, and notice 2 gets a line of its own.
-async function assertLateWakeHolds(w, seen, { lineKept }) {
+async function assertLateWakeHolds(w, seen, { lineKept, checkExtra = () => {} }) {
   const second = await seen.afterRead;
-  await sleep(100); // anything the server still does after onCall
-  assert.equal(seen.calls, 1, 'onCall saw chat-1\'s inbox once');
+  const callsAfterRead = w.q.calls.length;
+  const checkHold = () => {
+    assert.equal(seen.calls, 1, 'onCall saw chat-1\'s inbox once');
+    assert.equal(held(w.ctx.store).length, 1, 'notice 2 owes a retry, after the inbox call too');
+    assert.equal(w.q.calls.length, callsAfterRead, 'no late wake after onCall');
+    checkExtra();
+  };
+  await w.clock.runDue();
+  checkHold();
+  await watch(w.clock, 200, checkHold);
   assert.deepEqual(seen.atOnCall, [], 'the hold present at the read is gone by onCall');
   if (lineKept) {
     assert.deepEqual(second, [], 'notice 2: no line while notice 1\'s line still waits');
@@ -108,7 +133,6 @@ async function assertLateWakeHolds(w, seen, { lineKept }) {
     assert.deepEqual(second, [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
     assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
   }
-  assert.equal(held(w.ctx.store).length, 1, 'notice 2 owes a retry, after the inbox call too');
 
   // While a line still waits, a further notice gets no line of its own: the
   // waiting line announces it (2026-12-28).
@@ -123,7 +147,7 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
   const reads = [];
   const seen = lateWake(w);
   const server = await startToolServer({
-    harness: 'codex', home: w.b.home, input: w.input, output: w.output, pubsub: w.google.client('codex'), tokens: TOKENS, certs, mailroom: QUIET,
+    harness: 'codex', home: w.b.home, input: w.input, output: w.output, pubsub: w.pubsub, tokens: TOKENS, certs, mailroom: QUIET,
     onInboxRead: (store, chat) => {
       reads.push({
         chat,
@@ -134,16 +158,30 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
     },
     onCall: seen.onCall,
   });
-  t.after(async () => {
+  let closedCleanly = false;
+  closeServerOnFailure(w.s, server, () => closedCleanly);
+  let wakeBeforeStop = 0;
+  let pullsBeforeStop = 0;
+  try {
+    await w.clock.finish(w.client.initialize(), 'initialize', 200);
+    const read = (await w.clock.finish(w.client.call('inbox', w.inboxArgs()), 'inbox call', 200)).content.map((c) => c.text).join('');
+    assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
+    assert.deepEqual(reads, [{ chat: 'chat-1', inTransaction: true, state: 'read' }], 'onInboxRead: once, for the reading chat, inside a write transaction, after notice 1 was marked read');
+    await assertLateWakeHolds(w, seen, { lineKept: false });
+    wakeBeforeStop = w.q.calls.length;
+    pullsBeforeStop = w.pubsub.calls.length;
+  } finally {
     w.client.end();
-    await within(server.closed, 10_000, 'the server to close');
+    await w.clock.finish(server.closed, 'the server to close', Math.max(200, w.pulls() + 200));
+    closedCleanly = true;
+  }
+  await w.clock.runDue();
+  assert.equal(w.q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
+  assert.equal(w.pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(w.clock, 100, (passed) => {
+    assert.equal(w.q.calls.length, wakeBeforeStop, `no late wake ${passed} ms after close`);
+    assert.equal(w.pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
   });
-  await w.client.initialize();
-
-  const read = (await w.client.call('inbox', w.inboxArgs())).content.map((c) => c.text).join('');
-  assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
-  assert.deepEqual(reads, [{ chat: 'chat-1', inTransaction: true, state: 'read' }], 'onInboxRead: once, for the reading chat, inside a write transaction, after notice 1 was marked read');
-  await assertLateWakeHolds(w, seen, { lineKept: false });
 });
 
 test('startCodexToolServer: an inbox call ends the hold present at its read; a notice after the read (in onCall, before the call returns) is announced by the line that still waits and keeps a hold; a further notice gets no line either', { timeout: 30_000 }, async (t) => {
@@ -151,19 +189,40 @@ test('startCodexToolServer: an inbox call ends the hold present at its read; a n
   const seen = lateWake(w);
   const serverQueue = queueRecorder(true);
   const server = await startCodexToolServer({
-    home: w.b.home, env: {}, parentExecutable: APP_CODEX, input: w.input, output: w.output, pubsub: w.google.client('codex'), tokens: TOKENS, certs,
+    home: w.b.home, env: {}, parentExecutable: APP_CODEX, input: w.input, output: w.output, pubsub: w.pubsub, tokens: TOKENS, certs,
     queue: serverQueue.queue, wakeEveryMs: 20, log: () => {}, mailroom: QUIET,
     onCall: seen.onCall,
   });
-  t.after(async () => {
+  let closedCleanly = false;
+  closeServerOnFailure(w.s, server, () => closedCleanly);
+  let wakeBeforeStop = 0;
+  let serverWakeBeforeStop = 0;
+  let pullsBeforeStop = 0;
+  try {
+    assert.equal(server.on, true, 'set-up: the server is on');
+    await w.clock.finish(w.client.initialize(), 'initialize', 200);
+    const read = (await w.clock.finish(w.client.call('inbox', w.inboxArgs()), 'inbox call', 200)).content.map((c) => c.text).join('');
+    assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
+    await assertLateWakeHolds(w, seen, {
+      lineKept: true,
+      checkExtra: () => assert.deepEqual(serverQueue.calls, [], 'set-up: the server\'s own waker (no lease) queued nothing'),
+    });
+    assert.deepEqual(serverQueue.calls, [], 'set-up: the server\'s own waker (no lease) queued nothing');
+    wakeBeforeStop = w.q.calls.length;
+    serverWakeBeforeStop = serverQueue.calls.length;
+    pullsBeforeStop = w.pubsub.calls.length;
+  } finally {
     w.client.end();
-    await within(server.closed, 10_000, 'the server to close');
+    await w.clock.finish(server.closed, 'the server to close', Math.max(200, w.pulls() + 200));
+    closedCleanly = true;
+  }
+  await w.clock.runDue();
+  assert.equal(w.q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
+  assert.equal(serverQueue.calls.length, serverWakeBeforeStop, 'no late server wake immediately after close');
+  assert.equal(w.pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(w.clock, 100, (passed) => {
+    assert.equal(w.q.calls.length, wakeBeforeStop, `no late wake ${passed} ms after close`);
+    assert.equal(serverQueue.calls.length, serverWakeBeforeStop, `no late server wake ${passed} ms after close`);
+    assert.equal(w.pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
   });
-  assert.equal(server.on, true, 'set-up: the server is on');
-  await w.client.initialize();
-
-  const read = (await w.client.call('inbox', w.inboxArgs())).content.map((c) => c.text).join('');
-  assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
-  await assertLateWakeHolds(w, seen, { lineKept: true });
-  assert.deepEqual(serverQueue.calls, [], 'set-up: the server\'s own waker (no lease) queued nothing');
 });
