@@ -1378,6 +1378,9 @@ test('the tool server starts no process after its input ended, while a card publ
     // Snapshot before ending input so a sync, setImmediate, or 0 ms late call fails.
     const n = s.calls.length;
     client.end();
+    await w.clock.runDue();
+    assert.equal(closed(), false, 'set-up: the close still waits for the publish');
+    assert.equal(s.calls.length, n, 'no call after the input ended');
     await watch(w.clock, 420, () => {
       assert.equal(closed(), false, 'set-up: the close still waits for the publish');
       assert.equal(s.calls.length, n, 'no call after the input ended');

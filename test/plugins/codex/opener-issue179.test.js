@@ -355,7 +355,7 @@ function stubbornRun(t) {
     };
     children.push(child);
     rawKills.push(rawKill);
-    exits.push(new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal }))));
+    exits.push(new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal }))));
     child.once('exit', (code, signal) => {
       if (!ready) up.reject(new Error(`child exited before ready (code=${code}, signal=${signal})`));
     });
