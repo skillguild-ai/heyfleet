@@ -155,7 +155,7 @@ Where each app shows the choice and the panel:
 | Claude Code | in the chat, below the agent's step | a small button above the prompt opens it in a pane at the right; the button stands only in a chat that uses Heyfleet |
 | Codex | in the chat, below the agent's step | ask the agent to open the Heyfleet panel: it stands in the chat, and you can move it to the side |
 | GitHub Copilot | in the chat, below the agent's step | ask the agent to open the Heyfleet panel: it stands in the chat, and you can move it to the side panel |
-| Orca | in the bot's chat, below the agent's step | Heyfleet's icon in Orca's right sidebar |
+| Orca | in the bot's chat, below the agent's step, where the chat runs Claude Code or Codex; in a chat that runs another agent, such as Antigravity, Orca draws no choice and the agent asks you in words | Heyfleet's icon in Orca's right sidebar |
 | Antigravity | inside the agent's step, which you may have to unfold | ask the agent to open the Heyfleet panel: it opens in the app's side pane |
 
 ### The panel

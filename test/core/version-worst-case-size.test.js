@@ -283,7 +283,7 @@ async function orcaInboxWorstCase(t, { prefix, senderHarness, count }) {
     wait: async () => ({ status: 'timeout' }),
   });
   const read = (args) => tools.inbox(args, { chat: 'orca-home:main' });
-  return { h, job, fromAddr, read };
+  return { h, job, fromAddr, read, tools };
 }
 
 // The checks of a waiting job's answer in Orca, its size last.
@@ -326,4 +326,50 @@ test('Orca inbox, waiting job with show_choice from a Claude Code sender, two ot
   const { job, fromAddr, read } = await orcaInboxWorstCase(t, { prefix: 'ver-mild-orca-inbox-', senderHarness: 'claude-code', count: 2 });
   const first = await read({});
   assertOrcaChoiceAnswer(first, { what: 'Orca inbox, first read without an id', job, fromAddr, count: 2 });
+});
+
+// In Orca, a chat whose agent Orca draws no page for, such as Antigravity,
+// counts as an app that does not draw the choice (2027-01-02: the maintainer
+// decided that such a chat asks in words). Orca's switch of the choice stays
+// on; the Orca tool server tells inbox that the calling chat draws no choice
+// (drawsChoice: false), and the line of a waiting job is then the words line.
+// That answer is checked in the same worst case as Orca's choice line above.
+function assertOrcaWordsAnswer(answer, { what, job, fromAddr, count }) {
+  assert.equal(answer.status, 'ok', `${what}: ${answer.text.slice(0, 300)}`);
+  assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), `${what}: failed login banner included`);
+  const body = answer.text.slice(PROBLEM.length + 2);
+  const first = body.split('\n')[0];
+  assert.ok(first.includes(`job ${job.idHex}`), `${what}: the answer is the job: ${first}`);
+  assert.ok(first.includes(`from ${fromAddr}, Heyfleet ${MAX_VERSION} (unverified), `), `${what}: first line: ${first}`);
+  assert.ok(first.includes(`account ${ACCOUNT} (token did not match)`), `${what}: 320-char account + longest outcome`);
+  if (count !== undefined) {
+    assert.match(body, new RegExp(`\\n${count} more unread messages wait: `), `${what}: ${count} waiting`);
+    assert.match(body, new RegExp(`\\n${count} other open jobs; `), `${what}: ${count} open jobs`);
+  }
+  const waits = body.split('\n').find((l) => /^Job waits for your user\b/.test(l));
+  assert.ok(waits, `${what}: the line of a waiting job: ${body.slice(0, 2000)}`);
+  assert.doesNotMatch(waits, /\bshow_choice\b/, `${what}: a chat that draws no choice hears of no show_choice: ${waits}`);
+  assert.doesNotMatch(waits, /\bbelow\b/i, `${what}: no choice below the call: ${waits}`);
+  assert.match(waits, /\bask(?:\s+your\s+user)?\s+in\s+words\s+whether\s+to\s+start\b/i, `${what}: asks in words: ${waits}`);
+  assert.match(waits, /\bone\s+line\b/i, `${what}: states the one-line limit: ${waits}`);
+  assert.match(waits, /\bset\s+jobs\s+from\s+this\s+friend\s+to\s+start\s+at\s+once\b/i, `${what}: names the setting: ${waits}`);
+  assert.match(waits, /\bpanel\b/i, `${what}: keeps the panel: ${waits}`);
+  assert.match(waits, /\byes in words\b.*inbox.*start/i, `${what}: ties inbox start to a yes in words: ${waits}`);
+  assert.match(waits, /\bdo not start\b/i, `${what}: keeps the wait instruction: ${waits}`);
+  assert.equal(body.split('\n').at(-1), closeWaits(job.idHex), `${what}: the closing line stays last`);
+  const parsed = split(body, LAST, closeWaits(job.idHex));
+  assert.equal(bytes(parsed.text), 7500 + 441 * 2, `${what}: all 441 lines quoted`);
+  assertOnlyQuoted(parsed.text, WORST_NOTICE);
+  const size = bytes(answer.text);
+  assert.ok(size < MAX_ANSWER_BYTES, `${what} must be < ${MAX_ANSWER_BYTES} bytes, got ${size}`);
+}
+
+test('worst-case Orca inbox in a chat that draws no choice (drawsChoice false), waiting job, 24-char version and 9,999 counts: the first read and the read again by id ask in words, name no show_choice, and stay strictly under 10,240 bytes', T, async (t) => {
+  const { job, fromAddr, tools } = await orcaInboxWorstCase(t, { prefix: 'ver-worst-orca-words-', count: 9999 });
+  const read = (args) => tools.inbox(args, { chat: 'orca-home:main', drawsChoice: false });
+  const first = await read({ id: job.idHex });
+  const again = await read({ id: job.idHex });
+  const sizes = { first: bytes(first.text), again: bytes(again.text) };
+  assertOrcaWordsAnswer(first, { what: `Orca inbox in a chat that draws no choice, first read (sizes ${JSON.stringify(sizes)})`, job, fromAddr, count: 9999 });
+  assertOrcaWordsAnswer(again, { what: `Orca inbox in a chat that draws no choice, read again by id (sizes ${JSON.stringify(sizes)})`, job, fromAddr });
 });

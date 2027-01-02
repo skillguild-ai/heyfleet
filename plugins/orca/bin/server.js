@@ -66,8 +66,11 @@ const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 // only come from the model, so they refuse. When Orca's list gives no clear
 // answer, they work as before (docs/design.md "Which tools each app offers
 // the model").
+// Such a chat also counts as an app that does not draw the choice: inbox and
+// show_choice there tell the agent to ask in words (owner, 2027-01-02).
 const PAGE_AGENTS = new Set(['claude', 'codex']);
 const PAGE_ONLY = new Set(['choice_state', 'choice_press']);
+const WORDS_WITHOUT_PAGE = new Set(['inbox', 'show_choice']);
 const NO_PAGE = refused(
   'this tool is for the page of the choice only, and Orca draws that page only in a chat that runs Claude Code or Codex. ' +
     'Ask your user in words whether to start the job, and record a start with inbox and start',
@@ -195,21 +198,25 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       if (!tools) return { text: notSetUpText(HARNESS), isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
-      if (PAGE_ONLY.has(definition.name)) {
+      let drawsChoice = true;
+      if (PAGE_ONLY.has(definition.name) || (offersChoice && WORDS_WITHOUT_PAGE.has(definition.name))) {
         const agent = await agentTypeOf({ env, orca: run });
-        if (agent !== null && !PAGE_AGENTS.has(agent)) return mcpAnswer(definition.name, NO_PAGE);
+        drawsChoice = agent === null || PAGE_AGENTS.has(agent);
+        if (!drawsChoice && PAGE_ONLY.has(definition.name)) return mcpAnswer(definition.name, NO_PAGE);
       }
       // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
       // friends mailboxes and friends free work on what the app holds, as
       // Orca's sidebar does: no caller is looked up, so nothing is written
       // (2026-12-25, extended for free 2026-12-31).
       if (NO_CALLER.has(definition.name) || (definition.name === 'friends' && (args.action === 'mailboxes' || args.action === 'free'))) {
-        const result = await tools[definition.name](args);
+        const result = await tools[definition.name](args, { drawsChoice });
         return mcpAnswer(definition.name, result);
       }
       const caller = await callerOf();
       const result =
-        definition.name === 'whoami' ? await whoami(args, caller) : await tools[definition.name](args, { chat: caller.key, worker: caller.kind === 'worker' });
+        definition.name === 'whoami'
+          ? await whoami(args, caller)
+          : await tools[definition.name](args, { chat: caller.key, worker: caller.kind === 'worker', drawsChoice });
       const error =
         ERROR_STATUSES.has(result.status) || (definition.name === 'whoami' && caller.kind === 'worker' && result.status === 'no-identity');
       return { text: result.text, isError: error };
