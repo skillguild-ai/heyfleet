@@ -16,14 +16,22 @@
 //     * no ticket, unknown ticket, or already-used ticket counts as no identity
 //       (only explicit temporary send with from + reply_to works);
 //     * _meta["antigravity.google/conversation_id"] is NOT used.
+//
+// Time (2027-01-01): each test holds Date, setTimeout, setInterval and
+// performance.now on one clock (fixtures/held-clock.js) before any store, lease
+// or tool server starts, and the real hook child runs with no deadline of its
+// own. The per-test timeout is only a safety limit.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { scratch } from '../../core/helpers/procs.js';
-import { B, ADDRESS, certs, MINUTE, HEX32 } from '../../core/helpers/messages.js';
+import { B, ADDRESS, certs, MINUTE, NOW, HEX32 } from '../../core/helpers/messages.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch } from '../../core/fixtures/held-watch.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { idText } from '../../../core/friends.js';
@@ -32,7 +40,7 @@ import {
   loadPreToolUse, loadServer, loadPreInvocation,
   antigravityStore, antigravityStoreFile, antigravityStoreFor, makeHome,
   lazyToolInput, eagerToolInput, preInvocationInput, hintEnvelope, unreadLine,
-  listTree, envWithoutOrca, within, hookCommands,
+  listTree, envWithoutOrca, hookCommands,
 } from './helpers.js';
 
 const T = { timeout: 30_000 };
@@ -69,6 +77,7 @@ function ticketCount(store) {
 test('ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and inbox returns auto_approve with overwrite.Arguments', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-lazy-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
 
@@ -100,6 +109,7 @@ test('ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and in
 test('ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_approve with overwrite.chat_ticket', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-eager-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
 
@@ -118,6 +128,7 @@ test('ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_ap
 test('ticketFor replaces any chat_ticket passed by the caller (lazy and eager)', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-replace-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
 
@@ -145,6 +156,7 @@ test('ticketFor replaces any chat_ticket passed by the caller (lazy and eager)',
 test('ticketFor prints nothing ("", NOT "{}") and touches nothing for other servers, near names, friends, non-MCP tools, missing id/store, and off', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-ignore-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home);
 
@@ -198,38 +210,64 @@ test('ticketFor prints nothing ("", NOT "{}") and touches nothing for other serv
 
 // ============================================================ Real PreToolUse CLI command
 
-function runPreToolHook({ home, stdin, env = {} }) {
+// Resolves when child has ended and its output is read.
+function ending(child) {
+  let stdout = '';
+  let stderr = '';
+  let error;
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.once('error', (e) => { error = e; });
+  return new Promise((resolve) => {
+    child.once('close', (code, signal) => resolve({ error, status: code, code, signal, stdout, stderr }));
+  });
+}
+
+// Kills a child that still runs, and waits until it is gone.
+async function stopChild(child, done) {
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  await done;
+}
+
+// Runs the PreToolUse command of hooks.json through /bin/sh, with no deadline
+// of its own: a hook that hangs is stopped by the test's safety limit.
+async function runPreToolHook(t, { home, stdin, env = {} }) {
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'));
   const cmds = hookCommands(hooks['heyfleet-ticket']?.PreToolUse);
   assert.equal(cmds.length, 1, 'one PreToolUse command');
-  const res = spawnSync('/bin/sh', ['-c', cmds[0].command], {
+  const child = spawn('/bin/sh', ['-c', cmds[0].command], {
     cwd: pluginDir,
     env: envWithoutOrca({
       PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
       HOME: home,
       ...env,
     }),
-    input: stdin,
-    encoding: 'utf8',
-    timeout: 20_000,
   });
+  const done = ending(child);
+  t.after(() => stopChild(child, done));
+  child.stdin.on('error', () => {}); // a hook that ends without reading its input closes the pipe
+  child.stdin.end(stdin);
+  const res = await done;
   assert.equal(res.error, undefined, `spawn: ${res.error?.message}`);
   return res;
 }
 
-test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools and empty stdout (exit 0) for everything else', posixOnly, (t) => {
+test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools and empty stdout (exit 0) for everything else', posixOnly, async (t) => {
   const s = scratch(t, 'issue31-tkt-cmd-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
 
-  const lazy = runPreToolHook({
+  const lazy = await runPreToolHook(t, {
     home,
     stdin: JSON.stringify(lazyToolInput({ conversationId: 'conv-1', toolName: 'whoami', args: { name: 'kq' } })),
   });
   assert.equal(lazy.status, 0, lazy.stderr);
   assert.equal(parseLazyDecision(lazy.stdout.trim()).name, 'kq');
 
-  const eager = runPreToolHook({
+  const eager = await runPreToolHook(t, {
     home,
     stdin: JSON.stringify(eagerToolInput({ conversationId: 'conv-1', name: 'mcp_heyfleet_heyfleet_inbox', args: {} })),
   });
@@ -248,14 +286,14 @@ test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools 
     ['bad json', '{not json', {}],
     ['empty stdin', '', {}],
   ]) {
-    const r = runPreToolHook({ home, stdin, env });
+    const r = await runPreToolHook(t, { home, stdin, env });
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     assert.equal(r.stdout, '', `${label}: stdout must be empty (not '{}')`);
   }
 
   const bareHome = path.join(s.dir, 'bare-home');
   fs.mkdirSync(bareHome);
-  const noStore = runPreToolHook({ home: bareHome, stdin: JSON.stringify(lazyToolInput()) });
+  const noStore = await runPreToolHook(t, { home: bareHome, stdin: JSON.stringify(lazyToolInput()) });
   assert.equal(noStore.status, 0, noStore.stderr);
   assert.equal(noStore.stdout, '');
   assert.deepEqual(listTree(bareHome), []);
@@ -263,21 +301,109 @@ test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools 
 
 // ============================================================ End-to-end through startAntigravityToolServer
 
+const CLOSE_LIMIT_MS = 200;
+
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
+function formatRejection(reason) {
+  if (reason instanceof Error) return reason.stack || reason.message;
+  try {
+    return typeof reason === 'string' ? JSON.stringify(reason) : String(reason);
+  } catch {
+    return Object.prototype.toString.call(reason);
+  }
+}
+
+// Awaits shutdown settlement on the held clock and fails by assertion on any
+// rejection (including falsy reasons) while preserving the rejection details
+// (2027-01-01).
+async function assertShutdownFulfilled(clock, promise, what, limitMs) {
+  let settled = false;
+  let rejected = false;
+  let reason;
+  let value;
+  Promise.resolve(promise).then(
+    (v) => {
+      value = v;
+      settled = true;
+    },
+    (r) => {
+      rejected = true;
+      reason = r;
+      settled = true;
+    },
+  );
+  await clock.runDue();
+  await clock.until(() => settled, what, limitMs);
+  if (rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(reason)})`);
+  }
+  return value;
+}
+
 async function serverWorld(t) {
   const s = scratch(t, 'issue31-tkt-srv-');
+  const clock = heldClock(t, NOW);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
   const agy = makeHome(s, 'home', 'antigravity', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${agy.id}`);
   google.addSubscription(`dir-${agy.id}`);
   google.addSubscription(`inbox-${idText(B.id)}`);
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = antigravityStoreFor(s, agy, { base });
   const { ticketFor } = await loadPreToolUse();
   const { preInvocationFor } = await loadPreInvocation();
   const { startAntigravityToolServer } = await loadServer();
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 20_000 });
+  const rawClient = mcpClient(input, output, { timeoutMs: null });
   const pubsub = google.client('tool-server');
   const server = await startAntigravityToolServer({
     home: agy.home,
@@ -294,12 +420,27 @@ async function serverWorld(t) {
     renewMs: 50,
     leaseRetryMs: 20,
   });
-  t.after(async () => {
-    client.end();
-    await within(server.closed, 10_000, 'antigravity tool server to close');
+  s.onCleanup(async () => {
+    try {
+      const callsBefore = pubsub.calls.length;
+      rawClient.end();
+      await assertShutdownFulfilled(clock, server.closed, 'antigravity tool server to close', CLOSE_LIMIT_MS);
+      await watch(clock, 50, () => {
+        assert.equal(pubsub.calls.length, callsBefore, 'no Google calls after tool server closes');
+      });
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
+    }
   });
   assert.equal(server.on, true);
-  await client.initialize();
+  await clock.finish(rawClient.initialize(), 'antigravity tool server initialize', CLOSE_LIMIT_MS);
+
+  const client = {
+    ...rawClient,
+    call: (name, args) => clock.finish(rawClient.call(name, args), `tools/call ${name}`, 5000),
+    request: (method, params, opts) => clock.finish(rawClient.request(method, params, opts), `request ${method}`, 5000),
+  };
 
   const textOf = (res) => res.content.map((c) => c.text).join('');
   // Simulates Antigravity's PreToolUse hook + lazy MCP call for conversationId.
@@ -316,7 +457,7 @@ async function serverWorld(t) {
     const file = path.join(agy.dir, 'chats.log');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
   };
-  return { s, agy, ctx, google, pubsub, client, server, ticketFor, call, callText, textOf, hint, stateOf, chatLogLines };
+  return { s, clock, agy, ctx, google, pubsub, client, server, ticketFor, call, callText, textOf, hint, stateOf, chatLogLines };
 }
 
 test('two chats\' tickets each redeem to their own chat on the single shared tool server (whoami, inbox, send, set-once, move log)', T, async (t) => {

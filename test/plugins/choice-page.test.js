@@ -16,23 +16,170 @@
 // script with node:vm in a fake window and DOM. It forwards each tools/call of
 // the page to a real tool server with choice true, on a set-up home with fake
 // gcloud and Pub/Sub (choice-home.js).
+//
+// Time (2027-01-01): each tool server runs on a held clock (fixtures/held-clock.js)
+// installed right before it starts, and every page turn waits on p.settled()
+// with no sleep or real-time polling. The per-test timeout is only a safety limit.
 
 process.env.TZ = 'UTC';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { friendJobs } from '../../core/friends.js';
 import { claimAnnouncements } from '../../core/notices.js';
+import { startToolServer } from '../../core/tool-server.js';
+import { startOrcaToolServer } from '../../plugins/orca/bin/server.js';
+import { startAntigravityToolServer } from '../../plugins/antigravity/scripts/server.js';
+import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
+import { certs } from '../core/helpers/messages.js';
+import { heldClock } from '../core/fixtures/held-clock.js';
+import { pullsOut, watch } from '../core/fixtures/held-watch.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
-import { waitFor } from '../core/helpers/procs.js';
 import {
   AT_ONCE_LINE, CHOICE_URI_TEXT, BUTTON_LABELS, openPage, drawn, pressAndWait,
 } from '../core/helpers/choice-page.js';
-import { serve, jobHome, waitingJobs, jobRow, reportsOf } from './choice-home.js';
+import { APP_LS, TOKENS } from './antigravity/helpers.js';
+import { jobHome, waitingJobs, jobRow, reportsOf } from './choice-home.js';
 
 const T = { timeout: 90_000, skip: SKIP };
+const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+const EMPTY_WAIT_MS = 1; // matches connectHome's fakeGoogle emptyWaitMs
+const CLOSE_LIMIT_MS = 200;
+const CALL_LIMIT_MS = 500;
 const OTHER = { codex: 'claude-code', orca: 'claude-code', antigravity: 'codex', copilot: 'codex', 'claude-code': 'codex' };
 const APP = { 'claude-code': 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot', orca: 'Orca', antigravity: 'Antigravity' };
+
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
+function formatRejection(reason) {
+  if (reason instanceof Error) return reason.stack || reason.message;
+  try {
+    return typeof reason === 'string' ? JSON.stringify(reason) : String(reason);
+  } catch {
+    return Object.prototype.toString.call(reason);
+  }
+}
+
+// Awaits shutdown settlement on the held clock and fails by assertion on any
+// rejection (including falsy reasons) while preserving the rejection details
+// (2027-01-01).
+async function assertShutdownFulfilled(clock, promise, what, limitMs) {
+  let settled = false;
+  let rejected = false;
+  let reason;
+  let value;
+  Promise.resolve(promise).then(
+    (v) => {
+      value = v;
+      settled = true;
+    },
+    (r) => {
+      rejected = true;
+      reason = r;
+      settled = true;
+    },
+  );
+  await clock.runDue();
+  await clock.until(() => settled, what, limitMs);
+  if (rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(reason)})`);
+  }
+  return value;
+}
+
+// One tool server of `harness` on `home`, on a held clock installed right
+// before it starts and closed cleanly on that clock when the test ends.
+async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, choice } = {}) {
+  const clock = heldClock(t, now);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
+  const { input, output } = mcpStreams();
+  const rawClient = mcpClient(input, output, { timeoutMs: null });
+  const extra = choice === undefined ? {} : { choice };
+  let server;
+  if (harness === 'orca') {
+    server = await startOrcaToolServer({ home, env: {}, orca: async () => ({ ok: false }), input, output, submitTimeoutMs: 300, ...extra });
+  } else if (harness === 'antigravity') {
+    server = await startAntigravityToolServer({
+      home, env: {}, parentExecutable: APP_LS, input, output, pubsub, tokens, certs,
+      submitTimeoutMs: 300, pollMs: 20, takeoverMs: 600_000, renewMs: 50, leaseRetryMs: 25, ...extra,
+    });
+  } else {
+    server = await startToolServer({ harness, home, input, output, pubsub, tokens, certs, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs: 300, ...extra });
+  }
+  s.onCleanup(async () => {
+    try {
+      const callsBefore = pubsub.calls.length;
+      rawClient.end();
+      await assertShutdownFulfilled(clock, server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
+      await watch(clock, 50, () => {
+        assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
+      });
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
+    }
+  });
+  const init = await clock.finish(rawClient.initialize(), `${harness} initialize`, CLOSE_LIMIT_MS);
+  await clock.runDue();
+  const requestLabel = (method, params) =>
+    method === 'tools/call' && params?.name ? `${harness} tools/call ${params.name}` : `${harness} ${method}`;
+  return {
+    ...rawClient,
+    init,
+    call: (name, args) => clock.finish(rawClient.call(name, args), `${harness} tools/call ${name}`, CALL_LIMIT_MS),
+    request: (method, params, opts) =>
+      clock.finish(rawClient.request(method, params, opts), requestLabel(method, params), CALL_LIMIT_MS),
+  };
+}
 
 // A home where `harness` has jobs from `other` that wait, and its tool server
 // with choice true. `page(id)` does what the app does when the agent calls
@@ -41,15 +188,32 @@ async function standIn(t, harness, bodies) {
   const other = OTHER[harness];
   const h = await jobHome(t, harness, other);
   const jobs = await waitingJobs(h, harness, other, bodies);
-  const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-page`), tokens: h.tokens, choice: true });
+  const client = await serve(t, h.s, h.now(), harness, h.home, { pubsub: h.mail.client(`${harness}-page`), tokens: h.tokens, choice: true });
   const pages = [];
-  t.after(() => {
+  let hostError = null;
+  const checkHost = () => {
+    if (hostError) {
+      const error = hostError;
+      hostError = null;
+      throw error;
+    }
+  };
+  h.s.onCleanup(() => {
     for (const p of pages) p.close();
+    checkHost();
   });
   const readHtml = async () => {
     const reply = await client.request('resources/read', { uri: CHOICE_URI_TEXT });
     assert.equal(reply.error, undefined, JSON.stringify(reply.error));
     return reply.result.contents[0].text;
+  };
+  const callFromPage = async (params) => {
+    try {
+      return await client.request('tools/call', params);
+    } catch (error) {
+      if (error?.code === 'ERR_ASSERTION' && !hostError) hostError = error;
+      throw error;
+    }
   };
   // The agent calls show_choice once for a job; an app that draws the page
   // again gives it the stored input and result of that first call.
@@ -64,7 +228,12 @@ async function standIn(t, harness, bodies) {
       firstResults.set(id, toolResult);
     }
     const html = await readHtml();
-    const p = openPage({ html, call: (params) => client.request('tools/call', params), toolInput: { id }, toolResult, answers });
+    const p = openPage({ html, call: callFromPage, toolInput: { id }, toolResult, answers });
+    const rawSettled = p.settled.bind(p);
+    p.settled = async () => {
+      await rawSettled();
+      checkHost();
+    };
     pages.push(p);
     if (draw) await drawn(p);
     return p;
@@ -132,12 +301,12 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   assert.deepEqual(first.toolCalls('choice_press').map((m) => m.params.arguments), [{ id: one, choice: 'start' }]);
   assert.deepEqual([started.result.structuredContent.state, started.result.structuredContent.start], ['started', 'press']);
   const afterStart = await s.state(one);
-  await waitFor(() => first.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(first.els.buttons.hidden, true, 'the buttons go once started');
   assertDecided(first, afterStart, 'after Start');
   assert.equal(jobRow(h, 'codex', one).start, 'press');
   assert.equal(reportsOf(h, 'codex').length, 1, 'one report');
   assert.deepEqual(
-    h.withStore('codex', (store) => claimAnnouncements(store, { chat, now: Date.now() })),
+    h.withStore('codex', (store) => claimAnnouncements(store, { chat, now: h.now() })),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' },
   );
 
@@ -147,7 +316,7 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   const late = await pressAndWait(old, 'do-not');
   assert.deepEqual(old.toolCalls('choice_press').map((m) => m.params.arguments), [{ id: one, choice: 'do-not' }]);
   assert.deepEqual([late.result.structuredContent.state, late.result.structuredContent.start], ['started', 'press']);
-  await waitFor(() => old.els.buttons.hidden === true, { what: 'the old page to show what holds' });
+  assert.equal(old.els.buttons.hidden, true, 'the old page shows what holds');
   assertDecided(old, await s.state(one), 'old page after its press');
   assert.deepEqual(jobRow(h, 'codex', one), rowBefore, 'the job is as it was');
   assert.equal(h.outbox('codex').filter((r) => r.kind === 'end').length, endsBefore, 'nothing is sent');
@@ -166,7 +335,7 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   assertWaits(second, { state: await s.state(two), other, h, body: 'two', where: 'second job' });
   await pressAndWait(second, 'do-not');
   assert.deepEqual(second.toolCalls('choice_press').map((m) => m.params.arguments), [{ id: two, choice: 'do-not' }]);
-  await waitFor(() => second.els.buttons.hidden === true, { what: 'the buttons to go once refused' });
+  assert.equal(second.els.buttons.hidden, true, 'the buttons go once refused');
   const refused = await s.state(two);
   assert.deepEqual([refused.state, refused.ended], ['ended', 'refused']);
   assertDecided(second, refused, 'after Do not');
@@ -181,7 +350,7 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   assertWaits(third, { state: await s.state(three), other, h, body: 'three', where: 'third job' });
   await pressAndWait(third, 'always');
   assert.deepEqual(third.toolCalls('choice_press').map((m) => m.params.arguments), [{ id: three, choice: 'always' }]);
-  await waitFor(() => third.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(third.els.buttons.hidden, true, 'the buttons go once started');
   const always = await s.state(three);
   assert.deepEqual([always.state, always.start], ['started', 'press']);
   assertDecided(third, always, 'after Always');
@@ -200,7 +369,7 @@ for (const harness of ['orca', 'antigravity', 'copilot']) {
     assertProtocol(p, id, harness);
     assertWaits(p, { state: await s.state(id), other, h, body: 'run the checks', where: harness });
     await pressAndWait(p, 'start');
-    await waitFor(() => p.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+    assert.equal(p.els.buttons.hidden, true, 'the buttons go once started');
     assertDecided(p, await s.state(id), harness);
     assert.equal(jobRow(h, harness, id).start, 'press');
     assert.equal(reportsOf(h, harness).length, 1);
@@ -213,7 +382,6 @@ for (const harness of ['orca', 'antigravity', 'copilot']) {
 // asks for the state again and shows what holds, keeps the reason of a refused
 // press in view, and never leaves buttons shown that cannot be pressed.
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
 const MALFORMED = { result: { content: [{ type: 'text', text: 'this is not JSON' }], isError: false } };
 
 function assertButtonsUsable(p, where) {
@@ -231,9 +399,9 @@ test('codex: a press that the host refuses with a JSON-RPC error records nothing
   const states = p.answered('choice_state').length;
   p.answerNext('choice_press', { error: { code: -32000, message: 'the user cancelled the question of the app' } });
   p.press('start');
-  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the refused press to be answered' });
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
+  await p.settled();
+  assert.equal(p.answered('choice_press').length, 1, 'the refused press was answered');
+  assert.ok(p.answered('choice_state').length > states, 'the page asked for the state again');
   const state = await s.state(id);
   assert.equal(state.state, 'waits', 'set-up: the job still waits');
   const said = p.els.said.textContent;
@@ -246,7 +414,7 @@ test('codex: a press that the host refuses with a JSON-RPC error records nothing
 
   // The buttons work again: Start now counts.
   await pressAndWait(p, 'start');
-  await waitFor(() => p.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(p.els.buttons.hidden, true, 'the buttons go once started');
   assert.equal(jobRow(h, 'codex', id).start, 'press');
 });
 
@@ -257,9 +425,9 @@ test('codex: a press answered with a result that is no error but cannot be read 
   const states = p.answered('choice_state').length;
   p.answerNext('choice_press', MALFORMED);
   p.press('do-not');
-  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
+  await p.settled();
+  assert.equal(p.answered('choice_press').length, 1, 'the press was answered');
+  assert.ok(p.answered('choice_state').length > states, 'the page asked for the state again');
   const state = await s.state(id);
   assert.equal(state.state, 'waits', 'set-up: the host forwarded nothing, the job still waits');
   assertButtonsUsable(p, 'after an unreadable press answer');
@@ -272,8 +440,8 @@ test('codex: a state answer that the page cannot read hides the buttons: at the 
   const { ids: [id] } = s;
   // At the first drawing.
   const first = await s.page(id, { answers: [['choice_state', MALFORMED]], draw: false });
-  await waitFor(() => first.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
-  await settle();
+  await first.settled();
+  assert.ok(first.answered('choice_state').length >= 1, 'the page asked for the state');
   assert.equal(first.els.buttons.hidden, true, 'no buttons for a state the page cannot read');
 
   // After the buttons were shown: a refused press, then an unreadable state.
@@ -283,8 +451,8 @@ test('codex: a state answer that the page cannot read hides the buttons: at the 
   later.answerNext('choice_press', { error: { code: -32000, message: 'no answer in time' } });
   later.answerNext('choice_state', MALFORMED);
   later.press('start');
-  await waitFor(() => later.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
+  await later.settled();
+  assert.ok(later.answered('choice_state').length > states, 'the page asked for the state again');
   assert.equal(later.els.buttons.hidden, true, 'no buttons once the state cannot be read');
 });
 
@@ -347,8 +515,8 @@ function assertRetry(p, where) {
 // A page whose first choice_state gets `answer`, once it was answered.
 async function loadedWith(s, id, answer) {
   const p = await s.page(id, { answers: [['choice_state', answer]], draw: false });
-  await waitFor(() => p.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
-  await settle();
+  await p.settled();
+  assert.ok(p.answered('choice_state').length >= 1, 'the page asked for the state');
   return p;
 }
 
@@ -360,9 +528,9 @@ async function pressWith(p, button, pressAnswer, stateAnswer) {
   p.answerNext('choice_press', pressAnswer);
   if (stateAnswer !== undefined) p.answerNext('choice_state', stateAnswer);
   p.press(button);
-  await waitFor(() => p.answered('choice_press').length > presses, { what: 'the press to be answered' });
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
+  await p.settled();
+  assert.ok(p.answered('choice_press').length > presses, 'the press was answered');
+  assert.ok(p.answered('choice_state').length > states, 'the page asked for the state again');
 }
 
 // Presses Try again, with the state answered by `stateAnswer` (undefined: the
@@ -373,8 +541,8 @@ async function retryWith(p, id, stateAnswer) {
   if (stateAnswer !== undefined) p.answerNext('choice_state', stateAnswer);
   p.press('retry');
   assert.equal(p.els.retry.hidden, true, 'Try again hides itself at the press');
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'Try again to ask for the state again' });
-  await settle();
+  await p.settled();
+  assert.ok(p.answered('choice_state').length > states, 'Try again asked for the state again');
   assert.deepEqual(p.toolCalls('choice_state').at(-1).params.arguments, { id }, 'for the same job');
 }
 
@@ -495,7 +663,7 @@ test('copilot, lost server: Try again after a lost load asks for the state of th
   assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `no advice once the server is back: ${p.els.said.textContent}`);
   // And the buttons work: Start now counts.
   await pressAndWait(p, 'start');
-  await waitFor(() => p.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(p.els.buttons.hidden, true, 'the buttons go once started');
   assert.equal(jobRow(h, 'copilot', id).start, 'press');
 });
 
