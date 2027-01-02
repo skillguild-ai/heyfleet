@@ -253,6 +253,7 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   fs.writeFileSync(preloadFile, CHILD_PRELOAD_SCRIPT);
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
+  const term = terminals(s, { noId: true });
 
   const child = spawn(
     process.execPath,
@@ -280,12 +281,7 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
     open.reject(new Error(`mailroom child closed (code=${code}, signal=${signal}) before sending an open request\nstderr: ${stderr.slice(0, 2000)}`));
     resolve({ code, signal });
   }));
-  const shells = [];
   s.onCleanup(async () => {
-    for (const sh of shells) {
-      if (sh.exitCode === null && sh.signalCode === null) sh.kill('SIGKILL');
-      await sh.exited;
-    }
     if (child.exitCode === null && child.signalCode === null) {
       child.stdin.end();
       child.kill('SIGKILL');
@@ -309,12 +305,8 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   assert.equal(claimed(), true, 'set-up: the mailroom claimed the notice before sending open');
   assert.equal(stderr.includes(made.id), false, `unexpected failure logged before answering open\nstderr: ${stderr.slice(0, 2000)}`);
   // The worker: the command was handed to a terminal, but no id came back.
+  await term.openTerminal(openReq);
   child.stdin.write(JSON.stringify({ id: openReq.id, ok: true }) + '\n');
-  // The terminal runs the command.
-  const sh = spawn('/bin/sh', ['-c', openReq.command], { cwd: openReq.path, env: { PATH: `${fake.dir}:/usr/bin:/bin`, HOME: home }, stdio: 'ignore' });
-  sh.exited = new Promise((r) => sh.once('exit', r));
-  shells.push(sh);
-  await awaitEvent(t, sh.exited);
 
   while (messageState(check, made.id) !== 'read') {
     assert.equal(childClosed, false, `mailroom child closed before the notice read as read\nstderr: ${stderr.slice(0, 2000)}`);
