@@ -567,12 +567,18 @@ async function parseInChild(t, samples, { node = process.execPath } = {}) {
   let stderr = '';
   child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
   child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => child.once('close', (c, sig) => resolve({ code: c, signal: sig })));
+  // A child that cannot start gives 'error' and no 'close' (2027-01-02): that
+  // ends the wait at once, and the assertion below names the error.
+  const exited = new Promise((resolve) => {
+    child.once('error', (error) => resolve({ error }));
+    child.once('close', (c, sig) => resolve({ code: c, signal: sig }));
+  });
   s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await realWithin(exited, OS_LONG, 'child cleanup');
   });
   const done = await realWithin(exited, OS_LONG, 'the child to exit');
+  assert.equal(done.error, undefined, `the child started (${done.error?.code}: ${done.error?.message})`);
   const line = stdout.split('\n').find((l) => l.startsWith('RESULT '));
   assert.ok(line, `the import ran nothing that ended the child first (code ${done.code}, stdout ${JSON.stringify(stdout)}, stderr ${JSON.stringify(stderr)})`);
   assert.ok(!stderr.includes('heyfleet reopen'), `importing bin/reopen.js runs no pass (stderr ${JSON.stringify(stderr)})`);
