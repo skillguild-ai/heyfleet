@@ -39,7 +39,7 @@ import { scratch } from '../../core/helpers/procs.js';
 import { heldClock } from '../../core/fixtures/held-clock.js';
 import {
   KQ_ID, OPS_ID, OWN_S, T0,
-  fakeOrcaBin, listTree,
+  fakeOrcaBin, listTree, sendLineArgs,
   makeBotFolder, orcaStore, holdHome, announcedRows, messageState,
 } from './helpers.js';
 
@@ -215,9 +215,11 @@ function readLine(stream, label) {
   });
 }
 
-// Runs the real /bin/sh -c command in its own process group and exposes the
-// child's exit event so fakeClock wakes deliverMail on shell completion
-// rather than elapsed real time (2027-01-01).
+// Runs each deliverMail send line in a real shell in its own process group,
+// passing its values as positional parameters of a fixed script (helpers
+// sendLineArgs) and refusing any other line, and exposes the child's exit
+// event so fakeClock wakes deliverMail on shell completion rather than
+// elapsed real time (2027-01-02).
 function eventTerminals(t) {
   const opened = [];
   const closed = [];
@@ -252,7 +254,7 @@ function eventTerminals(t) {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', command], {
+      const proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,
@@ -568,7 +570,7 @@ test('closeTerminal never answers after polling timeout: calls closeTerminal, dr
     dir: w.dir,
     openTerminal: async ({ path: cwd, title, command }) => {
       opened.push({ terminalId: 'term-1', path: cwd, title, command });
-      proc = spawn('/bin/sh', ['-c', command], {
+      proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,
@@ -980,7 +982,7 @@ test('command still running at timeoutMs and ending later leaves nothing in dir'
     path: w.botFolder,
     dir: w.dir,
     openTerminal: async ({ path: cwd, command }) => {
-      proc = spawn('/bin/sh', ['-c', command], {
+      proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd, TEST_OK_JSON: OK('msg-late-exit').trim() },
         detached: true,
@@ -1076,7 +1078,7 @@ test('shell starting after timeoutMs never runs the send and leaves nothing in d
   assert.ok(captured && typeof captured.command === 'string', 'set-up: openTerminal captured command');
   assert.deepEqual(listTree(w.dir), [], 'dir is clean at deadline');
 
-  const proc = spawn('/bin/sh', ['-c', captured.command], {
+  const proc = spawn('/bin/sh', sendLineArgs(captured.command), {
     cwd: captured.path,
     env: { PATH: '/usr/bin:/bin', HOME: captured.path },
     stdio: 'ignore',

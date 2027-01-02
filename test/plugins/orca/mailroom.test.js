@@ -15,7 +15,9 @@
 // built by test/core/helpers/messages.js (sealed for identity A, which the
 // home holds) and published into it. The orca CLI is a stand-in for
 // `worktree ps` (helpers fakeOrca) and a fake executable for the send
-// (helpers fakeOrcaBin); openTerminal runs the command with /bin/sh -c.
+// (helpers fakeOrcaBin); openTerminal runs the send line in a real shell, its
+// values as positional parameters of a fixed script (helpers terminals), and
+// refuses any other line (2027-01-02).
 
 process.env.TZ = 'UTC';
 

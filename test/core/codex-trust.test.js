@@ -386,9 +386,10 @@ const codexDeps = (w, extra = {}) => w.deps({ codexTimeoutMs: NO_DEADLINE_MS, ..
 
 async function setUpCodex(t, extra = {}) {
   const w = world(t);
+  const expectedGcloudBytes = fs.readFileSync(path.join(w.bin, 'gcloud')).toString('base64');
   const r = await setupMod.setup({ harness: 'codex', ...w.deps(), ...extra });
   assert.equal(r.ok, true, `setup should succeed: ${JSON.stringify(r.problems)}`);
-  return { w, r };
+  return { w, r, expectedGcloudBytes };
 }
 
 async function cli(w, argv, extra = {}) {
@@ -877,18 +878,190 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
 
   test('grandchild holding stdout open does not keep Node CLI from exiting on trusted answer or timeout', T, async (t) => {
     requireExport('checkCodexHooks');
-    const { w, r: setupRes } = await setUpCodex(t);
+    const { w, r: setupRes, expectedGcloudBytes } = await setUpCodex(t);
     const cliUrl = new URL('../../core/cli.js', import.meta.url).href;
     const runner = path.join(w.s.dir, 'doctor-runner.mjs');
     fs.writeFileSync(
       runner,
       `
 import fs from 'node:fs';
-import { spawn as spawnChild } from 'node:child_process';
+import path from 'node:path';
+import util from 'node:util';
+import { EventEmitter } from 'node:events';
+import childProcess, { spawn as spawnChild } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { main } from ${JSON.stringify(cliUrl)};
 
 const cfg = JSON.parse(process.argv[2]);
 const id = cfg.id;
+const expectedGcloudBytes = Buffer.from(cfg.expectedGcloudBytes, 'base64');
+
+// Answer this world's fake gcloud in-process, matching setup-fakes.js in the
+// parent test process: verify the on-disk fixture bytes, options, cwd and
+// arguments before answering, preserve AnsweredRun and util.promisify.custom,
+// and compute token_expiry from this process's Date.now() so no child clock
+// or child deadline decides the gcloud check (2027-01-02).
+const GCLOUD_NOISE = 'FAKE-GCLOUD-STDERR WARNING ya29.LEAKED-in-stderr-0123456789\\n';
+const GCLOUD_FAILED = 'STDOUT-OF-A-FAILING-RUN ya29.FAKE-access-token-failed\\n';
+const KNOWN_OPTIONS = new Set(['env', 'cwd', 'timeout', 'killSignal', 'windowsHide', 'encoding']);
+
+function gcloudAnswer(args, env, cwd) {
+  let control;
+  try {
+    control = JSON.parse(fs.readFileSync(path.resolve(cwd, env.FAKE_GCLOUD_CONTROL), 'utf8'));
+  } catch {
+    return null;
+  }
+  if (control === null || typeof control !== 'object') return null;
+  try {
+    fs.appendFileSync(path.resolve(cwd, env.FAKE_GCLOUD_LOG), JSON.stringify(args) + '\\n');
+  } catch {
+    return null;
+  }
+  let stdout = '';
+  let stderr = GCLOUD_NOISE;
+  let code;
+  if (args[0] === 'config' && args[1] === 'get-value' && args[2] === 'account') {
+    if (control.account) stdout += control.account + '\\n';
+    else stderr += '(unset)\\n';
+    code = 0;
+  } else if (args[0] === 'config' && args[1] === 'get-value' && args[2] === 'project') {
+    if (control.projectExit) {
+      stdout += GCLOUD_FAILED;
+      code = 1;
+    } else if (control.project) {
+      stdout += control.project + '\\n';
+      code = 0;
+    } else {
+      stderr += '(unset)\\n';
+      code = 0;
+    }
+  } else if (args[0] === 'config' && args[1] === 'config-helper') {
+    const robot = args.some((a) => a.startsWith('--impersonate-service-account='));
+    const fail = control.helper === 'fail' || (robot && control.impersonate === 'fail');
+    if (fail) {
+      stdout += GCLOUD_FAILED;
+      code = 1;
+    } else {
+      stdout += JSON.stringify({
+        configuration: { active_configuration: 'default' },
+        credential: {
+          access_token: 'ya29.FAKE-access-token-' + process.pid + '-abcdefghijklmnop',
+          id_token: 'eyJhbGciOiJSUzI1NiJ9.e30.FAKE-id-sig',
+          token_expiry: new Date(Date.now() + 3600000).toISOString(),
+        },
+      }) + '\\n';
+      code = 0;
+    }
+  } else {
+    stderr += 'fake gcloud: unexpected command\\n';
+    code = 3;
+  }
+  return { code, stdout, stderr };
+}
+
+function knownOptions(options) {
+  if (options === undefined || options === null) return true;
+  if (typeof options !== 'object') return false;
+  if (!Object.keys(options).every((key) => KNOWN_OPTIONS.has(key))) return false;
+  if (![undefined, 'utf8', 'utf-8'].includes(options.encoding)) return false;
+  if (options.cwd !== undefined && options.cwd !== null) {
+    if (typeof options.cwd !== 'string') return false;
+    try {
+      if (!fs.statSync(options.cwd).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function holds(file, bytes) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.readFileSync(file).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+function gcloudRun(file, args, options) {
+  if (typeof file !== 'string' || file !== cfg.gcloudPath) return null;
+  if (!Array.isArray(args) || !args.every((a) => typeof a === 'string' && !a.includes('\\0'))) return null;
+  if (options === undefined || options === null || !knownOptions(options)) return null;
+  const env = options.env;
+  if (env === null || typeof env !== 'object') return null;
+  if (typeof env.FAKE_GCLOUD_LOG !== 'string' || typeof env.FAKE_GCLOUD_CONTROL !== 'string') return null;
+  if (!holds(file, expectedGcloudBytes)) return null;
+  return gcloudAnswer(args, env, typeof options.cwd === 'string' ? options.cwd : process.cwd());
+}
+
+class AnsweredRun extends EventEmitter {
+  pid = undefined;
+  killed = false;
+  exitCode = null;
+  signalCode = null;
+  stdin = null;
+  stdout = null;
+  stderr = null;
+  kill() {
+    return false;
+  }
+  end(code) {
+    this.exitCode = code;
+    this.emit('exit', code, null);
+    this.emit('close', code, null);
+  }
+}
+
+function commandFailed(file, args, { code, stderr }) {
+  const cmd = args.length ? file + ' ' + args.join(' ') : file;
+  return Object.assign(new Error('Command failed: ' + cmd + '\\n' + stderr), { code, killed: false, signal: null, cmd });
+}
+
+function answered(answer, file, args, callback) {
+  const run = new AnsweredRun();
+  run.once('close', () => {
+    if (answer.code === 0) callback(null, answer.stdout, answer.stderr);
+    else callback(commandFailed(file, args, answer), answer.stdout, answer.stderr);
+  });
+  process.nextTick(() => run.end(answer.code));
+  return run;
+}
+
+function answeredPromise(answer, file, args) {
+  const run = new AnsweredRun();
+  const promise = new Promise((resolve, reject) => {
+    run.once('close', () => {
+      const { stdout, stderr } = answer;
+      if (answer.code === 0) resolve({ stdout, stderr });
+      else reject(Object.assign(commandFailed(file, args, answer), { stdout, stderr }));
+    });
+  });
+  promise.child = run;
+  process.nextTick(() => run.end(answer.code));
+  return promise;
+}
+
+const realExecFile = childProcess.execFile;
+const realCustom = realExecFile[util.promisify.custom];
+function execFile(file, args, options, callback) {
+  const cb = typeof options === 'function' ? options : callback;
+  const opts = typeof options === 'function' ? undefined : options;
+  const answer = typeof cb === 'function' ? gcloudRun(file, args, opts) : null;
+  if (answer) return answered(answer, file, args, cb);
+  return Reflect.apply(realExecFile, this, arguments);
+}
+if (typeof realCustom === 'function') {
+  execFile[util.promisify.custom] = function (file, args, options) {
+    const answer = gcloudRun(file, args, options);
+    if (answer) return answeredPromise(answer, file, args);
+    return Reflect.apply(realCustom, this, arguments);
+  };
+}
+childProcess.execFile = execFile;
+syncBuiltinESMExports();
 
 // The real child with no timer, as in firedDeadlineSpawn: with cfg.fireOnReady
 // the deadline fires once the fake codex is set up, else never.
@@ -991,6 +1164,8 @@ process.exitCode = code;
             id: setupRes.id,
             home: w.home,
             env: w.env,
+            gcloudPath: path.join(w.bin, 'gcloud'),
+            expectedGcloudBytes,
             codexFile: fake.file,
             codexTimeoutMs,
             fireOnReady,
