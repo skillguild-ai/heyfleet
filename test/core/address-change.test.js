@@ -884,9 +884,33 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
     return promise;
   };
   const lookupNodeVersion = (file, args, options) => {
-    if (typeof file !== 'string' || !Array.isArray(args) || args.length !== 1 || args[0] !== '--version') return undefined;
-    const base = options && typeof options === 'object' && typeof options.cwd === 'string' ? options.cwd : process.cwd();
-    return nodeVersions.get(path.resolve(base, file));
+    if (typeof file !== 'string' || file.length === 0 || file.includes('\0')) return undefined;
+    if (!Array.isArray(args) || args.length !== 1 || args[0] !== '--version') return undefined;
+    if (file.endsWith('/') || file.endsWith('\\') || file.endsWith(path.sep)) return undefined;
+    if (!file.includes('/') && !file.includes('\\') && !file.includes(path.sep)) return undefined;
+    if (options !== undefined && options !== null && typeof options !== 'object') return undefined;
+    if (options?.shell) return undefined;
+    const hasOpts = options && typeof options === 'object';
+    if (hasOpts && options.cwd !== undefined && options.cwd !== null) {
+      if (typeof options.cwd !== 'string') return undefined;
+      try {
+        if (!fs.statSync(options.cwd).isDirectory()) return undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const base = hasOpts && typeof options.cwd === 'string' ? options.cwd : process.cwd();
+    const entry = nodeVersions.get(path.resolve(base, file));
+    if (!entry) return undefined;
+    const targetPath = path.isAbsolute(file) ? file : path.join(base, file);
+    try {
+      if (!fs.statSync(targetPath).isFile()) return undefined;
+      fs.accessSync(targetPath, fs.constants.X_OK);
+      if (!fs.readFileSync(targetPath).equals(entry.content)) return undefined;
+    } catch {
+      return undefined;
+    }
+    return entry.version;
   };
   before(() => {
     realExecFile = childProcess.execFile;
@@ -911,6 +935,12 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
         process.nextTick(callback, null, `${version}\n`, '');
         return undefined;
       }
+      if (!Array.isArray(args) && options === undefined && callback === undefined) {
+        if (args === undefined || args === null || typeof args === 'object') {
+          return track(realExecFile.call(this, file, [], { ...args, timeout: 0 }));
+        }
+        return track(Reflect.apply(realExecFile, this, arguments));
+      }
       return track(realExecFile.call(this, file, args, { ...options, timeout: 0 }, callback));
     }
     if (typeof realCustom === 'function') {
@@ -924,7 +954,10 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
           }
           return trackPromise(realCustom.call(this, file, args, { ...options, timeout: 0 }));
         }
-        return trackPromise(realCustom.call(this, file, [], { ...args, timeout: 0 }));
+        if (args === undefined || args === null || typeof args === 'object') {
+          return trackPromise(realCustom.call(this, file, [], { ...args, timeout: 0 }));
+        }
+        return trackPromise(Reflect.apply(realCustom, this, arguments));
       };
     }
     childProcess.execFile = wrappedExecFile;
@@ -1009,7 +1042,7 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
         const w = world(st);
         const node26 = w.fakeNode('node26', 'v26.11.1');
         const node26File = path.resolve(node26, 'node');
-        nodeVersions.set(node26File, 'v26.11.1');
+        nodeVersions.set(node26File, { version: 'v26.11.1', content: Buffer.from('#!/bin/sh\necho v26.11.1\n') });
         st.after(() => nodeVersions.delete(node26File));
         const envWithNode = { ...w.env, PATH: `${w.bin}:${node26}` };
         const first = await setup({ harness, ...w.deps({ env: envWithNode }) });
