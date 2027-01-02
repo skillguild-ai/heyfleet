@@ -8,8 +8,10 @@
 // - orcaHome: a home set up for harness orca with identity A (so notices built
 //   by test/core/helpers/messages.js are sealed for it), B and C friends, and
 //   notices seeded through receiveBatch (the real path).
-// - fakeOrcaBin: a fake `orca` executable (a shell script) that records its
-//   argv and the body file, and prints a chosen stdout/stderr/exit code.
+// - fakeOrcaBin: a fake `orca` executable (a fixed shell script) that records
+//   its argv and the body file, and prints a chosen stdout/stderr/exit code.
+// - sendLineArgs: the /bin/sh arguments that run the send line of deliverMail,
+//   for a test that starts that shell with spawn options of its own.
 // - terminals: an openTerminal/closeTerminal pair that runs the send line of
 //   deliverMail in its own process group, so the real command runs; it
 //   refuses any other command line.
@@ -244,6 +246,27 @@ export const noticeRows = (store) =>
 
 // ------------------------------------------------------------ a fake orca executable
 
+// The fake orca. The script is the same for every test and holds no test
+// value: it finds the folder rec beside itself through $0, as the product
+// decides its arguments and its environment (2027-01-02).
+const FAKE_ORCA_SH = [
+  '#!/bin/sh',
+  'rec="${0%/*}/rec"',
+  'IFS= read -r code < "$rec/code"',
+  ': > "$rec/argv.part"',
+  'prev=""',
+  'for a in "$@"; do',
+  '  printf \'%s\\n\' "$a" >> "$rec/argv.part"',
+  '  if [ "$prev" = "--body-file" ]; then cat "$a" > "$rec/body" 2>/dev/null; fi',
+  '  prev="$a"',
+  'done',
+  'mv "$rec/argv.part" "$rec/argv"',
+  'cat "$rec/stdout"',
+  'cat "$rec/stderr" >&2',
+  'exit "$code"',
+  '',
+].join('\n');
+
 // A shell script standing in for the orca CLI. It writes each argument on its
 // own line to <rec>/argv, copies the file after --body-file to <rec>/body, then
 // prints <rec>/stdout to standard output and <rec>/stderr to standard error
@@ -254,26 +277,9 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0 } = {}) {
   fs.mkdirSync(rec, { recursive: true });
   fs.writeFileSync(path.join(rec, 'stdout'), stdout);
   fs.writeFileSync(path.join(rec, 'stderr'), stderr);
+  fs.writeFileSync(path.join(rec, 'code'), `${code}\n`);
   const bin = path.join(dir, 'orca');
-  fs.writeFileSync(
-    bin,
-    [
-      '#!/bin/sh',
-      `rec='${rec}'`,
-      ': > "$rec/argv.part"',
-      'prev=""',
-      'for a in "$@"; do',
-      '  printf \'%s\\n\' "$a" >> "$rec/argv.part"',
-      '  if [ "$prev" = "--body-file" ]; then cat "$a" > "$rec/body" 2>/dev/null; fi',
-      '  prev="$a"',
-      'done',
-      'mv "$rec/argv.part" "$rec/argv"',
-      'cat "$rec/stdout"',
-      'cat "$rec/stderr" >&2',
-      `exit ${code}`,
-      '',
-    ].join('\n'),
-  );
+  fs.writeFileSync(bin, FAKE_ORCA_SH);
   fs.chmodSync(bin, 0o755);
   return {
     bin,
@@ -317,6 +323,19 @@ function sendLineValues(command) {
   return null;
 }
 
+// The /bin/sh arguments that run SEND_SCRIPT with the values of a send line.
+const scriptArgs = ({ orca, bot, chat, run }) => ['-c', SEND_SCRIPT, 'sh', orca, bot, chat, run];
+
+// The /bin/sh arguments that run the send line `command`, for a test that
+// starts that shell with spawn options of its own. Any other command line
+// fails an assertion, so a test that is handed one neither runs it nor quietly
+// runs nothing (2027-01-02).
+export function sendLineArgs(command) {
+  const line = sendLineValues(command);
+  assert.ok(line, `sendLineArgs refuses a command line that is not the send line of deliverMail: ${JSON.stringify(command)}`);
+  return scriptArgs(line);
+}
+
 // openTerminal runs the send line of deliverMail (SEND_LINE) in the given
 // folder, in a process group of its own; closeTerminal kills that group and
 // waits for the shell to end. Every terminal opened is recorded; every
@@ -357,7 +376,7 @@ export function terminals(t, { fail = false, noId = false } = {}) {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', SEND_SCRIPT, 'sh', line.orca, line.bot, line.chat, line.run], {
+      const proc = spawn('/bin/sh', scriptArgs(line), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,

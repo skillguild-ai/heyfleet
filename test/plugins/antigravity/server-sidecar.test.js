@@ -565,10 +565,12 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
 
 // ============================================================ Setup CLI output (core/cli.js)
 
-// Setup runs the fake node and gcloud under deadlines of real time (10 s and
-// 30 s), which a loaded machine can pass. This case is not about a deadline, so
-// none is set; a child that hangs is stopped by the case's safety limit and
-// killed afterwards. Gives a function that says how many children were started.
+// Setup asks for the fake node and gcloud with deadlines of real time (10 s and
+// 30 s). The world answers both in this process (setup-fakes.js), so no child
+// starts. A run that reaches a real child after all gets no deadline, as this
+// case is not about one: a hang is stopped by the case's safety limit, and the
+// child is killed afterwards. Gives a function that says how many runs setup
+// asked for (2027-01-02).
 function noChildDeadline(t, s) {
   const { execFile } = childProcess;
   const running = new Set();

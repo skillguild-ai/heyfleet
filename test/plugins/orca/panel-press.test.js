@@ -486,7 +486,17 @@ test('panelChange: with the switch on, copy still works and an unknown action is
 // ------------------------------------------------------------ bin/panel.js
 
 test('bin/panel.js answerRequest: change open passes to panelChange with the default switch (on since 2026-12-26): kq/home is opened once', T, async (t) => {
-  const { seam, home } = await world(t);
+  // The panel reads Date.now: held inside the hour for which the waiting
+  // notice of the world lives (2027-01-02).
+  t.mock.timers.enable({ apis: ['Date'], now: CLOCK() });
+  const { s, seam, home } = await world(t);
+  // Only a failed run closes what the code under test left open, before the
+  // folder goes: on a passing run a missing close stays visible (2027-01-02).
+  const used = sqliteInUse(t);
+  let passed = false;
+  s.onCleanup(() => {
+    if (!passed) for (const db of used) if (db.isOpen) db.close();
+  });
   const { answerRequest } = await loadBin();
   const out = await answerRequest({ op: 'change', input: { action: 'open', mailbox: 'kq/home' } }, { home, orca: seam.orca });
   assert.equal(out.status, 'opened', out.text);
@@ -494,8 +504,10 @@ test('bin/panel.js answerRequest: change open passes to panelChange with the def
   assert.equal(out.state?.setup, true);
   assert.equal(byPair(out.state.mailboxes, 'kq', 'home').press, true, 'kq/home: press true');
   assert.equal(byPair(out.state.mailboxes, 'main', 'home').press, false, 'main/home, held by no chat: press false');
+  assert.equal(byPair(out.state.mailboxes, 'qa', 'review')?.press, false, 'qa/review, held by no chat: press false');
   assert.deepEqual(seam.opens, [openArgs(HOME_S, KQ_ID)]);
   noHomeKey(seam.calls);
+  passed = true;
 });
 
 // Every SQLite handle used from here to the end of test t (2027-01-02).
