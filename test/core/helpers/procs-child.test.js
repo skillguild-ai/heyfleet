@@ -8,7 +8,10 @@
 //
 // Reading taken: "no timer" is checked two ways. No setTimeout is called for
 // a wait, and with this process's timers on a clock of the test's own, a wait
-// is still pending after that clock has moved a whole day.
+// is still pending after that clock has moved a whole day. "At once" is
+// checked without a clock: once child.exited has resolved, a few turns of the
+// event loop later, each wait has ended. So a helper that leaves a wait
+// pending fails on an assertion, and never hangs the test.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,8 +48,10 @@ test('a child that exits rejects its pending requests and clears their timers', 
   setSpy.mock.restore();
 
   assert.equal(child.kill('SIGKILL'), true);
-  await Promise.all([first.done, second.done]);
+  await child.exited;
+  await turns();
   for (const [name, w] of [['first', first], ['second', second]]) {
+    assert.equal(w.settled, true, `the ${name} request has ended once the child has exited`);
     assert.equal(w.ok, false, `the ${name} request rejects when the child exits`);
     assert.match(w.error.message, /child exited/, `the ${name} request says that the child exited`);
     assert.match(w.error.message, /signal SIGKILL/, `the ${name} request names how the child ended`);
@@ -69,7 +74,10 @@ test('no timer ends a wait: after a whole day on the test\'s clock a request and
   assert.equal(opened.mode, 'wal');
 
   assert.equal(child.kill('SIGKILL'), true);
-  await Promise.all([reply.done, message.done]);
+  await child.exited;
+  await turns();
+  assert.equal(reply.settled, true, 'the request has ended once the child has exited');
+  assert.equal(message.settled, true, 'the wait for a message has ended once the child has exited');
   assert.equal(reply.ok, false, 'the request rejects once the child has exited');
   assert.match(reply.error.message, /child exited/);
   assert.equal(message.ok, false, 'the wait for a message rejects once the child has exited');
@@ -92,6 +100,12 @@ test('a child that exits rejects its pending waits for a message at once, with i
     assert.match(w.error.message, /child exited \(code 1, signal null\)/, `the ${name} wait names the exit code`);
     assert.match(w.error.message, /TypeError/, `the ${name} wait carries the child's standard error`);
   }
-  await assert.rejects(child.waitMessage('later'), /child exited \(code 1, signal null\)[\s\S]*TypeError/, 'a wait for a message after the exit');
-  await assert.rejects(child.request('open', { file: path.join(s.dir, 'late.db') }), /child exited \(code 1, signal null\)[\s\S]*TypeError/, 'a request after the exit');
+  const laterWait = watch(child.waitMessage('later'));
+  const laterRequest = watch(child.request('open', { file: path.join(s.dir, 'late.db') }));
+  await turns();
+  for (const [name, w] of [['a wait for a message after the exit', laterWait], ['a request after the exit', laterRequest]]) {
+    assert.equal(w.settled, true, `${name} ends at once`);
+    assert.equal(w.ok, false, `${name} rejects`);
+    assert.match(w.error.message, /child exited \(code 1, signal null\)[\s\S]*TypeError/, `${name} names the exit and the standard error`);
+  }
 });
