@@ -397,10 +397,18 @@ test('Damaged settings: the item says so within a few starts, the log has one li
         realChildren.push({ child, closed });
         return child;
       }
+      // Use the injected abort signal for simulated SIGTERM and keep stdin open
+      // through normal shutdown so channel.whenClosed does not invoke and
+      // discard a second running.stop() call (2027-01-02).
+      const stopSignal = new AbortController();
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: 40175, exitCode: null, signalCode: null,
-        kill: () => {
-          child.stdin.end();
+        kill(sig = 'SIGTERM') {
+          if (sig === 'SIGTERM') {
+            stopSignal.abort();
+          } else {
+            child.stdin.end();
+          }
           return true;
         },
       });
@@ -410,12 +418,13 @@ test('Damaged settings: the item says so within a few starts, the log has one li
         child.emit('exit', code, null);
         child.emit('close', code, null);
       };
-      const run = { child, done: null, settled: false, rejected: false, reason: undefined, endedAt: null };
+      const run = { child, stopSignal, done: null, settled: false, rejected: false, reason: undefined, endedAt: null };
       let mainPromise;
       try {
         mainPromise = main({
           home: w.home, input: child.stdin, output: child.stdout, orca: fakeOrca().orca, orcaBin: '/nonexistent/orca', tokens: NO_TOKENS, certs,
           makePubSub: () => w.google.client('orca'),
+          signal: stopSignal.signal,
         });
       } catch (reason) {
         mainPromise = Promise.reject(reason);
@@ -457,8 +466,8 @@ test('Damaged settings: the item says so within a few starts, the log has one li
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
         await realWithin(closed, OS_LONG, 'damaged mailroom child cleanup').catch(() => {});
       }
-      for (const { child, done } of inProcessRuns) {
-        if (child.exitCode === null && child.signalCode === null) child.stdin.end();
+      for (const { child, done, stopSignal } of inProcessRuns) {
+        if (child.exitCode === null && child.signalCode === null) stopSignal.abort();
         await clock.runDue(() => done, 'in-process mailroom cleanup').catch(() => {});
       }
       w.dbTracker.closeOpen();
