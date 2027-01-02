@@ -19,8 +19,14 @@
 // in an Antigravity chat is a rare known limit, decided 2027-01-02).
 // A refusal changes nothing: the job still waits, no report is written, the
 // sender's setting for jobs stays, and nothing is queued to be sent. tools/list
-// and show_choice stay as they are in every chat. The check gives the chat no
-// identity: it never asks `orca bot chats`, so no mailbox is made by it.
+// stays as it is in every chat. The check gives the chat no identity: it never
+// asks `orca bot chats`, so no mailbox is made by it.
+// show_choice stays listed in every chat, but since 2027-01-02 it shows no
+// choice in such a chat: the maintainer decided that a chat whose agent Orca
+// draws no page for counts as an app that does not draw the choice, so
+// show_choice there answers `no choice: ...` and tells the agent to ask in
+// words (the full checks, and those of inbox, are in
+// choice-words-by-agent.test.js).
 //
 // Written from the requirement and the public interface, not from the code:
 // spec chat-views "The choice in the chat that got a job" (a press does what
@@ -326,7 +332,10 @@ test('tools/list is the same in an Antigravity, a gemini and a Claude chat and w
   assert.deepEqual(lists['no chat id'], lists.claude, 'the same list with no chat id');
 });
 
-test('show_choice in an Antigravity chat is not refused: it answers as in a Claude chat', T, async (t) => {
+// Changed on 2027-01-02, from "show_choice in an Antigravity chat is not
+// refused: it answers as in a Claude chat": the maintainer decided that such a
+// chat asks in words, so show_choice there shows no choice.
+test('show_choice in an Antigravity chat shows no choice: it answers no choice and to ask in words, while a Claude chat beside it shows the choice', T, async (t) => {
   const w = await jobsWorld(t, ['the same job', 'the same job']);
   const [here, there] = w.ids;
   const agy = await orcaServer(t, w, { env: { ORCA_AGENT_SESSION_ID: HOME_S }, ps: ownChatListing(w, HOME_S, 'antigravity') });
@@ -334,11 +343,15 @@ test('show_choice in an Antigravity chat is not refused: it answers as in a Clau
 
   const shown = await callTool(agy, 'show_choice', { id: here });
   const text = textOf(shown);
-  assert.notEqual(shown.isError, true, text);
-  assert.ok(!text.startsWith('refused: '), `show_choice is not refused: ${text}`);
+  assert.equal(shown.isError, true, `show_choice shows no choice: ${text}`);
+  assert.ok(text.startsWith('no choice: '), `the text starts with "no choice: ": ${text}`);
+  assert.match(text, /\bin words\b/i, `it tells the agent to ask the user in words: ${text}`);
+  assert.doesNotMatch(text, /\bbelow\b/i, `it points to no choice below the call: ${text}`);
+  assert.doesNotMatch(text, /\block|\bprotect/i, `it calls the choice no lock and no protection: ${text}`);
   assert.deepEqual(shown.structuredContent, { id: here }, text);
   const inClaude = await callTool(claude, 'show_choice', { id: there });
-  assert.equal(text.replaceAll(here, '<id>'), textOf(inClaude).replaceAll(there, '<id>'), 'the same answer as in a Claude chat');
+  assert.notEqual(inClaude.isError, true, textOf(inClaude));
+  assert.match(textOf(inClaude), /\bshown to your user below this call\b/, `the Claude chat shows the choice: ${textOf(inClaude)}`);
   assertWaits(w, here, 'after show_choice');
 });
 

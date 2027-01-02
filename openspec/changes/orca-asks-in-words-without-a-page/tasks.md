@@ -4,8 +4,8 @@
 
 ## 2. Independent tests (red first)
 
-- [ ] 2.1 A separate test author writes the tests from the spec and the public interface, with no real time: `inbox` and `show_choice` in Orca chats of Antigravity and of another agent, of Claude Code and Codex, and with no clear answer from Orca; a yes and a no in words after that; `choice_state` and `choice_press` still refused; the list of tools unchanged; the worst-case size of the words line in Orca
-- [ ] 2.2 Run them and read the red failures before the code goes in
+- [x] 2.1 A separate test author writes the tests from the spec and the public interface, with no real time: `inbox` and `show_choice` in Orca chats of Antigravity and of another agent, of Claude Code and Codex, and with no clear answer from Orca; a yes and a no in words after that; `choice_state` and `choice_press` still refused; the list of tools unchanged; the worst-case size of the words line in Orca
+- [x] 2.2 Run them and read the red failures before the code goes in
 
 ## 3. Implementation, build and checks
 
