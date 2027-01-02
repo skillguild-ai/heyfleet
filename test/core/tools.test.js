@@ -32,12 +32,17 @@
 // (a Lease and runOutbox with a handler written here)
 // plays the mailroom; with no holder, the wait runs out.
 // Notices reach the store through core/receive.js.
+// Since 2027-01-01 every test runs on a clock that only the test moves: the
+// holder runs when the tools kick it, and a wait that runs out ends at
+// submitTimeoutMs of the test's clock, not 1 ms before. No real time decides
+// a result.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { createTools, wrapNotice } from '../../core/tools.js';
 import { createPublisher } from '../../core/publisher.js';
 import { addFriend, removeFriend, isFriend, getFriend } from '../../core/friends.js';
@@ -46,7 +51,7 @@ import { claimAnnouncements, listUnread } from '../../core/notices.js';
 import * as receive from '../../core/receive.js';
 import { open } from '../../core/seal.js';
 import { decodeSigned } from '../../core/wire.js';
-import { sleep } from './helpers/procs.js';
+import { heldClock } from './fixtures/held-clock.js';
 import { inboxAll } from './helpers/read-all.js';
 import { LAST, LAST_MAIL, CLOSE, CLOSE_PREFIX, waitingLine, asAsk } from './helpers/answers.js';
 import {
@@ -92,12 +97,26 @@ const record = (value) => {
   return value;
 };
 
+// How often the wait of send and add looks at its row, on the test's clock.
+const POLL_MS = 10;
+
 // A's store and its tools. No lease is taken unless `acquire` (for receive).
 // Each tool is called as tool(args, { chat }); `logs` keeps what log() got.
+// Date, setTimeout and setInterval, and the promise sleep of the outbox's wait,
+// are on a clock that only the test moves (fixtures/held-clock.js), set before
+// any lease is taken (2027-01-01). `tools` gives a tool's answer, which must
+// come within POLL_MS of that clock: at once, or at the wait's next look after
+// the mailroom wrote the result. One that comes later, or never, fails as an
+// assertion. `started` gives the call itself, for a test that moves the clock
+// on its own. kick() is recorded in `kicks` and runs every mailroom of the
+// test (mailroom(), holder()), which runs at no other time.
 function home(t, { acquire = false, robot = null, ...over } = {}) {
-  const ctx = setup(t, { prefix: 'issue43-tools-', acquire });
+  const ctx = setup(t, { prefix: 'issue43-tools-', acquire: false });
+  const clock = heldClock(t, NOW);
+  if (acquire) assert.equal(ctx.lease.tryAcquire(), true, 'the test lease is taken');
   const kicks = [];
   const logs = [];
+  const holders = [];
   const raw = createTools({
     store: ctx.store,
     identity: A,
@@ -105,19 +124,48 @@ function home(t, { acquire = false, robot = null, ...over } = {}) {
     account: ACCOUNT_A,
     robot,
     submitTimeoutMs: 3000,
-    pollMs: 10,
-    kick: () => kicks.push(Date.now()),
+    pollMs: POLL_MS,
+    kick: () => {
+      kicks.push(Date.now());
+      for (const h of holders) h.kick();
+    },
     clock: () => NOW,
     log: (line) => logs.push(line),
     ...over,
   });
-  const tools = {
-    whoami: async (a, c) => record(await raw.whoami(a, c)),
-    send: async (a, c) => record(await raw.send(a, c)),
-    inbox: async (a, c) => record(await raw.inbox(a, c)),
-    friends: async (a, c) => record(await raw.friends(a, c)),
-  };
-  return { ...ctx, tools, kicks, logs };
+  const names = ['whoami', 'send', 'inbox', 'friends'];
+  const started = Object.fromEntries(names.map((name) => [name, (a, c) => raw[name](a, c).then(record)]));
+  const tools = Object.fromEntries(
+    names.map((name) => [name, (a, c) => clock.finish(started[name](a, c), `${name} ${(JSON.stringify(a) ?? '').slice(0, 80)}`, POLL_MS)]),
+  );
+  return { ...ctx, clock, tools, started, kicks, logs, holders };
+}
+
+// The answer of a call that waits out `ms` of the test's clock: none at
+// ms - 1, and there at ms (2027-01-01). A wait that ended early has answered
+// by ms - 1, where `meanwhile` also runs; one that ends late, or never, has
+// not answered at ms.
+async function answerAt(ctx, call, ms, what, meanwhile = () => {}) {
+  let answered = false;
+  let out;
+  let failure = null;
+  call.then((value) => { answered = true; out = value; }, (error) => { answered = true; failure = error; });
+  await ctx.clock.advance(ms - 1);
+  assert.ifError(failure);
+  assert.equal(answered, false, `${what}: no answer before ${ms} ms of the test's clock`);
+  meanwhile();
+  await ctx.clock.advance(1);
+  assert.ifError(failure);
+  assert.equal(answered, true, `${what}: the answer at ${ms} ms of the test's clock`);
+  return out;
+}
+
+// A fake mailroom on A's store with no interval: it handles rows when the
+// tools kick it, so no timer decides when a row is handled (2027-01-01).
+function mailroom(ctx, handler) {
+  const h = fakeHolder(ctx.s, ctx.store, handler, { everyMs: null });
+  ctx.holders.push(h);
+  return h;
 }
 
 // The chat `chat` takes (bot, name) through core/chats.js.
@@ -135,7 +183,7 @@ async function identityOf(store, chat) {
 // 'add' rows add the friend when the card is stored; other rows are closed.
 function holder(ctx, { notice: onNotice = (row) => ({ status: 'published', messageId: row.payload.messageId }) } = {}) {
   let seen = 0;
-  const h = fakeHolder(ctx.s, ctx.store, async (row) => {
+  const h = mailroom(ctx, async (row) => {
     if (row.kind === 'notice') {
       seen += 1;
       return onNotice(row, seen);
@@ -297,20 +345,21 @@ test('whoami with a bad bot or chat name is refused and sets nothing', T, async 
 
 // Two chats at once, each call gets its own identity.
 test('two chats at once: each whoami sets its own chat, and each later call gets its own identity', T, async (t) => {
-  const { store, tools } = home(t);
-  const [one, two] = await Promise.all([
-    tools.whoami({ bot: 'kq' }, { chat: C1 }),
-    tools.whoami({ bot: 'qa', chat: 'review' }, { chat: C2 }),
-  ]);
+  const { store, started, clock } = home(t);
+  // Both calls at once, on one clock (2027-01-01).
+  const [one, two] = await clock.finish(Promise.all([
+    started.whoami({ bot: 'kq' }, { chat: C1 }),
+    started.whoami({ bot: 'qa', chat: 'review' }, { chat: C2 }),
+  ]), 'both whoami answer', POLL_MS);
   assert.equal(one.status, 'set');
   assert.equal(two.status, 'set');
   assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'home' });
   assert.deepEqual(await identityOf(store, C2), { bot: 'qa', name: 'review' });
-  const [a1, a2, a3] = await Promise.all([
-    tools.whoami({}, { chat: C1 }),
-    tools.whoami({}, { chat: C2 }),
-    tools.whoami({}, { chat: C3 }),
-  ]);
+  const [a1, a2, a3] = await clock.finish(Promise.all([
+    started.whoami({}, { chat: C1 }),
+    started.whoami({}, { chat: C2 }),
+    started.whoami({}, { chat: C3 }),
+  ]), 'the three whoami answer', POLL_MS);
   assert.equal(a1.address, `${ADDRESS_A}/kq/home`);
   assert.equal(a2.address, `${ADDRESS_A}/qa/review`);
   assert.equal(a3.identity, null);
@@ -570,10 +619,11 @@ test('two chats send at once: each notice carries its own chat\'s bot and reply-
   holder(ctx);
   await hold(ctx.store, C1, 'kq');
   await hold(ctx.store, C2, 'qa', 'review');
-  const [one, two] = await Promise.all([
-    ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'from kq' }, { chat: C1 }),
-    ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'from qa' }, { chat: C2 }),
-  ]);
+  // Both sends at once, on one clock (2027-01-01).
+  const [one, two] = await ctx.clock.finish(Promise.all([
+    ctx.started.send({ to: 'owner/mac-b/codex/kq', body: 'from kq' }, { chat: C1 }),
+    ctx.started.send({ to: 'owner/mac-b/codex/kq', body: 'from qa' }, { chat: C2 }),
+  ]), 'both sends answer', POLL_MS);
   assert.equal(one.status, 'published');
   assert.equal(two.status, 'published');
   const byBody = Object.fromEntries(noticeRows(ctx.store).map((r) => [r.payload.body, r.payload]));
@@ -690,7 +740,7 @@ test('a row that send queues gives the same byte to a mailroom of 0.2.x, which r
   befriendOn(ctx.store, A, B);
   const published = [];
   let handler;
-  const h = fakeHolder(ctx.s, ctx.store, (row) => handler(row));
+  const h = mailroom(ctx, (row) => handler(row));
   handler = createPublisher({
     lease: h.lease,
     identity: A,
@@ -774,10 +824,11 @@ test('send: an unknown outcome tells how to retry with the same id', T, async (t
 test('send with no mailroom: still waiting for the mailroom after submitTimeoutMs, and the row stays queued', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 300 });
   befriendOn(ctx.store, A, B);
-  const start = Date.now();
-  const out = await ctx.tools.send(sendArgs(), { chat: null });
-  const took = Date.now() - start;
-  assert.ok(took >= 250 && took < 3000, `waited about submitTimeoutMs (${took} ms)`);
+  // It waits exactly submitTimeoutMs of the test's clock (2027-01-01).
+  const out = await answerAt(ctx, ctx.started.send(sendArgs(), { chat: null }), 300, 'send with no mailroom', () => {
+    assert.deepEqual(noticeRows(ctx.store).map((r) => r.status), ['pending'], 'the row is queued while the send waits');
+    assert.ok(ctx.kicks.length >= 1, 'the send kicked the mailroom');
+  });
   assert.equal(out.status, 'unknown');
   assert.equal(out.reason, 'still waiting for the mailroom');
   assert.match(out.messageId, HEX32);
@@ -807,7 +858,9 @@ test('send retry of a row still pending waits on that row and queues nothing new
   const ctx = home(t, { submitTimeoutMs: 500 });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'kq-a');
-  const first = await ctx.tools.send(sendArgs(), { chat: C1 });
+  const first = await answerAt(ctx, ctx.started.send(sendArgs(), { chat: C1 }), 500, 'the first send, with no mailroom', () => {
+    assert.deepEqual(noticeRows(ctx.store).map((r) => r.status), ['pending'], 'the row is queued while the send waits');
+  });
   assert.equal(first.reason, 'still waiting for the mailroom');
   holder(ctx);
   // Other arguments are ignored with retry, even invalid ones.
@@ -867,7 +920,7 @@ for (const [what, fyi, firstResult] of [
 // set up: inbox shows the addressee).
 
 async function deliver(ctx, messages, now = NOW) {
-  const out = await receive.receiveBatch({
+  const out = await ctx.clock.finish(receive.receiveBatch({
     lease: ctx.lease,
     pubsub: fakePubSub(),
     subscription: `inbox-${idText(A.id)}`,
@@ -875,7 +928,7 @@ async function deliver(ctx, messages, now = NOW) {
     batch: messages.map((m) => m.pulled),
     now,
     certs,
-  });
+  }), 'set-up: the notices are stored', POLL_MS);
   for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
 }
 
@@ -1056,7 +1109,12 @@ test('two chats of one bot read at once: each gets the notices routed to it', T,
   await hold(ctx.store, C1, 'kq');
   await hold(ctx.store, C2, 'kq', 'review');
   await deliver(ctx, [notice({ n: 1 }), notice({ n: 2, toChat: 'review' })]);
-  const [home1, review] = await Promise.all([ctx.tools.inbox({}, { chat: C1 }), ctx.tools.inbox({}, { chat: C2 })]);
+  // Both reads at once, on one clock (2027-01-01).
+  const [home1, review] = await ctx.clock.finish(
+    Promise.all([ctx.started.inbox({}, { chat: C1 }), ctx.started.inbox({}, { chat: C2 })]),
+    'both reads answer',
+    POLL_MS,
+  );
   assert.deepEqual(home1.notices.map((n) => n.messageId), [hex(mid(1))]);
   assert.deepEqual(review.notices.map((n) => n.messageId), [hex(mid(2))]);
 });
@@ -1121,7 +1179,10 @@ test('friends list: friends and added peers with their cards, adds waiting for a
   removeFriend(ctx.store, { peerId: F.id, now: NOW }); // removed: not listed
   const waiting = await ctx.tools.friends({ action: 'add', code: codeOf(E) }); // no card: kept
   assert.equal(waiting.status, 'waiting-for-card');
-  const queued = await ctx.tools.friends({ action: 'add', code: codeOf(C) }); // an add row for a listed peer
+  // An add row for a listed peer: no mailroom, so it waits out submitTimeoutMs (2027-01-01).
+  const queued = await answerAt(ctx, ctx.started.friends({ action: 'add', code: codeOf(C) }), 150, 'add with no mailroom', () => {
+    assert.deepEqual(rowsOfKind(ctx.store, 'add').map((r) => [r.payload.code, r.status]), [[codeOf(E), 'pending'], [codeOf(C), 'pending']], 'both add rows are queued');
+  });
   assert.equal(queued.status, 'queued');
 
   const out = await ctx.tools.friends({ action: 'list' });
@@ -1213,7 +1274,11 @@ test('friends add of a peer whose hello was kept: friends now', T, async (t) => 
 test('friends add with a stored card and no mailroom: queued', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 200 });
   putCard(ctx.store, C);
-  const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
+  // It waits exactly submitTimeoutMs of the test's clock (2027-01-01).
+  const out = await answerAt(ctx, ctx.started.friends({ action: 'add', code: codeOf(C) }), 200, 'add with no mailroom', () => {
+    assert.deepEqual(rowsOfKind(ctx.store, 'add').map((r) => r.status), ['pending'], 'the row is queued while the add waits');
+    assert.ok(ctx.kicks.length >= 1, 'the add kicked the mailroom');
+  });
   assert.equal(out.status, 'queued');
   assert.equal(out.text, `queued: the mailroom adds owner/mac-c/orca when it runs; their card names account ${ACCOUNT_C}`);
   const rows = rowsOfKind(ctx.store, 'add');
@@ -1223,9 +1288,19 @@ test('friends add with a stored card and no mailroom: queued', T, async (t) => {
 
 test('friends add with no card of that code: kept at once, without waiting', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 5000 });
-  const start = Date.now();
-  const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
-  assert.ok(Date.now() - start < 2000, 'it did not wait for the mailroom');
+  // "At once" is checked without a clock (2027-01-01): the test's clock does
+  // not move, and after the call only promise steps run, so an answer that
+  // waits for the mailroom's result, or for any timer, I/O or another turn of
+  // the event loop, is not there yet. A wait that blocks the thread goes
+  // through Atomics.wait.
+  const blocking = t.mock.method(Atomics, 'wait');
+  let out = null;
+  let failure = null;
+  ctx.started.friends({ action: 'add', code: codeOf(C) }).then((value) => { out = value; }, (error) => { failure = error; });
+  for (let i = 0; i < 100; i += 1) await null;
+  assert.ifError(failure);
+  assert.ok(out, 'it did not wait for the mailroom');
+  assert.equal(blocking.mock.callCount(), 0, 'it did not block the thread');
   assert.equal(out.status, 'waiting-for-card');
   assert.equal(out.text, 'kept: no card with this code has arrived yet; the hello goes out when it does');
   const rows = rowsOfKind(ctx.store, 'add');
@@ -1257,7 +1332,11 @@ test('friends remove of a peer added with no card names the code', T, async (t) 
 test('friends remove cancels a pending add of that code', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 150 });
   putCard(ctx.store, C);
-  assert.equal((await ctx.tools.friends({ action: 'add', code: codeOf(C) })).status, 'queued');
+  // No mailroom: the add waits out submitTimeoutMs of the test's clock (2027-01-01).
+  const added = await answerAt(ctx, ctx.started.friends({ action: 'add', code: codeOf(C) }), 150, 'add with no mailroom', () => {
+    assert.deepEqual(rowsOfKind(ctx.store, 'add').map((r) => r.status), ['pending'], 'the row is queued while the add waits');
+  });
+  assert.equal(added.status, 'queued');
   const out = await ctx.tools.friends({ action: 'remove', code: codeOf(C) });
   assert.equal(out.status, 'removed');
   assert.equal(out.text, 'removed owner/mac-c/orca');
@@ -1299,26 +1378,64 @@ test('friends with another action is refused', T, async (t) => {
 
 // Reproduction: a notice had 295 ms left when inbox was called. A
 // second writer delayed the read by 692 ms and inbox still returned it and
-// marked it read. Real clock, real second process holding the write lock
-// (helpers/worker.js holdWrite), as notices.test.js does.
+// marked it read. Since 2027-01-01 no real time decides it, as in
+// notices.test.js: another connection to the file, in this process, holds the
+// write lock when inbox starts. The wait that the store has set for the lock
+// is read when inbox asks for it; that one ask is then made with no wait, so
+// that it is refused while the other connection holds the lock, which shows
+// that the lock is real. Then the other commits, as it would during the wait,
+// and the ask is made again. The tools' clock reads 1 ms before the expiry
+// until that commit, and the expiry from then on: a time read before the lock
+// is taken finds the notice current, every time. How long a real writer holds
+// the lock does not matter.
+const SQLITE_BUSY = 5;
+const HELD_MS = 2000; // how long the lock may be held: a store set to wait less would give up
 test('inbox does not return or mark read a notice that expired while it waited for the write lock', T, async (t) => {
-  const ctx = home(t, { acquire: true, clock: Date.now });
+  const expires = T0 + HOUR;
+  let committed = false;
+  const toolsClock = () => (committed ? expires : expires - 1);
+  const ctx = home(t, { acquire: true, clock: toolsClock });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'kq');
-  const locker = await ctx.s.worker({ file: ctx.file });
-  assert.equal(locker.startError, null, 'the lock holder started');
-  const expires = Date.now() + 400;
-  await deliver(ctx, [notice({ n: 9, body: 'about to expire', created: expires - HOUR, expires })], Date.now());
-  await locker.request('holdWrite', { id: 'held-by-another-process', holdMs: 700 });
-  const left = expires - Date.now();
-  t.diagnostic(`ms left on the notice when inbox starts: ${left}`);
-  assert.ok(left > 0, 'set-up: the notice has not expired when inbox is called');
+  await deliver(ctx, [notice({ n: 9, body: 'about to expire', created: expires - HOUR, expires })]);
+  const other = new DatabaseSync(ctx.file);
+  ctx.s.onCleanup(() => other.close());
+  other.exec('BEGIN IMMEDIATE');
+  const lock = { asks: [], wait: undefined }; // what the first ask met, and the ms set for it
+  const exec = ctx.store.db.exec;
+  t.mock.method(ctx.store.db, 'exec', function (sql) { // put back when the test ends
+    if (sql !== 'BEGIN IMMEDIATE' || committed) return exec.call(this, sql);
+    lock.wait = this.prepare('PRAGMA busy_timeout').get().timeout;
+    exec.call(this, 'PRAGMA busy_timeout = 0');
+    try {
+      exec.call(this, sql);
+      lock.asks.push('the lock was free');
+      return undefined;
+    } catch (error) {
+      lock.asks.push(error.errcode);
+    } finally {
+      exec.call(this, `PRAGMA busy_timeout = ${lock.wait}`);
+    }
+    other.exec('COMMIT');
+    committed = true;
+    return exec.call(this, sql);
+  });
+  assert.ok(other.isTransaction, 'set-up: the other connection holds the lock when inbox is called');
+  const left = expires - toolsClock();
+  assert.ok(left > 0, `set-up: the notice has not expired when inbox is called (${left} ms left)`);
   const out = await ctx.tools.inbox({}, { chat: C1 });
-  assert.ok(Date.now() >= expires, 'set-up: the lock outlasted the notice');
+  assert.deepEqual(lock.asks, [SQLITE_BUSY], 'set-up: inbox met the write lock of the other connection');
+  assert.ok(toolsClock() >= expires, 'set-up: the lock outlasted the notice');
+  assert.ok(lock.wait >= HELD_MS, `the store was set to wait for the lock: ${lock.wait} ms`);
   assert.equal(out.status, 'ok');
   assert.deepEqual(out.notices, []);
   const row = ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(hex(mid(9)));
   assert.equal(row.state, 'unread', 'it was not marked read');
+  assert.deepEqual(
+    listUnread(ctx.store, { chat: C1, now: expires - 1 }).map((n) => n.messageId),
+    [hex(mid(9))],
+    'contrast: 1 ms before the expiry the notice is there for this chat',
+  );
 });
 
 // Reproduction: adding a replacement card for an existing
@@ -1330,7 +1447,7 @@ test('friends add of a card with a friend\'s id and another code is refused, and
   putCard(ctx.store, B2, { now: T0 - HOUR }); // newer than B's card: B's id, another code
   putCard(ctx.store, C);
   let handler;
-  const h = fakeHolder(ctx.s, ctx.store, (row) => handler(row));
+  const h = mailroom(ctx, (row) => handler(row));
   handler = createPublisher({
     lease: h.lease,
     identity: A,
@@ -1365,7 +1482,11 @@ test('no tool output in this file contains a private seed of the identity, in he
   await ctx.tools.whoami({ bot: 'kq' }, { chat: C1 });
   await ctx.tools.whoami({ bot: 'qa' }, { chat: C1 });
   await ctx.tools.whoami({ bot: 'kq' }, { chat: null });
-  await ctx.tools.send(sendArgs(), { chat: null });
+  // No mailroom: the send waits out submitTimeoutMs of the test's clock (2027-01-01).
+  const waited = await answerAt(ctx, ctx.started.send(sendArgs(), { chat: null }), 100, 'send with no mailroom', () => {
+    assert.deepEqual(noticeRows(ctx.store).map((r) => r.status), ['pending'], 'the row is queued while the send waits');
+  });
+  assert.equal(waited.reason, 'still waiting for the mailroom');
   await ctx.tools.send(sendArgs({ reply_to: undefined }), { chat: null });
   await ctx.tools.send(sendArgs({ reply_to: 'a/b' }), { chat: C1 });
   await ctx.tools.send(sendArgs({ body: 'x'.repeat(7501) }), { chat: C1 });
@@ -1381,7 +1502,9 @@ test('no tool output in this file contains a private seed of the identity, in he
   for (const secret of secretsOf(A)) {
     assert.ok(!all.includes(secret), 'a tool output carries a private seed');
   }
-  await sleep(0);
+  // A real `await sleep(0)` stood here, after the last assertion. It waited for
+  // nothing: every call above was awaited, and no mailroom runs in this test.
+  // Dropped on 2027-01-01.
 });
 
 // createTools takes

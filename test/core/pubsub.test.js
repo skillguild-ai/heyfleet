@@ -1,8 +1,16 @@
 // Offline tests of core/pubsub.js, against a fake Pub/Sub
 // server (node:http on 127.0.0.1, port 0) started inside the tests.
 // Written from the public interface, not from the code.
-import { test, describe, afterEach } from 'node:test';
+//
+// No real time decides a result here (2027-01-01). Each request's timeout is a
+// signal that only the test fires (createPubSub's timeoutSignal), so a timeout
+// happens when the test says, once the fake server holds that request; the
+// server then ends the connection. The retry pause is a recording fake. The
+// fake server tells the test when a request has come. The time limits of the
+// describe blocks are safety bounds only.
+import { test, describe, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import http from 'node:http';
 import util from 'node:util';
 import { spawn } from 'node:child_process';
@@ -49,10 +57,18 @@ function assertClean(text, what) {
 const openServers = [];
 
 // handler(req, res, n): req = { method, url, headers, body }, n = 1-based request number.
+// responses[n - 1] is the answer of request n, so a test can end its
+// connection. arrived(n) resolves once the server has had n requests: the
+// server says so, and no clock is read; a request that never comes is a hang
+// that the test's time limit stops, with no result. The server sends no Date
+// header, whose cache would leave a timer of node:http behind (2027-01-01).
 async function fakeGoogle(handler) {
   const requests = [];
+  const responses = [];
+  const waiting = [];
   const sockets = new Set();
   const server = http.createServer((req, res) => {
+    res.sendDate = false;
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
@@ -63,6 +79,11 @@ async function fakeGoogle(handler) {
         body: Buffer.concat(chunks).toString('utf8'),
       };
       requests.push(rec);
+      responses.push(res);
+      for (const w of waiting.splice(0)) {
+        if (requests.length >= w.n) w.resolve();
+        else waiting.push(w);
+      }
       handler(rec, res, requests.length);
     });
   });
@@ -72,18 +93,54 @@ async function fakeGoogle(handler) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const arrived = (n) =>
+    requests.length >= n ? Promise.resolve() : new Promise((resolve) => waiting.push({ n, resolve }));
   const close = async () => {
     for (const s of sockets) s.destroy();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(() => resolve()));
   };
   openServers.push(close);
-  return { endpoint, requests, close };
+  return { endpoint, requests, responses, arrived, close };
 }
 
 afterEach(async () => {
   while (openServers.length) await openServers.pop()();
 });
+
+// Node's fetch (undici) keeps timers of its own, unref'd, for about half a
+// second after its last request. So that no real timer outlives the tests, a
+// process that used fetch waits before it ends until those timers are gone;
+// async_hooks tells when each one ends. The wait decides nothing. A short
+// interval keeps the process up meanwhile and wakes its event loop, which
+// runs the destroy hooks only when it wakes (2027-01-01).
+function watchFetchTimers(createHook) {
+  const live = new Set();
+  let onEnd = null;
+  createHook({
+    init(id, type) {
+      if (type === 'Timeout' && String(new Error().stack).includes('undici')) live.add(id);
+    },
+    destroy(id) {
+      if (live.delete(id) && live.size === 0 && onEnd) onEnd();
+    },
+  }).enable();
+  return () => new Promise((resolve) => {
+    if (live.size === 0) {
+      resolve();
+      return;
+    }
+    const stay = setInterval(() => {}, 100);
+    onEnd = () => {
+      onEnd = null;
+      clearInterval(stay);
+      resolve();
+    };
+  });
+}
+
+const fetchTimersGone = watchFetchTimers(createHook);
+after(() => fetchTimersGone());
 
 function send(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -115,7 +172,7 @@ async function deadEndpoint() {
   return `http://127.0.0.1:${port}`;
 }
 
-// ---------- fakes for tokens and sleep ----------
+// ---------- fakes for tokens, sleep and request timeouts ----------
 
 function fakeTokens({ reject } = {}) {
   const calls = [];
@@ -138,11 +195,64 @@ function fakeSleep() {
   return sleep;
 }
 
+// The request timeouts of a client (createPubSub's timeoutSignal). Each request
+// gets a signal of its own, made for the ms and op that the client asks for;
+// none fires by itself. The test fires one when it lets that timeout happen,
+// with the reason of a real timeout (2027-01-01).
+function fakeTimeouts() {
+  const made = [];
+  const timeoutSignal = (ms, op) => {
+    const controller = new AbortController();
+    made.push({ ms, op, fire: () => controller.abort(new DOMException(`${op} timed out`, 'TimeoutError')) });
+    return controller.signal;
+  };
+  const asked = () => made.map(({ ms, op }) => ({ ms, op }));
+  return { made, timeoutSignal, asked };
+}
+
+// Every client gets request timeouts that only the test fires, so no real
+// timeout runs in this file.
 function client(endpoint, opts = {}) {
   const tokens = opts.tokens ?? fakeTokens();
   const sleep = opts.sleep ?? fakeSleep();
-  const c = createPubSub({ project: PROJECT, account: OWNER, endpoint, ...opts, tokens, sleep });
-  return { c, tokens, sleep };
+  const timeouts = fakeTimeouts();
+  const c = createPubSub({ project: PROJECT, account: OWNER, endpoint, timeoutSignal: timeouts.timeoutSignal, ...opts, tokens, sleep });
+  return { c, tokens, sleep, timeouts };
+}
+
+// A few turns of the event loop: what is already due runs (promise steps, a
+// fetch whose signal has fired), with no timer and no wait on the network.
+async function turns(n = 4) {
+  for (let i = 0; i < n; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+// A call whose end the test can look at, and wait for, while it runs.
+function watch(promise) {
+  const call = { promise, ended: false };
+  call.settled = promise.then(() => { call.ended = true; }, () => { call.ended = true; });
+  return call;
+}
+
+// Lets the timeout of request n happen, once the server holds that request.
+// The client asks for a request's signal right before it sends it, after only
+// promise steps (the fake token), so a few turns of the event loop after the
+// call, or after the previous timeout, it has made one signal for each
+// request, request n's for ms and op; a client stuck before that fails here,
+// and does not hang. Then the test waits for the server to hold request n, or
+// for the call to end, whichever comes first: the call must still be waiting.
+// Then the test fires that signal and the server ends the connection. A
+// client that ignored its signal then fails NETWORK, or is still waiting after
+// the turns that follow, instead of hanging (2027-01-01).
+async function timeOut(g, timeouts, call, n, { ms, op }) {
+  await turns();
+  assert.equal(timeouts.made.length, n, `one timeout signal for each request, ${n} so far`);
+  assert.deepEqual(timeouts.asked()[n - 1], { ms, op }, `request ${n} has its timeout signal for ${ms} ms, of ${op}`);
+  await Promise.race([g.arrived(n), call.settled]);
+  await turns();
+  assert.equal(call.ended, false, `${op} waits while the server holds request ${n}`);
+  timeouts.made[n - 1].fire();
+  g.responses[n - 1].socket?.destroy();
+  await turns();
 }
 
 async function caught(promise) {
@@ -168,14 +278,6 @@ async function expectPubSubError(promise, code) {
     assertClean(util.inspect(c, { depth: 10, showHidden: true }), 'error cause');
   }
   return err;
-}
-
-async function waitFor(cond, ms = 3000) {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) assert.fail('condition not reached in time');
-    await new Promise((r) => setTimeout(r, 5));
-  }
 }
 
 const json = (req) => JSON.parse(req.body);
@@ -818,43 +920,86 @@ describe('error mapping (401, 403, 404, 409, 429, 5xx)', FAST, () => {
   }
 });
 
+// "Gave up near timeoutMs" means here: the call gave up when its own signal,
+// made for that many ms, fired, and not before (2027-01-01).
 describe('timeouts and network failure', FAST, () => {
   test('publish: timeoutMs fires → TIMEOUT, no status, retryable', async () => {
     const g = await fakeGoogle(hang);
-    const { c } = client(g.endpoint, { timeoutMs: 100, attempts: 1 });
-    const started = Date.now();
-    const err = await expectPubSubError(c.publish(TOPIC, [{ data: Buffer.from(DATA_TEXT) }]), 'TIMEOUT');
-    assert.ok(Date.now() - started < 5000, 'gave up near timeoutMs');
+    const { c, timeouts } = client(g.endpoint, { timeoutMs: 100, attempts: 1 });
+    const call = watch(c.publish(TOPIC, [{ data: Buffer.from(DATA_TEXT) }]));
+    await timeOut(g, timeouts, call, 1, { ms: 100, op: 'publish' });
+    assert.equal(call.ended, true, 'gave up when its signal, made for timeoutMs, fired');
+    const err = await expectPubSubError(call.promise, 'TIMEOUT');
     assert.equal(err.status, undefined);
     assert.equal(err.retryable, true);
   });
 
   test('pull uses pullTimeoutMs, not timeoutMs', async () => {
     const g = await fakeGoogle(hang);
-    const { c } = client(g.endpoint, { timeoutMs: 30000, pullTimeoutMs: 100, attempts: 1 });
-    const started = Date.now();
-    await expectPubSubError(c.pull(SUB), 'TIMEOUT');
-    assert.ok(Date.now() - started < 5000, 'gave up near pullTimeoutMs');
+    const { c, timeouts } = client(g.endpoint, { timeoutMs: 30000, pullTimeoutMs: 100, attempts: 1 });
+    const call = watch(c.pull(SUB));
+    await timeOut(g, timeouts, call, 1, { ms: 100, op: 'pull' });
+    assert.equal(call.ended, true, 'gave up when its signal, made for pullTimeoutMs, fired');
+    await expectPubSubError(call.promise, 'TIMEOUT');
+    assert.deepEqual(timeouts.asked(), [{ ms: 100, op: 'pull' }], 'the pull asked for pullTimeoutMs, not timeoutMs');
   });
 
   test('getSubscription and createSubscription carry a timeout too', async () => {
     const g = await fakeGoogle(hang);
-    const { c } = client(g.endpoint, { timeoutMs: 100, attempts: 1 });
-    const started = Date.now();
-    await expectPubSubError(c.getSubscription(SUB), 'TIMEOUT');
-    await expectPubSubError(c.createSubscription(SUB, { topic: TOPIC }), 'TIMEOUT');
-    await expectPubSubError(c.acknowledge(SUB, ['a']), 'TIMEOUT');
-    await expectPubSubError(c.seek(SUB, SEEK_MS), 'TIMEOUT');
-    assert.ok(Date.now() - started < 10000, 'each gave up near timeoutMs');
+    const { c, timeouts } = client(g.endpoint, { timeoutMs: 100, attempts: 1 });
+    const calls = [
+      ['getSubscription', () => c.getSubscription(SUB)],
+      ['createSubscription', () => c.createSubscription(SUB, { topic: TOPIC })],
+      ['acknowledge', () => c.acknowledge(SUB, ['a'])],
+      ['seek', () => c.seek(SUB, SEEK_MS)],
+    ];
+    for (const [i, [op, start]] of calls.entries()) {
+      const call = watch(start());
+      await timeOut(g, timeouts, call, i + 1, { ms: 100, op });
+      assert.equal(call.ended, true, `${op} gave up when its signal, made for timeoutMs, fired`);
+      await expectPubSubError(call.promise, 'TIMEOUT');
+    }
+    assert.deepEqual(timeouts.asked(), calls.map(([op]) => ({ ms: 100, op })), 'each gave up on its own timeoutMs');
+    assert.equal(g.requests.length, 4);
   });
 
   // Was publish; publish is no longer retried, so a retried operation stands in.
   test('a timeout is retried: attempts 2 → two requests, one sleep of 1000 (getSubscription, random 1)', async () => {
     const g = await fakeGoogle(hang);
-    const { c, sleep } = client(g.endpoint, { timeoutMs: 100, attempts: 2, random: () => 1 });
-    await expectPubSubError(c.getSubscription(SUB), 'TIMEOUT');
+    const { c, sleep, timeouts } = client(g.endpoint, { timeoutMs: 100, attempts: 2, random: () => 1 });
+    const call = watch(c.getSubscription(SUB));
+    await timeOut(g, timeouts, call, 1, { ms: 100, op: 'getSubscription' });
+    assert.deepEqual(sleep.calls, [1000], 'the first timeout is followed by one sleep');
+    await timeOut(g, timeouts, call, 2, { ms: 100, op: 'getSubscription' });
+    assert.equal(call.ended, true, 'gave up when the signal of its last try fired');
+    await expectPubSubError(call.promise, 'TIMEOUT');
     assert.equal(g.requests.length, 2);
     assert.deepEqual(sleep.calls, [1000]);
+  });
+
+  // createPubSub's own timeoutSignal is AbortSignal.timeout(ms). It is stood
+  // in for here, so that its signals fire only when the test says; the 40 s
+  // pull timeout is in docs/design.md (2027-01-01).
+  test('with no timeoutSignal given, a request asks AbortSignal.timeout for timeoutMs, a pull for pullTimeoutMs, 40 s by default', async (t) => {
+    const timeouts = fakeTimeouts();
+    t.mock.method(AbortSignal, 'timeout', (ms) => timeouts.timeoutSignal(ms, 'AbortSignal.timeout'));
+    const g = await fakeGoogle(hang);
+    const make = (opts) => createPubSub({ project: PROJECT, account: OWNER, endpoint: g.endpoint, tokens: fakeTokens(), sleep: fakeSleep(), attempts: 1, ...opts });
+    const given = make({ timeoutMs: 1234, pullTimeoutMs: 4321 });
+    const byDefault = make({});
+    const calls = [
+      [1234, () => given.publish(TOPIC, [{ data: Buffer.from('x') }])],
+      [4321, () => given.pull(SUB)],
+      [40000, () => byDefault.pull(SUB)],
+    ];
+    for (const [i, [ms, start]] of calls.entries()) {
+      const call = watch(start());
+      await timeOut(g, timeouts, call, i + 1, { ms, op: 'AbortSignal.timeout' });
+      assert.equal(call.ended, true, `request ${i + 1} gave up when AbortSignal.timeout(${ms}) fired`);
+      const err = await expectPubSubError(call.promise, 'TIMEOUT');
+      assert.equal(err.retryable, true);
+    }
+    assert.deepEqual(timeouts.asked().map(({ ms }) => ms), [1234, 4321, 40000]);
   });
 
   test('connection refused → NETWORK, no status, retryable, sleeps 1000 then 2000 (pull, random 1)', async () => {
@@ -923,8 +1068,12 @@ describe('publish: exactly one HTTP attempt, whatever attempts says', FAST, () =
 
   test('timeout → TIMEOUT reaches the caller: one request, no sleep (default attempts)', async () => {
     const g = await fakeGoogle(hang);
-    const { c, sleep, tokens } = client(g.endpoint, { timeoutMs: 100 });
-    const err = await expectPubSubError(c.publish(TOPIC, MSG()), 'TIMEOUT');
+    const { c, sleep, tokens, timeouts } = client(g.endpoint, { timeoutMs: 100 });
+    const call = watch(c.publish(TOPIC, MSG()));
+    await timeOut(g, timeouts, call, 1, { ms: 100, op: 'publish' });
+    assert.equal(call.ended, true, 'the timeout reached the caller when its signal fired, with no second try');
+    assert.equal(timeouts.made.length, 1, 'no second attempt asked for a timeout');
+    const err = await expectPubSubError(call.promise, 'TIMEOUT');
     assert.equal(err.retryable, true);
     assert.equal(g.requests.length, 1);
     assert.equal(tokens.calls.length, 1);
@@ -1038,17 +1187,27 @@ describe('jitter on retry sleeps', FAST, () => {
 
 // ---------- one pull in flight per subscription ----------
 
+// BUSY comes with no request and no wait: the call has ended a few turns of
+// the event loop after it was made. A client that sends the pull instead fails
+// here, and does not wait on a server that holds it (2027-01-01).
+async function refusedAtOnce(promise, what) {
+  const call = watch(promise);
+  await turns();
+  assert.equal(call.ended, true, `${what} is refused at once`);
+  return call.promise;
+}
+
 describe('one pull in flight per subscription (pull loop)', FAST, () => {
   test('a second pull on the same subscription → BUSY, no request; another subscription is allowed', async () => {
     const held = [];
     const g = await fakeGoogle((req, res) => held.push(res));
     const { c } = client(g.endpoint);
     const first = c.pull(SUB);
-    const err = await expectPubSubError(c.pull(SUB), 'BUSY');
+    const err = await expectPubSubError(refusedAtOnce(c.pull(SUB), 'the second pull'), 'BUSY');
     assert.equal(err.retryable, false);
     assert.equal(err.status, undefined);
     const other = c.pull(OTHER_SUB);
-    await waitFor(() => g.requests.length === 2);
+    await g.arrived(2);
     assert.deepEqual(g.requests.map((r) => r.url).sort(), [
       `/v1/projects/${PROJECT}/subscriptions/${OTHER_SUB}:pull`,
       `${SUB_PATH}:pull`,
@@ -1082,9 +1241,9 @@ describe('one pull in flight per subscription (pull loop)', FAST, () => {
     const g = await fakeGoogle((req, res) => held.push(res));
     const { c } = client(g.endpoint);
     const first = c.pull(SUB);
-    await expectPubSubError(c.pull(SUB), 'BUSY');
-    await expectPubSubError(c.pull(SUB), 'BUSY');
-    await waitFor(() => g.requests.length === 1);
+    await expectPubSubError(refusedAtOnce(c.pull(SUB), 'the second pull'), 'BUSY');
+    await expectPubSubError(refusedAtOnce(c.pull(SUB), 'the third pull'), 'BUSY');
+    await g.arrived(1);
     send(held[0], 200, {});
     await first;
     assert.equal(g.requests.length, 1);
@@ -1094,9 +1253,13 @@ describe('one pull in flight per subscription (pull loop)', FAST, () => {
 // ---------- nothing is written ----------
 
 // Runs every operation, good and bad, against a server that echoes secrets.
+// Returns what each one gave: 'ok' or the code of its error.
 async function runEverything(c) {
-  for (const [, , call] of OPS) await call(c).catch(() => {});
-  await c.pull(SUB).catch(() => {});
+  const outcomes = [];
+  const outcome = (p) => p.then(() => 'ok', (e) => e?.code);
+  for (const [, , call] of OPS) outcomes.push(await outcome(call(c)));
+  outcomes.push(await outcome(c.pull(SUB)));
+  return outcomes;
 }
 
 describe('the module writes nothing (never log a token or a body)', FAST, () => {
@@ -1119,6 +1282,7 @@ describe('the module writes nothing (never log a token or a body)', FAST, () => 
       return errWrite.call(process.stderr, c, ...rest);
     };
     for (const m of methods) console[m] = (...a) => consoleCalls.push(m);
+    const outcomes = {};
     try {
       const good = await fakeGoogle((req, res) =>
         req.url.endsWith(':pull')
@@ -1129,12 +1293,20 @@ describe('the module writes nothing (never log a token or a body)', FAST, () => 
             })
           : okFor(req, res),
       );
-      await runEverything(client(good.endpoint).c);
+      outcomes.good = await runEverything(client(good.endpoint).c);
       const bad = await fakeGoogle(fail(500));
-      await runEverything(client(bad.endpoint).c);
-      const hanging = await fakeGoogle(hang);
-      await runEverything(client(hanging.endpoint, { timeoutMs: 100, pullTimeoutMs: 100, attempts: 1 }).c);
-      await runEverything(client(await deadEndpoint()).c);
+      outcomes.bad = await runEverything(client(bad.endpoint).c);
+      // The server holds each request; then the timeout of that request fires
+      // and the connection ends. One signal for each request, in order.
+      let timeouts;
+      const hanging = await fakeGoogle((req, res, n) => {
+        timeouts.made[n - 1]?.fire();
+        res.socket.destroy();
+      });
+      const slow = client(hanging.endpoint, { timeoutMs: 100, pullTimeoutMs: 100, attempts: 1 });
+      timeouts = slow.timeouts;
+      outcomes.hanging = await runEverything(slow.c);
+      outcomes.dead = await runEverything(client(await deadEndpoint()).c);
     } finally {
       process.stdout.write = outWrite;
       process.stderr.write = errWrite;
@@ -1142,6 +1314,9 @@ describe('the module writes nothing (never log a token or a body)', FAST, () => 
     }
     assert.deepEqual(consoleCalls, []);
     assertClean(written.join(''), 'stdout/stderr');
+    // Every operation really ran, and failed where it should.
+    const all = (what) => Array.from({ length: OPS.length + 1 }, () => what);
+    assert.deepEqual(outcomes, { good: all('ok'), bad: all('UNAVAILABLE'), hanging: all('TIMEOUT'), dead: all('NETWORK') });
   });
 
   test('in a child process, stdout and stderr stay empty through every operation', { timeout: 30_000 }, async () => {
@@ -1160,7 +1335,11 @@ describe('the module writes nothing (never log a token or a body)', FAST, () => 
     assert.equal(stderr, '', 'nothing on stderr');
     assert.equal(stdout, '', 'nothing on stdout');
     assert.equal(exitCode, 0);
-    // The child really ran the calls: what each one gave.
+    // The child really ran the calls: what each one gave. Each of the three
+    // tries of the hanging pull (attempts 3) gave up on its own signal, made
+    // for pullTimeoutMs (150 ms, where timeoutMs is 200), while the pull still
+    // waited; the refused second pull sent nothing.
+    const hangingTry = { op: 'pull', ms: 150, whileWaiting: true };
     assert.deepEqual(results, {
       publish: 'ok',
       pull: 1,
@@ -1171,21 +1350,46 @@ describe('the module writes nothing (never log a token or a body)', FAST, () => 
       publishFailing: 'UNAVAILABLE',
       pullHanging: 'TIMEOUT',
       busy: 'BUSY',
+      hangingTimeouts: [hangingTry, hangingTry, hangingTry],
     });
   });
 });
 
 // The child: its own fake Google, every operation once, results over IPC only.
+// Each request's timeout is a signal that only the child fires: its server,
+// once it holds a hanging pull, fires the signals of the hanging pulls, and
+// then ends the connection, so no real time decides TIMEOUT. The server sends
+// no Date header, and the child ends only once fetch's own timers are gone, so
+// that no real timer outlives it (watchFetchTimers above) (2027-01-01).
 const CHILD = `
 import http from 'node:http';
+import { createHook } from 'node:async_hooks';
 const { createPubSub } = await import(process.env.PUBSUB_MODULE);
+const fetchTimersGone = (${watchFetchTimers})(createHook);
 const SECRET = 'BODY-SECRET ya29.FAKE-TOKEN-SECRET-echo DATA-SECRET ATTR-SECRET';
+const timeouts = [];
+const timeoutSignal = (ms, op) => {
+  const controller = new AbortController();
+  timeouts.push({ ms, op, controller });
+  return controller.signal;
+};
+let hangingFrom = Infinity; // the signals of the hanging pulls start here
+let hangingEnded = false;
+const r = { hangingTimeouts: [] };
 const send = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const server = http.createServer((req, res) => {
+  res.sendDate = false;
   req.resume();
   req.on('end', () => {
     const u = req.url;
-    if (u.includes('test-hang')) return;
+    if (u.includes('test-hang')) {
+      for (const timeout of timeouts.slice(hangingFrom).filter((x) => !x.controller.signal.aborted)) {
+        r.hangingTimeouts.push({ op: timeout.op, ms: timeout.ms, whileWaiting: !hangingEnded });
+        timeout.controller.abort(new DOMException('pull timed out', 'TimeoutError'));
+      }
+      res.socket.destroy();
+      return;
+    }
     if (u.includes('test-failing')) return send(res, 500, { error: { code: 500, message: SECRET, status: 'INTERNAL' } });
     if (u.endsWith(':publish')) return send(res, 200, { messageIds: ['1'] });
     if (u.endsWith(':pull')) return send(res, 200, { receivedMessages: [{ ackId: 'a', message: { data: Buffer.from('DATA-SECRET').toString('base64'), attributes: { note: 'ATTR-SECRET' }, messageId: '1', publishTime: '2026-12-18T10:00:00Z' } }] });
@@ -1198,9 +1402,8 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const endpoint = 'http://127.0.0.1:' + server.address().port;
 const tokens = { accessToken: async () => 'ya29.FAKE-TOKEN-SECRET-child' };
-const c = createPubSub({ project: 'my-gcp-project', account: 'owner@example.com', tokens, endpoint, timeoutMs: 200, pullTimeoutMs: 200, sleep: async () => {} });
+const c = createPubSub({ project: 'my-gcp-project', account: 'owner@example.com', tokens, endpoint, timeoutMs: 200, pullTimeoutMs: 150, timeoutSignal, sleep: async () => {} });
 const code = (p) => p.then(() => 'ok', (e) => e.code);
-const r = {};
 r.publish = await code(c.publish('test-topic', [{ data: Buffer.from('DATA-SECRET'), attributes: { note: 'ATTR-SECRET' } }]));
 r.pull = await c.pull('test-sub').then((m) => m.length, (e) => e.code);
 r.acknowledge = await code(c.acknowledge('test-sub', ['a']));
@@ -1208,11 +1411,13 @@ r.seek = await code(c.seek('test-sub', Date.now()));
 r.getMissing = await c.getSubscription('test-sub').catch((e) => e.code);
 r.createExisting = await code(c.createSubscription('test-sub', { topic: 'test-topic' }));
 r.publishFailing = await code(c.publish('test-failing', [{ data: Buffer.from('DATA-SECRET') }]));
-const inFlight = code(c.pull('test-hang'));
+hangingFrom = timeouts.length;
+const inFlight = code(c.pull('test-hang')).then((outcome) => { hangingEnded = true; return outcome; });
 r.busy = await code(c.pull('test-hang'));
 r.pullHanging = await inFlight;
 server.closeAllConnections();
-server.close();
+await new Promise((resolve) => server.close(resolve));
+await fetchTimersGone();
 process.send(r, () => process.disconnect());
 `;
 

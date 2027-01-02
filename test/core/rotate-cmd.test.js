@@ -32,10 +32,11 @@ import { startMailroom } from '../../core/mailroom.js';
 import { startToolServer } from '../../core/tool-server.js';
 import * as receive from '../../core/receive.js';
 import { issueTicket } from '../../core/chats.js';
-import { scratch, waitFor } from './helpers/procs.js';
+import { scratch, holdLeaseClock } from './helpers/procs.js';
+import { heldClock } from './fixtures/held-clock.js';
 import { fakeGoogle as fakeLiveGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
-import { A, B, C, NOW, T0, DAY, certs, fakePubSub } from './helpers/messages.js';
+import { A, B, C, NOW, T0, SECOND, DAY, certs, fakePubSub } from './helpers/messages.js';
 import { befriendOn, addOn, peer, codeOf, assertNoSecret } from './helpers/peers.js';
 import {
   SKIP,
@@ -65,6 +66,8 @@ import {
 const rotateMod = () => import('../../core/rotate.js');
 const D = peer(0x41, 'owner/mac-d/codex');
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+const SQLITE_BUSY = 5;
+const HELD_MS = 2000; // how long another writer may hold the lock: a store set to wait less would give up
 const isWindows = process.platform === 'win32';
 const NO_ROOT = process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a user whom file modes bind' : false;
 
@@ -83,16 +86,6 @@ function assertInOrder(text, words) {
 
 function assertDeletesNothing(text) {
   assert.doesNotMatch(text, /delet|remov|\brm\b|erase/i, `must tell nobody to delete anything: ${text}`);
-}
-
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-    }),
-  ]);
 }
 
 async function setUpCodex(t, extra = {}) {
@@ -317,10 +310,17 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
   });
 
   // Requirement: when a live mailroom holds the lease: never steals lease; waits for mailroom ('mailroom') or reports 'pending' on timeout.
+  // The mailroom and rotate run on one clock that only the test moves
+  // (held-clock.js), and only rotate's own pauses move it: each pause of
+  // leasePollMs runs what the mailroom has due in that time. So the mailroom
+  // publishes within rotate's wait by its own steps, not by how busy the
+  // machine is, and one that never publishes leaves rotate to give up after
+  // leaseWaitMs of that clock, which fails an assertion (2027-01-01).
   test('rotate while a live mailroom holds the lease: never steals lease, waits for mailroom to publish card', { timeout: 20_000 }, async (t) => {
     const { rotate } = await rotateMod();
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
+    const clock = heldClock(t, w.T + SECOND);
 
     const liveGoogle = fakeLiveGoogle({ emptyWaitMs: 10 });
     const inbox = `inbox-${before.id}`;
@@ -347,29 +347,47 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
       holder: 'live-room',
       ...FAST,
     });
-    t.after(() => room.stop());
+    w.s.onCleanup(() => clock.finish(room.stop(), 'mailroom stop', 5000));
 
-    await waitFor(
+    await clock.until(
       () => roomStore.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder === 'live-room',
-      { timeoutMs: 5000, what: 'live mailroom to acquire lease' },
+      'live mailroom to acquire lease',
     );
+    await clock.until(() => room.state === 'active', 'live mailroom active');
+    // The mailroom runs its first rounds: pulls, the check that the card from
+    // setup is still fresh, and two renewals of the lease. rotate then starts
+    // between two renewals, as it would at any moment.
+    await clock.advance(2 * FAST.renewMs + FAST.renewMs / 2);
+    assert.equal(liveGoogle.published.filter((p) => p.topic === 'directory').length, 0, 'set-up: the card from setup is fresh, so the mailroom published none yet');
+    const heartbeat = roomStore.db.prepare('SELECT heartbeat FROM lease WHERE one = 1').get().heartbeat;
+    assert.ok(Date.now() - heartbeat > 0, `set-up: the lease's heartbeat is ${Date.now() - heartbeat} ms old when rotate starts`);
 
     const genBefore = roomStore.db.prepare('SELECT generation, holder FROM lease WHERE one = 1').get();
     const rotatePubSub = liveGoogle.client('rotate-cmd');
+    const LEASE_WAIT_MS = 5000;
+    const LEASE_POLL_MS = 30;
+    const pauses = [];
     const res = await rotate({
       harness: 'codex',
       ...w.deps({
-        now: Date.now,
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+        // A pause moves the test's clock by what rotate asked for.
+        sleep: async (ms) => {
+          pauses.push(ms);
+          assert.ok(pauses.length * LEASE_POLL_MS <= LEASE_WAIT_MS, `rotate paused past leaseWaitMs: ${pauses.length} pauses`);
+          await clock.advance(ms);
+        },
         makePubSub: () => rotatePubSub,
-        leaseWaitMs: 5000,
-        leasePollMs: 30,
+        leaseWaitMs: LEASE_WAIT_MS,
+        leasePollMs: LEASE_POLL_MS,
       }),
     });
 
     assert.equal(res.ok, true, JSON.stringify(res.problems));
     assert.equal(res.rotated, true);
     assert.equal(res.card, 'mailroom', 'card published by running mailroom');
+    assert.ok(pauses.length > 0, 'rotate waited for the mailroom');
+    assert.deepEqual(pauses, pauses.map(() => LEASE_POLL_MS), 'rotate paused leasePollMs at a time');
     assert.equal(rotatePubSub.publishes.length, 0, 'rotate did not publish directly while mailroom held lease');
     assert.ok(
       liveGoogle.published.some((p) => p.topic === 'directory' && readCard(p.message).code === res.code),
@@ -379,7 +397,7 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
     assert.equal(genAfter.holder, genBefore.holder, 'lease holder was never stolen');
     assert.equal(genAfter.generation, genBefore.generation, 'lease generation unchanged');
 
-    await room.stop();
+    await clock.finish(room.stop(), 'mailroom stop', 5000);
   });
 
   // Requirement: timeout waiting for mailroom returns ok: false, rotated: true, card: 'pending' and warns not to run rotate again.
@@ -387,6 +405,11 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
     const { rotate } = await rotateMod();
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
+
+    // Date is held from here on, so the holder's heartbeat never ages and the
+    // count of rotate's pauses alone ends its wait, not how long the machine
+    // takes (2027-01-01).
+    holdLeaseClock(t);
 
     // Hold the lease with a non-publishing holder
     const store = openStore(path.join(dir, 'store.db'));
@@ -396,11 +419,27 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
     assert.equal(holder.tryAcquire(), true);
     const genBefore = holder.generation;
 
+    // A pause is recorded and lets other work run, with no timer. A pause past
+    // leaseWaitMs is refused, so a rotate that never gives up still ends, and
+    // the pauses below then show it (2027-01-01).
+    const pauses = [];
     const res = await rotate({
       harness: 'codex',
-      ...w.deps({ now: Date.now, leaseWaitMs: 60, leasePollMs: 15 }),
+      ...w.deps({
+        now: () => Date.now(),
+        sleep: async (ms) => {
+          pauses.push(ms);
+          assert.ok(pauses.length * 15 <= 60, `rotate paused past leaseWaitMs: ${pauses.length} pauses`);
+          await new Promise((resolve) => setImmediate(resolve));
+        },
+        leaseWaitMs: 60,
+        leasePollMs: 15,
+      }),
     });
     const after = identityFromFile(dir);
+    // rotate gives up when one more pause would pass leaseWaitMs: four pauses
+    // of 15 ms make the 60 ms, and a fifth would make 75.
+    assert.deepEqual(pauses, [15, 15, 15, 15], 'rotate paused leasePollMs at a time, leaseWaitMs in all');
 
     assert.equal(res.ok, false);
     assert.equal(res.rotated, true);
@@ -578,7 +617,32 @@ describe('core/rotate.js: bad, unreadable, and locked store.db before key switch
     other.exec('BEGIN IMMEDIATE');
     const pubMark = w.google.published.length;
 
+    // The other connection holds the lock for the whole call, so the store's
+    // wait for it can only end in SQLITE_BUSY. The wait that rotate's store
+    // has set is read when it first asks for the lock; that ask is then made
+    // with no wait, so the refusal comes at once and shows that the lock is
+    // real. No 5 s of real time pass (2027-01-01).
+    const lock = { asks: [], wait: undefined }; // what the first ask met, and the ms set for it
+    const exec = DatabaseSync.prototype.exec;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql) { // put back when the test ends
+      if (this === other || lock.asks.length > 0 || !String(sql).startsWith('BEGIN IMMEDIATE')) return exec.call(this, sql);
+      lock.wait = this.prepare('PRAGMA busy_timeout').get().timeout;
+      exec.call(this, 'PRAGMA busy_timeout = 0');
+      try {
+        const result = exec.call(this, sql);
+        lock.asks.push('the lock was free');
+        return result;
+      } catch (error) {
+        lock.asks.push(error.errcode);
+        throw error;
+      } finally {
+        exec.call(this, `PRAGMA busy_timeout = ${lock.wait}`);
+      }
+    });
+
     const res = await rotate({ harness: 'codex', ...w.deps() });
+    assert.deepEqual(lock.asks, [SQLITE_BUSY], 'set-up: rotate met the write lock of the other connection');
+    assert.ok(lock.wait >= HELD_MS, `rotate's store was set to wait for the lock: ${lock.wait} ms`);
     assert.equal(res.ok, false);
     assert.equal(res.rotated, false);
     assert.equal(res.problems.length, 1, JSON.stringify(res.problems));
@@ -971,11 +1035,20 @@ describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
 describe('End-to-end two-tool-server key rotation without restarting either server', () => {
   // Requirement: identity-and-friends "New keys keep the same inbox" (all four scenarios),
   // harness-plugins "The same tools everywhere".
+  // Both tool servers, their mailrooms and rotate run on one clock that only
+  // the test moves (held-clock.js). Every wait is a number of milliseconds of
+  // that clock, and rotate's pauses move it by what rotate asks for: A's
+  // mailroom publishes the new card within rotate's wait by its own steps,
+  // not by how busy the machine is. What never comes fails an assertion
+  // (2027-01-01).
   test('A rotates while both A and B tool servers stay running: whoami updates, unconfirmed rejected, in-flight old-key mail opens, confirm switches keys and bidirectional mail flows', { timeout: 90_000 }, async (t) => {
     const { rotate } = await rotateMod();
     const s = scratch(t, 'issue18-e2e-');
+    const clock = heldClock(t, NOW);
     const SESSION_A = 'e2e-session-a-18';
     const SESSION_B = 'e2e-session-b-18';
+    const WAIT_MS = 15_000; // of the test's clock, for mail and cards between the two servers
+    const CALL_MS = 30_000; // of the test's clock, for one tool call: longer than a send's submit wait
 
     function makeHome(name, harness, { machine, account }) {
       const home = path.join(s.dir, name);
@@ -996,6 +1069,16 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         address: `owner/${machine}/${harness}`,
         account,
       };
+    }
+
+    // Looks again after each 10 ms of the test's clock, WAIT_MS of it at most.
+    async function eventually(look, what) {
+      for (let waited = 0; ; waited += 10) {
+        const value = await look();
+        if (value) return value;
+        assert.ok(waited < WAIT_MS, `${what}: not within ${WAIT_MS} ms of the test's clock`);
+        await clock.advance(10);
+      }
     }
 
     const a = makeHome('home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
@@ -1020,9 +1103,10 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
     const allToolText = [];
     const start = async (who) => {
       const { input, output } = mcpStreams();
-      const client = mcpClient(input, output, { timeoutMs: 20_000 });
+      // No timer of its own: each reply is waited for on the test's clock.
+      const client = mcpClient(input, output, { timeoutMs: null });
       const errors = [];
-      const server = await startToolServer({
+      const server = await clock.finish(startToolServer({
         harness: who.harness,
         home: who.home,
         input,
@@ -1031,20 +1115,22 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         tokens: TOKENS,
         certs,
         mailroom: { ...FAST, onError: (e) => errors.push(e) },
-      });
+      }), `${who.harness} tool server start`, 10_000);
       ends.push(async () => {
         client.end();
-        await within(server.closed, 10_000, `${who.harness} closed`);
+        await clock.finish(server.closed, `${who.harness} closed`, 10_000);
       });
-      await client.initialize();
+      await clock.finish(client.initialize(), `${who.harness} initialize`, 10_000);
+      const call = (name, args = {}) => clock.finish(client.call(name, args), `the answer to ${name} on ${who.harness}`, CALL_MS);
       const callText = async (name, args = {}) => {
-        const text = await client.text(name, args);
+        const text = await clock.finish(client.text(name, args), `the answer to ${name} on ${who.harness}`, CALL_MS);
         allToolText.push(text);
         return text;
       };
-      return { client, callText, server, errors };
+      return { call, callText, server, errors };
     };
 
+    let passed = false;
     try {
       const srvA = await start(a);
       const srvB = await start(b);
@@ -1056,30 +1142,41 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       assert.ok(wB1.includes(b.code), wB1);
 
       // Wait for cards and befriend each other.
-      await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 15_000, what: "B's card on A" });
-      await waitFor(() => getCard(checkB, { code: a.code }) !== null, { timeoutMs: 15_000, what: "A's card on B" });
+      await clock.until(() => getCard(checkA, { code: b.code }) !== null, "B's card on A", WAIT_MS);
+      await clock.until(() => getCard(checkB, { code: a.code }) !== null, "A's card on B", WAIT_MS);
       await srvA.callText('friends', { action: 'add', code: b.code });
       await srvB.callText('friends', { action: 'add', code: a.code });
-      await waitFor(
+      await eventually(
         async () => (await srvA.callText('friends', { action: 'list' })).includes(' — friend — ') &&
           (await srvB.callText('friends', { action: 'list' })).includes(' — friend — '),
-        { timeoutMs: 15_000, what: 'mutual friendship on A and B' },
+        'mutual friendship on A and B',
       );
 
       // 2. Rotate A's keys while BOTH tool servers stay running (NO restart!).
+      const LEASE_WAIT_MS = 10_000;
+      const LEASE_POLL_MS = 30;
+      const pauses = [];
       const rotRes = await rotate({
         harness: 'claude-code',
         home: a.home,
         nodeVersion: '26.11.1',
         tokens: TOKENS,
         makePubSub: () => google.client('rotate-a'),
-        leaseWaitMs: 10_000,
-        leasePollMs: 30,
+        leaseWaitMs: LEASE_WAIT_MS,
+        leasePollMs: LEASE_POLL_MS,
+        // A pause moves the test's clock by what rotate asked for.
+        sleep: async (ms) => {
+          pauses.push(ms);
+          assert.ok(pauses.length * LEASE_POLL_MS <= LEASE_WAIT_MS, `rotate paused past leaseWaitMs: ${pauses.length} pauses`);
+          await clock.advance(ms);
+        },
       });
       assert.equal(rotRes.ok, true, JSON.stringify(rotRes.problems));
       assert.equal(rotRes.rotated, true);
       assert.equal(rotRes.id, a.id, 'A keeps the same identity id');
       assert.equal(rotRes.card, 'mailroom', "A's live tool server published the new card");
+      assert.ok(pauses.length > 0, "rotate waited for A's mailroom");
+      assert.deepEqual(pauses, pauses.map(() => LEASE_POLL_MS), 'rotate paused leasePollMs at a time');
       assert.equal(rotRes.friendsQueued, 1);
       const newCodeA = rotRes.code;
       assert.notEqual(newCodeA, a.code);
@@ -1090,9 +1187,9 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       assert.ok(wA2.includes(newCodeA), `running A whoami must show new code ${newCodeA}: ${wA2}`);
 
       // Wait for A's rotate notice to arrive on B and show up in B's friends list.
-      await waitFor(
+      await eventually(
         async () => (await srvB.callText('friends', { action: 'list' })).includes(`pending rotation ${newCodeA}`),
-        { timeoutMs: 15_000, what: "A's pending rotation in B's friends list" },
+        "A's pending rotation in B's friends list",
       );
 
       // 4. Before B confirms:
@@ -1103,9 +1200,10 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
       });
       assert.ok(earlySend.includes('published'), earlySend);
-      await waitFor(
+      await clock.until(
         () => checkB.auditLog().some((l) => l.direction === 'in' && l.result === 'refused: signature'),
-        { timeoutMs: 15_000, what: 'B refusing notice signed with unconfirmed new keys' },
+        'B refusing notice signed with unconfirmed new keys',
+        WAIT_MS,
       );
       const bInboxBefore = await srvB.callText('inbox', { chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
       assert.ok(!bInboxBefore.includes('before confirm from A new keys'), `unconfirmed notice leaked to B inbox: ${bInboxBefore}`);
@@ -1117,17 +1215,17 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
       });
       assert.ok(inFlightSend.includes('published'), inFlightSend);
-      const aInboxInFlight = await waitFor(
+      const aInboxInFlight = await eventually(
         async () => {
           const text = await srvA.callText('inbox', { chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
           return text.includes('in flight to A old key') ? text : null;
         },
-        { timeoutMs: 15_000, what: 'A reading notice sealed to previous X-Wing key' },
+        'A reading notice sealed to previous X-Wing key',
       );
       assert.ok(aInboxInFlight.includes('in flight to A old key'));
 
       // 5. B's owner confirms A's new friend code via friends confirm!
-      const confirmRes = await srvB.client.call('friends', { action: 'confirm', code: newCodeA });
+      const confirmRes = await srvB.call('friends', { action: 'confirm', code: newCodeA });
       assert.ok(!confirmRes.isError, JSON.stringify(confirmRes));
       const confirmText = confirmRes.content.map((c) => c.text).join('');
       allToolText.push(confirmText);
@@ -1145,12 +1243,12 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
       });
       assert.ok(postSend.includes('published'), postSend);
-      const bInboxAfter = await waitFor(
+      const bInboxAfter = await eventually(
         async () => {
           const text = await srvB.callText('inbox', { chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
           return text.includes('after confirm from A new keys') ? text : null;
         },
-        { timeoutMs: 15_000, what: 'B reading A notice after confirm' },
+        'B reading A notice after confirm',
       );
       assert.ok(bInboxAfter.includes('after confirm from A new keys'));
 
@@ -1161,12 +1259,12 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
         chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
       });
       assert.ok(replySend.includes('published'), replySend);
-      const aInboxReply = await waitFor(
+      const aInboxReply = await eventually(
         async () => {
           const text = await srvA.callText('inbox', { chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
           return text.includes('reply sealed to A new key') ? text : null;
         },
-        { timeoutMs: 15_000, what: 'A reading B reply sealed to new key' },
+        'A reading B reply sealed to new key',
       );
       assert.ok(aInboxReply.includes('reply sealed to A new key'));
 
@@ -1180,8 +1278,19 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       assert.ok(!rawA.includes(a.identity.mldsaSeed.toString('hex')), 'no old mldsaSeed in A identity.json');
       assert.deepEqual(srvA.errors, [], 'no mailroom errors on A');
       assert.deepEqual(srvB.errors, [], 'no mailroom errors on B');
+      passed = true;
     } finally {
-      for (const end of ends) await end();
+      // Both servers are closed on the test's clock, also after a failure; a
+      // failure to close is reported only when nothing failed before it.
+      const failures = [];
+      for (const end of ends) {
+        try {
+          await end();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (passed && failures.length > 0) throw failures[0];
     }
   });
 });

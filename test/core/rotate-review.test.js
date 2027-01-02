@@ -6,8 +6,9 @@
 //     ("New keys keep the same inbox", "Private keys stay inside Heyfleet's code")
 //   - docs/design.md
 //
-// All temp folders live under scratch(t) (<repo>/.tmp). Every worker is stopped
-// when its test ends.
+// All temp folders live under scratch(t) (<repo>/.tmp). No real time decides a
+// result: the test gives every time that a check reads, and a write lock is
+// let go at an event, not after a wait (2027-01-01).
 
 process.env.TZ = 'UTC';
 
@@ -1207,61 +1208,114 @@ describe('Persist refused sender + ID for notices signed by pending proposed key
 // ============================================================ Clock read inside transaction in confirmRotation and tools.friends confirm
 
 describe('Clock read inside transaction in confirmRotation and tools.friends confirm (core/friends.js, core/tools.js)', () => {
-  // Real second worker holding SQLite write lock across pending rotation expiry via tools.friends confirm.
-  test('tools.friends confirm refuses a pending rotation that expires while waiting for the SQLite write lock', T, async (t) => {
-    const s = scratch(t, 'r5-tools-');
+  // Another connection holds SQLite's write lock while a pending rotation
+  // expires. Both connections are in this process, so the call itself says
+  // when it asks for the lock, and only then does the other connection commit:
+  // the release is an event, so no clock and no other process says which comes
+  // first, however long the other writer would hold the lock (2027-01-01).
+  // The clock reads 1 ms before the expiry until that commit, and from then on
+  // the expiry (expired) or still 1 ms before it (the contrast). So a time
+  // read before the lock is taken finds the rotation current, every time.
+  const SQLITE_BUSY = 5;
+  const HELD_MS = 2000; // how long the lock may be held: a store set to wait less would give up
+  function rotationExpiringUnderALock(t, prefix, { id, expired }) {
+    const s = scratch(t, prefix);
     const file = path.join(s.dir, 'store.db');
-    const store = openStore(file);
+    const store = openStore(file, { now: () => NOW });
     s.onCleanup(() => store.close());
-    const now0 = Date.now();
-    befriendOn(store, A, B, { now: now0 - DAY, cardOpts: { now: now0 - DAY } });
-
-    const tools = createTools({
-      store,
-      identity: A,
-      address: ADDRESS_A,
-      account: ACCOUNT_A,
-      robot: null,
-      submitTimeoutMs: 3000,
-      pollMs: 10,
-      kick: () => {},
-      clock: Date.now,
-    });
-
-    const locker = await s.worker({ file });
-    assert.equal(locker.startError, null, `lock holder started: ${JSON.stringify(locker.startError)}`);
-
-    const expires = Date.now() + 300;
+    befriendOn(store, A, B, { now: NOW - DAY, cardOpts: { now: NOW - DAY } });
+    const expires = NOW + 300;
     const rot = buildDecodedRotate({
       from: B,
       to: A,
       newWho: B2,
-      id: mid(0x51),
+      id,
       created: expires - HOUR,
       expires,
       cardCreated: expires - HOUR,
       cardExpires: expires + DAY,
     });
     assert.equal(
-      friendsMod.receiveRotate(store, { self: selfOf(A), message: rot.message, card: rot.card, now: Date.now() }).outcome,
+      friendsMod.receiveRotate(store, { self: selfOf(A), message: rot.message, card: rot.card, now: NOW }).outcome,
       'pending',
     );
 
-    // Hold SQLite write lock for 700 ms in worker process so rotation expires while confirm waits for lock.
-    await locker.request('holdWrite', { id: 'r5-tools-lock', holdMs: 700 });
-    const left = expires - Date.now();
-    t.diagnostic(`ms left on pending rotation when tools.friends confirm starts: ${left}`);
-    assert.ok(left > 0, 'setup: rotation has not expired when confirm is called');
+    const other = new DatabaseSync(file);
+    s.onCleanup(() => other.close());
+    other.exec('BEGIN IMMEDIATE');
+    let committed = false;
+    // The wait that the store has set for a lock is read when the call asks for
+    // it. That one ask is then made with no wait, so that it is refused while the
+    // other connection holds the lock, which shows that the lock is real. Then
+    // the other commits, as it would during the wait, and the ask is made again.
+    const lock = { asks: [], wait: undefined }; // what the first ask met, and the ms set for it
+    const exec = store.db.exec;
+    t.mock.method(store.db, 'exec', function (sql) { // put back when the test ends
+      if (sql !== 'BEGIN IMMEDIATE' || committed) return exec.call(this, sql);
+      lock.wait = this.prepare('PRAGMA busy_timeout').get().timeout;
+      exec.call(this, 'PRAGMA busy_timeout = 0');
+      try {
+        exec.call(this, sql);
+        lock.asks.push('the lock was free');
+        return undefined;
+      } catch (error) {
+        lock.asks.push(error.errcode);
+      } finally {
+        exec.call(this, `PRAGMA busy_timeout = ${lock.wait}`);
+      }
+      other.exec('COMMIT');
+      committed = true;
+      return exec.call(this, sql);
+    });
+    const clock = () => (committed && expired ? expires : expires - 1);
+    assert.equal(committed, false, 'set-up: the other connection still holds the lock when the call starts');
+    assert.ok(expires - clock() > 0, 'setup: rotation has not expired when confirm is called');
+    return { store, expires, clock, lock, committed: () => committed };
+  }
 
-    const out = await tools.friends({ action: 'confirm', code: codeOf(B2) });
-    assert.ok(Date.now() >= expires, 'setup: write lock outlasted the pending rotation');
+  // The call met the other connection's lock, waited for it, and got it only
+  // once the other connection had let go.
+  function assertWaitedForTheLock(ctx) {
+    assert.deepEqual(ctx.lock.asks, [SQLITE_BUSY], 'set-up: the call met the write lock of the other connection');
+    assert.ok(ctx.lock.wait >= HELD_MS, `the store was set to wait for the lock: ${ctx.lock.wait} ms`);
+    assert.equal(ctx.committed(), true, 'set-up: the other connection let the lock go while the call waited for it');
+  }
+
+  // A second connection holds the SQLite write lock across the pending rotation's expiry, via tools.friends confirm.
+  test('tools.friends confirm refuses a pending rotation that expires while waiting for the SQLite write lock', T, async (t) => {
+    const confirmUnderLock = async (prefix, id, expired) => {
+      const ctx = rotationExpiringUnderALock(t, prefix, { id, expired });
+      const tools = createTools({
+        store: ctx.store,
+        identity: A,
+        address: ADDRESS_A,
+        account: ACCOUNT_A,
+        robot: null,
+        submitTimeoutMs: 3000,
+        pollMs: 10,
+        kick: () => {},
+        clock: ctx.clock,
+      });
+      const out = await tools.friends({ action: 'confirm', code: codeOf(B2) });
+      assertWaitedForTheLock(ctx);
+      return { ...ctx, out };
+    };
+
+    const { store, expires, clock, out } = await confirmUnderLock('r5-tools-', mid(0x51), true);
+    assert.ok(clock() >= expires, 'setup: write lock outlasted the pending rotation');
     assert.equal(out.status, 'refused', `expired-under-lock confirm must be refused: ${JSON.stringify(out)}`);
     assert.equal(out.text, `no pending key rotation for ${codeOf(B2)}`);
     assert.equal(friendsMod.getFriend(store, B.id).code, codeOf(B), 'friends.code unchanged');
     assertKeysEqual(friendsMod.friendKeys(store, B.id).pinned, cardKeys(B), 'friends.pinned_keys unchanged');
+
+    // Contrast: the same lock, let go while the clock still reads 1 ms before the expiry: the confirm goes through.
+    const current = await confirmUnderLock('r5-tools-current-', mid(0x55), false);
+    assert.equal(current.out.status, 'confirmed', JSON.stringify(current.out));
+    assert.equal(friendsMod.getFriend(current.store, B.id).code, codeOf(B2), 'friends.code switched to B2');
+    assertKeysEqual(friendsMod.friendKeys(current.store, B.id).pinned, cardKeys(B2), 'friends.pinned_keys switched to B2');
   });
 
-  // confirmRotation(store, { code, clock }) reads clock() inside the transaction (real holdWrite + deterministic clock check).
+  // confirmRotation(store, { code, clock }) reads clock() inside the transaction (isTransaction check, and a real write lock held by a second connection).
   test('confirmRotation reads clock inside the transaction (deterministic isTransaction check + real holdWrite)', T, async (t) => {
     // Part 1: Deterministic check — clock() is called only after BEGIN IMMEDIATE (store.db.isTransaction === true).
     {
@@ -1300,37 +1354,21 @@ describe('Clock read inside transaction in confirmRotation and tools.friends con
       assert.equal(okRes.outcome, 'confirmed');
     }
 
-    // Part 2: Real holdWrite worker with confirmRotation(store, { code, clock: Date.now }).
+    // Part 2: a real write lock of a second connection, with confirmRotation(store, { code, clock }).
     {
-      const s = scratch(t, 'r5-direct-lock-');
-      const file = path.join(s.dir, 'store.db');
-      const store = openStore(file);
-      s.onCleanup(() => store.close());
-      const now0 = Date.now();
-      befriendOn(store, A, B, { now: now0 - DAY, cardOpts: { now: now0 - DAY } });
-
-      const locker = await s.worker({ file });
-      assert.equal(locker.startError, null);
-
-      const expires = Date.now() + 300;
-      const rot = buildDecodedRotate({
-        from: B,
-        to: A,
-        newWho: B2,
-        id: mid(0x54),
-        created: expires - HOUR,
-        expires,
-        cardCreated: expires - HOUR,
-        cardExpires: expires + DAY,
-      });
-      friendsMod.receiveRotate(store, { self: selfOf(A), message: rot.message, card: rot.card, now: Date.now() });
-
-      await locker.request('holdWrite', { id: 'r5-direct-lock', holdMs: 700 });
-      assert.ok(expires - Date.now() > 0, 'setup: unexpired before lock wait');
-      const res = friendsMod.confirmRotation(store, { code: codeOf(B2), clock: Date.now });
-      assert.ok(Date.now() >= expires, 'setup: expired during lock wait');
+      const ctx = rotationExpiringUnderALock(t, 'r5-direct-lock-', { id: mid(0x54), expired: true });
+      const res = friendsMod.confirmRotation(ctx.store, { code: codeOf(B2), clock: ctx.clock });
+      assertWaitedForTheLock(ctx);
+      assert.ok(ctx.clock() >= ctx.expires, 'setup: expired during lock wait');
       assert.deepEqual(res, { outcome: 'not-found' });
-      assert.equal(friendsMod.getFriend(store, B.id).code, codeOf(B));
+      assert.equal(friendsMod.getFriend(ctx.store, B.id).code, codeOf(B));
+
+      // Contrast: the same lock, let go while the clock still reads 1 ms before the expiry: it confirms.
+      const current = rotationExpiringUnderALock(t, 'r5-direct-current-', { id: mid(0x56), expired: false });
+      const confirmed = friendsMod.confirmRotation(current.store, { code: codeOf(B2), clock: current.clock });
+      assertWaitedForTheLock(current);
+      assert.equal(confirmed.outcome, 'confirmed', JSON.stringify(confirmed));
+      assert.equal(friendsMod.getFriend(current.store, B.id).code, codeOf(B2));
     }
   });
 });
