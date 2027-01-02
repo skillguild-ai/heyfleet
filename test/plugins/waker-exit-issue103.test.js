@@ -359,19 +359,64 @@ async function waitForPidFile(spawned, pidFile, what) {
   }
 }
 
+function formatRejection(reason) {
+  if (reason instanceof Error) return reason.stack || reason.message;
+  try {
+    return typeof reason === 'string' ? JSON.stringify(reason) : String(reason);
+  } catch {
+    return Object.prototype.toString.call(reason);
+  }
+}
+
 // Captures child/store state at the exact microtask when closePromise settles,
-// before any extra event-loop turns or clock advances.
+// before any extra event-loop turns or clock advances. Tracks fulfillment vs.
+// rejection with an explicit boolean so falsy rejection reasons never pass
+// (2027-01-01).
 function trackCloseSettlement(closePromise, snapshot) {
   let settledAtClose = null;
   const tracked = Promise.resolve(closePromise).then(
     (value) => {
-      settledAtClose = { ...snapshot(), outcome: { value } };
+      settledAtClose = { ...snapshot(), rejected: false, value };
     },
-    (error) => {
-      settledAtClose = { ...snapshot(), outcome: { error } };
+    (reason) => {
+      settledAtClose = { ...snapshot(), rejected: true, reason };
     },
   );
   return { tracked, get: () => settledAtClose };
+}
+
+function assertCloseFulfilled(atClose, what) {
+  assert.ok(atClose !== null, `${what}: settlement snapshot missing`);
+  if (atClose.rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(atClose.reason)})`);
+  }
+}
+
+// Awaits shutdown settlement on the held clock and fails by assertion on any
+// rejection (including falsy reasons) while preserving the rejection details
+// (2027-01-01).
+async function assertShutdownFulfilled(clock, promise, what, limitMs) {
+  let settled = false;
+  let rejected = false;
+  let reason;
+  let value;
+  Promise.resolve(promise).then(
+    (v) => {
+      value = v;
+      settled = true;
+    },
+    (r) => {
+      rejected = true;
+      reason = r;
+      settled = true;
+    },
+  );
+  await clock.runDue();
+  await clock.until(() => settled, what, limitMs);
+  if (rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(reason)})`);
+  }
+  return value;
 }
 
 const leaseHolder = (store) =>
@@ -648,8 +693,7 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
     );
     const atClose = closeWatch.get();
-    assert.ok(atClose, 'Codex server.closed settled');
-    if (atClose.outcome.error) throw atClose.outcome.error;
+    assertCloseFulfilled(atClose, 'Codex server.closed after stdin EOF');
     closeDone = true;
 
     assert.equal(
@@ -739,8 +783,8 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
     if (!closeAttempted) {
       if (!ended) client.end();
       try {
-        await clock.runDue();
-        await clock.finish(
+        await assertShutdownFulfilled(
+          clock,
           server.closed,
           'Codex server cleanup close',
           Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
@@ -862,8 +906,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
     );
     const atClose = closeWatch.get();
-    assert.ok(atClose, 'Copilot server.closed settled');
-    if (atClose.outcome.error) throw atClose.outcome.error;
+    assertCloseFulfilled(atClose, 'Copilot server.closed after stdin EOF');
     closeDone = true;
 
     assert.equal(
@@ -954,8 +997,8 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
     if (!closeAttempted) {
       if (!ended) client.end();
       try {
-        await clock.runDue();
-        await clock.finish(
+        await assertShutdownFulfilled(
+          clock,
           server.closed,
           'Copilot server cleanup close',
           Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
@@ -1041,8 +1084,7 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
     stopAttempted = true;
     await clock.finish(closeWatch.tracked, 'Codex waker.stop()', 0);
     const atClose = closeWatch.get();
-    assert.ok(atClose, 'Codex waker.stop() settled');
-    if (atClose.outcome.error) throw atClose.outcome.error;
+    assertCloseFulfilled(atClose, 'Codex waker.stop()');
 
     assert.equal(
       atClose.childClosed,
@@ -1114,7 +1156,7 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       if (!entry.isClosed()) await entry.closed;
     }
     if (!stopAttempted) {
-      await clock.finish(stopPromise ?? waker.stop(), 'Codex waker cleanup', 0).catch(() => {});
+      await assertShutdownFulfilled(clock, stopPromise ?? waker.stop(), 'Codex waker cleanup', 0).catch(() => {});
     }
   }
 });
@@ -1196,8 +1238,7 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
     stopAttempted = true;
     await clock.finish(closeWatch.tracked, 'Copilot waker.stop()', 0);
     const atClose = closeWatch.get();
-    assert.ok(atClose, 'Copilot waker.stop() settled');
-    if (atClose.outcome.error) throw atClose.outcome.error;
+    assertCloseFulfilled(atClose, 'Copilot waker.stop()');
 
     assert.equal(
       atClose.childClosed,
@@ -1270,7 +1311,7 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
       if (!entry.isClosed()) await entry.closed;
     }
     if (!stopAttempted) {
-      await clock.finish(stopPromise ?? waker.stop(), 'Copilot waker cleanup', 0).catch(() => {});
+      await assertShutdownFulfilled(clock, stopPromise ?? waker.stop(), 'Copilot waker cleanup', 0).catch(() => {});
     }
   }
 });
@@ -1371,8 +1412,8 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     const pubsubCallsBeforeStop = pubsub.calls.length;
     ended = true;
     client.end();
-    await clock.runDue();
-    await clock.finish(
+    await assertShutdownFulfilled(
+      clock,
       server.closed,
       'Codex contrast server.closed',
       Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
@@ -1399,8 +1440,8 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     if (!closeDone && !ended) {
       client.end();
       try {
-        await clock.runDue();
-        await clock.finish(
+        await assertShutdownFulfilled(
+          clock,
           server.closed,
           'Codex contrast cleanup close',
           Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
@@ -1523,8 +1564,8 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     const pubsubCallsBeforeStop = pubsub.calls.length;
     ended = true;
     client.end();
-    await clock.runDue();
-    await clock.finish(
+    await assertShutdownFulfilled(
+      clock,
       server.closed,
       'Copilot contrast server.closed',
       Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
@@ -1551,8 +1592,8 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     if (!closeDone && !ended) {
       client.end();
       try {
-        await clock.runDue();
-        await clock.finish(
+        await assertShutdownFulfilled(
+          clock,
           server.closed,
           'Copilot contrast cleanup close',
           Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),

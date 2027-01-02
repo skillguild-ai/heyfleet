@@ -276,6 +276,42 @@ function trackScratchDbs(s, dir) {
   };
 }
 
+function formatRejection(reason) {
+  if (reason instanceof Error) return reason.stack || reason.message;
+  try {
+    return typeof reason === 'string' ? JSON.stringify(reason) : String(reason);
+  } catch {
+    return Object.prototype.toString.call(reason);
+  }
+}
+
+// Awaits shutdown settlement on the held clock and fails by assertion on any
+// rejection (including falsy reasons) while preserving the rejection details
+// (2027-01-01).
+async function assertShutdownFulfilled(clock, promise, what, limitMs) {
+  let settled = false;
+  let rejected = false;
+  let reason;
+  let value;
+  Promise.resolve(promise).then(
+    (v) => {
+      value = v;
+      settled = true;
+    },
+    (r) => {
+      rejected = true;
+      reason = r;
+      settled = true;
+    },
+  );
+  await clock.runDue();
+  await clock.until(() => settled, what, limitMs);
+  if (rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(reason)})`);
+  }
+  return value;
+}
+
 function world(t, program) {
   const s = scratch(t, 'say-so-');
   const clock = ownClock(t);
@@ -318,7 +354,7 @@ async function run(program, w, options, body) {
     }
     const asksAtStop = asks;
     try {
-      await w.clock.finish(running.stop(), 'mailroom stop', Math.max(outMs(), CLOSE_LIMIT_MS));
+      await assertShutdownFulfilled(w.clock, running.stop(), 'mailroom stop', Math.max(outMs(), CLOSE_LIMIT_MS));
       if (!bodyError && !settleError) {
         await watch(w.clock, 100, () => {
           assert.equal(asks, asksAtStop, 'no Google call after stop');
@@ -328,6 +364,7 @@ async function run(program, w, options, body) {
       w.forceCloseScratchDbs();
       if (!bodyError && !settleError) throw stopError;
     }
+    if (bodyError) w.forceCloseScratchDbs();
     if (!bodyError && settleError) {
       w.forceCloseScratchDbs();
       throw settleError;
@@ -616,7 +653,7 @@ describe('a single wake that fails keeps its own line', () => {
 
 describe('Copilot in the Orca plugin: other settings, or none, end it without a line', () => {
   const program = PROGRAMS['Copilot in the Orca plugin'];
-  const closes = (clock, running) => clock.finish(running.closed, 'the mailroom to end', 5000);
+  const closes = (clock, running) => assertShutdownFulfilled(clock, running.closed, 'the mailroom to end', 5000);
   for (const [what, change] of [
     ['a changed address', (w) => fs.writeFileSync(w.file('config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(w.file('config.json'), 'utf8')), machine: 'mac-new' }))],
     ['config.json gone', (w) => fs.rmSync(w.file('config.json'))],

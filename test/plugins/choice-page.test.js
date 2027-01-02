@@ -99,6 +99,42 @@ function trackScratchDbs(s, dir) {
   };
 }
 
+function formatRejection(reason) {
+  if (reason instanceof Error) return reason.stack || reason.message;
+  try {
+    return typeof reason === 'string' ? JSON.stringify(reason) : String(reason);
+  } catch {
+    return Object.prototype.toString.call(reason);
+  }
+}
+
+// Awaits shutdown settlement on the held clock and fails by assertion on any
+// rejection (including falsy reasons) while preserving the rejection details
+// (2027-01-01).
+async function assertShutdownFulfilled(clock, promise, what, limitMs) {
+  let settled = false;
+  let rejected = false;
+  let reason;
+  let value;
+  Promise.resolve(promise).then(
+    (v) => {
+      value = v;
+      settled = true;
+    },
+    (r) => {
+      rejected = true;
+      reason = r;
+      settled = true;
+    },
+  );
+  await clock.runDue();
+  await clock.until(() => settled, what, limitMs);
+  if (rejected) {
+    assert.fail(`${what}: rejected unexpectedly (${formatRejection(reason)})`);
+  }
+  return value;
+}
+
 // One tool server of `harness` on `home`, on a held clock installed right
 // before it starts and closed cleanly on that clock when the test ends.
 async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, choice } = {}) {
@@ -123,7 +159,7 @@ async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, choice
     try {
       const callsBefore = pubsub.calls.length;
       rawClient.end();
-      await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
+      await assertShutdownFulfilled(clock, server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
       await watch(clock, 50, () => {
         assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
       });
