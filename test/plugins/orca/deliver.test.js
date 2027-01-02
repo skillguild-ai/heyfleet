@@ -16,8 +16,9 @@
 //   the Orca row of the wake table and the normative rules under it.
 //
 // The orca CLI is a fake executable (helpers fakeOrcaBin) that records its
-// argv and body file and prints a chosen result; openTerminal runs the real
-// command line with /bin/sh -c (helpers terminals).
+// argv and body file and prints a chosen result; openTerminal runs the send
+// line in a real shell, its values as positional parameters of a fixed script
+// (helpers sendLineArgs), and refuses any other line (2027-01-02).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as deliver from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, listTree } from './helpers.js';
+import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, listTree, sendLineArgs } from './helpers.js';
 
 const { deliverMail } = deliver;
 
@@ -74,9 +75,9 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   return { s, home, botFolder, dir, fake, term, clock, send };
 }
 
-// Runs the real /bin/sh -c command like helpers terminals, and exposes the
-// child's exit event so eventClock wakes deliverMail on shell completion
-// rather than elapsed real time (2026-12-31).
+// Runs the send line like helpers terminals, and exposes the child's exit
+// event so eventClock wakes deliverMail on shell completion rather than
+// elapsed real time (2026-12-31).
 function eventTerminals(t, { fail = false } = {}) {
   const opened = [];
   const closed = [];
@@ -105,7 +106,7 @@ function eventTerminals(t, { fail = false } = {}) {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', command], {
+      const proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,
@@ -564,7 +565,7 @@ test('no exit code within timeoutMs: uncertain, and the terminal is closed', pos
     sleep: clock.sleep,
     openTerminal: async ({ path: cwd, title, command }) => {
       opened.push({ terminalId: 'term-1', path: cwd, title, command });
-      proc = spawn('/bin/sh', ['-c', command], {
+      proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,

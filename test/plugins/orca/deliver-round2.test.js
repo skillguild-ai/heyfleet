@@ -19,7 +19,9 @@
 //   the claim).
 //
 // As in deliver.test.js: a fake orca executable (helpers fakeOrcaBin) and
-// terminals that run the real command with /bin/sh -c (helpers terminals).
+// terminals that run the send line in a real shell, its values as positional
+// parameters of a fixed script (helpers sendLineArgs), and refuse any other
+// line (2027-01-02).
 //
 // No real time decides a result here (rule of 2026-12-28; these tests moved
 // to it 2026-12-29). A test about the deadline gives deliverMail a fake clock
@@ -38,7 +40,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KQ_ID, OWN_S, fakeOrcaBin, listTree } from './helpers.js';
+import { KQ_ID, OWN_S, fakeOrcaBin, listTree, sendLineArgs } from './helpers.js';
 
 const TEST_LIMIT_MS = 30_000;
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: TEST_LIMIT_MS };
@@ -51,9 +53,9 @@ const REFUSED = (code = 'runtime_error') => JSON.stringify({ ok: false, error: {
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
 
-// Runs the real /bin/sh -c command like helpers terminals, and exposes the
-// child's exit event so eventClock wakes deliverMail on shell completion
-// rather than elapsed real time (2027-01-01).
+// Runs the send line like helpers terminals, and exposes the child's exit
+// event so eventClock wakes deliverMail on shell completion rather than
+// elapsed real time (2027-01-01).
 function eventTerminals(t, { noId = false } = {}) {
   const opened = [];
   const closed = [];
@@ -83,7 +85,7 @@ function eventTerminals(t, { noId = false } = {}) {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', command], {
+      const proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,
@@ -283,9 +285,10 @@ function untilSleeper(clock, pending, seq, what, filter) {
   ]);
 }
 
-// Runs a recorded command line to its end the way helpers terminals does
-// (/bin/sh -c, the same folder and env, a process group of its own), only
-// when the test calls it. A child still running when the test ends is killed.
+// Runs a recorded send line to its end the way helpers terminals does (its
+// values as positional parameters of the fixed script, the same folder and
+// env, a process group of its own), only when the test calls it. A child still
+// running when the test ends is killed.
 function commandRunner(s) {
   const procs = [];
   s.onCleanup(async () => {
@@ -301,7 +304,7 @@ function commandRunner(s) {
     }
   });
   return ({ path: cwd, command }) => {
-    const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, detached: true, stdio: 'ignore' });
+    const proc = spawn('/bin/sh', sendLineArgs(command), { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, detached: true, stdio: 'ignore' });
     proc.exited = new Promise((resolve) => {
       proc.once('error', () => resolve());
       proc.once('exit', () => resolve());

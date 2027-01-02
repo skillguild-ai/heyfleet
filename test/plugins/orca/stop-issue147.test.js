@@ -57,7 +57,7 @@ import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import {
   A, KQ_ID, OPS_ID, OWN_S, HOME_S, FAST, TOKENS, pluginDir,
   makeBotFolder, psOf, botHome, ownChat, terminals, orcaStore, orcaDir, holdHome,
-  announcedRows, messageState, leaseHolder, listTree, ORCA_COMMAND,
+  announcedRows, messageState, leaseHolder, listTree, ORCA_COMMAND, sendLineArgs,
 } from './helpers.js';
 import { snapshot, watchLease, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 
@@ -569,7 +569,9 @@ function deliverWorld(t, orcaOptions = { stdout: OK }) {
   return { s, clock, dir, fake, term, mail };
 }
 
-const runCommand = (command) => spawnSync('/bin/sh', ['-c', command], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
+// Runs the send line to its end, now; any other line fails an assertion
+// (helpers sendLineArgs).
+const runCommand = (command) => spawnSync('/bin/sh', sendLineArgs(command), { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
 
 test('deliver.js exports STOP_MS = 2000', () => {
   assert.equal(deliverLib.STOP_MS, 2000);
