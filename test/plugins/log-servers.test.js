@@ -52,10 +52,59 @@ const OTHER = { 'claude-code': 'codex', codex: 'claude-code', copilot: 'codex', 
 const PROPERTIES = ['from', 'to', 'since', 'until', 'id'];
 const textOf = (result) => result.content.map((c) => c.text).join('');
 
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
 // One tool server of `harness` on `home`, on a held clock installed right
 // before it starts and closed cleanly on that clock when the test ends.
 async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, emptyWaitMs = 1 } = {}) {
   const clock = heldClock(t, now);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
   const outMs = pubsub ? pullsOut(pubsub, emptyWaitMs) : () => 0;
   const { input, output } = mcpStreams();
   const rawClient = mcpClient(input, output, { timeoutMs: null });
@@ -71,13 +120,18 @@ async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, emptyW
     server = await startToolServer({ harness, home, input, output, pubsub, tokens, certs, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs: 300 });
   }
   s.onCleanup(async () => {
-    const callsBefore = pubsub ? pubsub.calls.length : 0;
-    rawClient.end();
-    await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
-    if (pubsub) {
-      await watch(clock, 50, () => {
-        assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
-      });
+    try {
+      const callsBefore = pubsub ? pubsub.calls.length : 0;
+      rawClient.end();
+      await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
+      if (pubsub) {
+        await watch(clock, 50, () => {
+          assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
+        });
+      }
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
     }
   });
   await clock.finish(rawClient.initialize(), `${harness} initialize`, CLOSE_LIMIT_MS);
@@ -235,8 +289,9 @@ function notedAtFirstStep(inner, first) {
 }
 
 // Captures every DatabaseSync connection and every SQL statement + SQLite
-// authorizer action executed in this process; restores prototypes in t.after.
-function spyStatements(t) {
+// authorizer action executed in this process; restores prototypes on s.onCleanup
+// so nesting with trackScratchDbs stays strictly LIFO.
+function spyStatements(s) {
   const D = DatabaseSync.prototype;
   const S = StatementSync.prototype;
   const kept = { exec: D.exec, prepare: D.prepare, setAuthorizer: D.setAuthorizer, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
@@ -295,7 +350,7 @@ function spyStatements(t) {
     const sql = this.sourceSQL;
     return notedAtFirstStep(kept.iterate.apply(this, args), () => note(statement?.db, sql, statement?.actions ?? []));
   };
-  t.after(() => {
+  s.onCleanup(() => {
     Object.assign(D, { exec: kept.exec, prepare: kept.prepare, setAuthorizer: kept.setAuthorizer });
     Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
     for (const [db, own] of theirs) if (db.isOpen) kept.setAuthorizer.call(db, own ?? null);
@@ -316,13 +371,19 @@ test('orca: log from the Home Chat of an Orca bot asks Orca nothing, writes no c
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
   assert.equal(ctx.store.db.prepare('SELECT count(*) AS n FROM chats').get().n, 0, 'set-up: no row in chats');
 
-  const spy = spyStatements(t);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const spy = spyStatements(s);
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startOrcaToolServer({ home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300 });
   s.onCleanup(async () => {
-    client.end();
-    await clock.finish(server.closed, 'the orca tool server to close', CLOSE_LIMIT_MS);
+    try {
+      client.end();
+      await clock.finish(server.closed, 'the orca tool server to close', CLOSE_LIMIT_MS);
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
+    }
   });
   await clock.finish(client.initialize(), 'the orca tool server to initialize', CLOSE_LIMIT_MS);
 
@@ -341,8 +402,10 @@ test('orca: log from the Home Chat of an Orca bot asks Orca nothing, writes no c
 
   const other = new DatabaseSync(ctx.file, { timeout: 0 });
   s.onCleanup(() => {
-    if (other.isTransaction) other.exec('ROLLBACK');
-    other.close();
+    if (other.isOpen) {
+      if (other.isTransaction) other.exec('ROLLBACK');
+      other.close();
+    }
   });
   other.exec('BEGIN IMMEDIATE');
   let committed = false;

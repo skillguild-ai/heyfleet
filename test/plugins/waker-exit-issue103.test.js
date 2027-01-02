@@ -24,49 +24,25 @@
 //
 // Time (2027-01-01): each test holds Date, setTimeout, setInterval and
 // performance.now on one clock (fixtures/held-clock.js) before any store, lease,
-// server or waker starts. Surrogate child scripts are static text with no
-// timers of their own, and realWork polls only real OS child spawn/exit events
-// without advancing the test's clock. The per-test timeout is only a safety
-// limit.
+// server or waker starts. execFile timeouts are virtualized onto the held clock
+// so zero real 15 s timers run; surrogate child scripts are static text with no
+// timers of their own; real child exit is awaited via ChildProcess 'close'
+// events directly, and shutdown/post-exit commits are bounded strictly on mock
+// time. The per-test timeout is only a safety limit.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ChildProcess, execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { attemptCount, claimAnnouncements, listUnread } from '../../core/notices.js';
-import { startCodexToolServer } from '../../plugins/codex/scripts/server.js';
-import {
-  codexQueue,
-  startWaker as startCodexWaker,
-} from '../../plugins/codex/scripts/waker.js';
-import * as codexWakerNs from '../../plugins/codex/scripts/waker.js';
-import { startCopilotToolServer } from '../../plugins/copilot/scripts/server.js';
-import {
-  APP_EXECUTABLE,
-  copilotSend,
-  startWaker as startCopilotWaker,
-} from '../../core/copilot-waker.js';
-import * as copilotWakerNs from '../../core/copilot-waker.js';
 import { scratch, waitFor } from '../core/helpers/procs.js';
 import { heldClock } from '../core/fixtures/held-clock.js';
 import { pullsOut, watch } from '../core/fixtures/held-watch.js';
-
-// Since 2026-12-28 each wake keeps its own record (wakeRecords) instead of
-// one hold per chat; both wakers' wakeRecords are looked up when called, so
-// that a waker without it fails the test that needs it, by name. A stop while
-// the line or send is in flight leaves no record that can retry; in Codex the
-// line's record stays, for its start and its opening.
-const recordsOf = (ns, store, chat) => {
-  assert.equal(typeof ns.wakeRecords, 'function', 'the waker exports wakeRecords');
-  return ns.wakeRecords(store, chat);
-};
-const codexRecords = (store, chat) => recordsOf(codexWakerNs, store, chat);
-const copilotRecords = (store, chat) => recordsOf(copilotWakerNs, store, chat);
-// A record that can still give a retry: promoted, and keeping a notice.
-const canRetry = (records) => records.filter((r) => r.pending !== true && (r.ids ?? []).length > 0);
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { certs, MINUTE, NOW } from '../core/helpers/messages.js';
@@ -87,13 +63,131 @@ import {
 } from './copilot/helpers.js';
 import { claimedIds, logRecorder, assertOneLine } from './copilot/waker-helpers.js';
 
-const execFileAsync = promisify(execFile);
+const { ChildProcess } = childProcess;
+const origExecFile = childProcess.execFile;
+const origSpawn = childProcess.spawn;
+
+// Active per-test child observer installed by installChildObserver(s).
+let activeObserver = null;
+
+function parseExecFileArgs(file, argsOrOpts, optsOrCb, maybeCb) {
+  let args = [];
+  let options = {};
+  let callback;
+  if (Array.isArray(argsOrOpts)) {
+    args = argsOrOpts;
+    if (typeof optsOrCb === 'function') {
+      callback = optsOrCb;
+    } else {
+      if (optsOrCb && typeof optsOrCb === 'object') options = optsOrCb;
+      if (typeof maybeCb === 'function') callback = maybeCb;
+    }
+  } else if (typeof argsOrOpts === 'function') {
+    callback = argsOrOpts;
+  } else {
+    if (argsOrOpts && typeof argsOrOpts === 'object') options = argsOrOpts;
+    if (typeof optsOrCb === 'function') callback = optsOrCb;
+  }
+  return { file, args, options, callback };
+}
+
+// Wraps child_process.execFile (preserving util.promisify.custom) and
+// child_process.spawn BEFORE importing the server/waker modules so every child
+// spawn is observed synchronously and positive execFile timeouts live on the
+// held mock clock (zero real 15 s execFile timers).
+function wrappedExecFile(file, argsOrOpts, optsOrCb, maybeCb) {
+  const parsed = parseExecFileArgs(file, argsOrOpts, optsOrCb, maybeCb);
+  const observer = activeObserver;
+  const origTimeout = parsed.options?.timeout;
+  const virtualize = observer !== null && typeof origTimeout === 'number' && origTimeout > 0;
+  const passOptions = virtualize ? { ...parsed.options, timeout: 0 } : parsed.options;
+  const child = parsed.callback
+    ? origExecFile(parsed.file, parsed.args, passOptions, parsed.callback)
+    : origExecFile(parsed.file, parsed.args, passOptions);
+  if (observer !== null) {
+    observer.record({
+      kind: 'execFile',
+      file: parsed.file,
+      args: parsed.args,
+      options: parsed.options,
+      child,
+      virtualTimeoutMs: virtualize ? origTimeout : 0,
+    });
+  }
+  return child;
+}
+
+wrappedExecFile[promisify.custom] = function execFilePromisified(...args) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  promise.child = wrappedExecFile(...args, (err, stdout, stderr) => {
+    if (err !== null) {
+      err.stdout = stdout;
+      err.stderr = stderr;
+      reject(err);
+    } else {
+      resolve({ stdout, stderr });
+    }
+  });
+  return promise;
+};
+
+function wrappedSpawn(command, argsOrOpts, maybeOpts) {
+  let args = [];
+  let options = {};
+  if (Array.isArray(argsOrOpts)) {
+    args = argsOrOpts;
+    if (maybeOpts && typeof maybeOpts === 'object') options = maybeOpts;
+  } else if (argsOrOpts && typeof argsOrOpts === 'object') {
+    options = argsOrOpts;
+  }
+  const child = origSpawn(command, args, options);
+  if (activeObserver !== null) {
+    activeObserver.record({
+      kind: 'spawn',
+      file: command,
+      args,
+      options,
+      child,
+      virtualTimeoutMs: 0,
+    });
+  }
+  return child;
+}
+
+childProcess.execFile = wrappedExecFile;
+childProcess.spawn = wrappedSpawn;
+syncBuiltinESMExports();
+
+const { startCodexToolServer } = await import('../../plugins/codex/scripts/server.js');
+const codexWakerNs = await import('../../plugins/codex/scripts/waker.js');
+const { codexQueue, startWaker: startCodexWaker } = codexWakerNs;
+const { startCopilotToolServer } = await import('../../plugins/copilot/scripts/server.js');
+const copilotWakerNs = await import('../../core/copilot-waker.js');
+const { APP_EXECUTABLE, copilotSend, startWaker: startCopilotWaker } = copilotWakerNs;
+
+// Since 2026-12-28 each wake keeps its own record (wakeRecords) instead of
+// one hold per chat; both wakers' wakeRecords are looked up when called, so
+// that a waker without it fails the test that needs it, by name. A stop while
+// the line or send is in flight leaves no record that can retry; in Codex the
+// line's record stays, for its start and its opening.
+const recordsOf = (ns, store, chat) => {
+  assert.equal(typeof ns.wakeRecords, 'function', 'the waker exports wakeRecords');
+  return ns.wakeRecords(store, chat);
+};
+const codexRecords = (store, chat) => recordsOf(codexWakerNs, store, chat);
+const copilotRecords = (store, chat) => recordsOf(copilotWakerNs, store, chat);
+// A record that can still give a retry: promoted, and keeping a notice.
+const canRetry = (records) => records.filter((r) => r.pending !== true && (r.ids ?? []).length > 0);
+
+const execFileAsync = promisify(childProcess.execFile);
 const posixOnly = { skip: process.platform === 'win32', timeout: 60_000 };
 const EMPTY_WAIT_MS = 20;
 const CLOSE_LIMIT_MS = 200;
+const WATCH_MS = 250;
 
 // Real timer captured before any test mocks timers, used solely to wait for
-// real OS child process events without advancing the held clock.
+// real OS child startup (surrogate writing its pidFile) without advancing the
+// held clock.
 const realSetTimeout = setTimeout;
 const realPause = () => new Promise((resolve) => realSetTimeout(resolve, 1));
 const realWork = (done, what) =>
@@ -107,42 +201,177 @@ const signalName = (signal) =>
     ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal)
     : signal ?? 'SIGTERM';
 
-// Spies ChildProcess.prototype.kill for the duration of one test to record
-// every signal sent to each child PID without affecting process.kill cleanup.
-function spyChildKills(t) {
-  const byPid = new Map();
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
+// Records every ChildProcess spawned via execFile/spawn during one test,
+// schedules any positive execFile timeout on the held mock clock (clearing it
+// on child close/error), and records signals sent via ChildProcess.prototype.kill.
+function installChildObserver(s) {
+  const spawns = [];
+  const killsByPid = new Map();
   const origKill = ChildProcess.prototype.kill;
   ChildProcess.prototype.kill = function kill(signal, ...rest) {
     if (Number.isInteger(this.pid)) {
-      const list = byPid.get(this.pid) ?? [];
+      const list = killsByPid.get(this.pid) ?? [];
       list.push(signalName(signal));
-      byPid.set(this.pid, list);
+      killsByPid.set(this.pid, list);
     }
     return origKill.call(this, signal, ...rest);
   };
-  t.after(() => {
-    ChildProcess.prototype.kill = origKill;
+  const observer = {
+    record({ kind, file, args, options, child, virtualTimeoutMs }) {
+      let closedFlag = false;
+      let timer = null;
+      if (virtualTimeoutMs > 0) {
+        const killSignal = options?.killSignal ?? 'SIGTERM';
+        timer = globalThis.setTimeout(() => {
+          timer = null;
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill(killSignal);
+            } catch {
+              // already exited
+            }
+          }
+        }, virtualTimeoutMs);
+        timer?.unref?.();
+      }
+      const clearTimer = () => {
+        if (timer !== null) {
+          globalThis.clearTimeout(timer);
+          timer = null;
+        }
+      };
+      const closed = new Promise((resolve) => {
+        const done = (info) => {
+          if (closedFlag) return;
+          closedFlag = true;
+          clearTimer();
+          resolve(info);
+        };
+        child.once('close', (code, signal) => done({ code, signal, error: null }));
+        child.once('error', (error) => done({ code: null, signal: null, error }));
+      });
+      spawns.push({
+        kind,
+        file,
+        args,
+        options,
+        child,
+        closed,
+        isClosed: () => closedFlag,
+      });
+    },
+  };
+  activeObserver = observer;
+  const killAllOpen = () => {
+    for (const entry of spawns) {
+      if (!entry.isClosed()) {
+        try {
+          origKill.call(entry.child, 'SIGKILL');
+        } catch {
+          // already exited
+        }
+      }
+    }
+  };
+  s.onCleanup(async () => {
+    try {
+      killAllOpen();
+      for (const entry of spawns) {
+        if (!entry.isClosed()) await entry.closed;
+      }
+    } finally {
+      activeObserver = null;
+      ChildProcess.prototype.kill = origKill;
+    }
   });
-  return (pid) => [...(byPid.get(pid) ?? [])];
+  return {
+    spawns,
+    killsFor: (pid) => [...(killsByPid.get(pid) ?? [])],
+    killAllOpen,
+  };
 }
 
-// Finishes a close/stop promise that may wait for in-flight fake-Google pulls
-// on the held clock (up to outMs(), capped at CLOSE_LIMIT_MS) and for a real
-// OS child process to be reaped.
-async function finishClose(clock, promise, outMs, what) {
-  let settled = false;
-  let outcome;
-  const tracked = Promise.resolve(promise).then(
-    (value) => { settled = true; outcome = { value }; },
-    (error) => { settled = true; outcome = { error }; },
+// Verifies the wake execFile call carried its real 15 s SIGKILL no-shell options.
+function assertWakeExecOptions(spawned, label) {
+  assert.equal(spawned.kind, 'execFile', `${label}: spawned via execFile`);
+  assert.equal(spawned.options?.timeout, 15_000, `${label}: wake execFile timeout must be 15000 ms`);
+  assert.equal(spawned.options?.killSignal, 'SIGKILL', `${label}: wake execFile killSignal must be SIGKILL`);
+  assert.equal(spawned.options?.shell, false, `${label}: wake execFile shell must be false`);
+}
+
+// Waits for the hanging surrogate to install its SIGTERM trap and write pidFile;
+// bails immediately with ERR_ASSERTION if the child exits before writing it.
+async function waitForPidFile(spawned, pidFile, what) {
+  await realWork(() => fs.existsSync(pidFile) || spawned.isClosed(), what);
+  if (spawned.isClosed() && !fs.existsSync(pidFile)) {
+    const exit = await spawned.closed;
+    assert.fail(
+      `${what}: child exited before writing pidFile (code=${exit.code}, signal=${exit.signal}, error=${exit.error?.message ?? 'none'})`,
+    );
+  }
+}
+
+// Captures child/store state at the exact microtask when closePromise settles,
+// before any extra event-loop turns or clock advances.
+function trackCloseSettlement(closePromise, snapshot) {
+  let settledAtClose = null;
+  const tracked = Promise.resolve(closePromise).then(
+    (value) => {
+      settledAtClose = { ...snapshot(), outcome: { value } };
+    },
+    (error) => {
+      settledAtClose = { ...snapshot(), outcome: { error } };
+    },
   );
-  await clock.runDue();
-  const need = Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS);
-  if (need > 0) await clock.advance(need);
-  await realWork(() => settled, what);
-  await tracked;
-  if (outcome.error) throw outcome.error;
-  return outcome.value;
+  return { tracked, get: () => settledAtClose };
 }
 
 const leaseHolder = (store) =>
@@ -325,7 +554,8 @@ function makeFastExitSurrogate(s, name) {
 test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-srv-');
   const clock = heldClock(t, NOW);
-  const killsFor = spyChildKills(t);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const children = installChildObserver(s);
   const surrogate = makeHangingSurrogate(s, 'codex-surrogate');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
@@ -372,37 +602,75 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
   });
 
   let ended = false;
+  let closeAttempted = false;
   let closeDone = false;
+  let testFailed = false;
   try {
     assert.equal(server.on, true, 'set-up: bundled codex path turns the Codex server on');
     await clock.finish(client.initialize(), 'Codex initialize', CLOSE_LIMIT_MS);
     await clock.until(
-      () => leaseHolder(ctx.store) !== null && claimedIds(ctx.store, 'chat-kq').length === 2,
+      () => leaseHolder(ctx.store) !== null && claimedIds(ctx.store, 'chat-kq').length === 2 && children.spawns.length >= 1,
       'default codexQueue to claim chat-kq and start child',
       500,
     );
-    await realWork(() => fs.existsSync(surrogate.pidFile), 'default codexQueue to launch the surrogate child');
+    const spawned = children.spawns[0];
+    assertWakeExecOptions(spawned, 'Codex wake');
+    await waitForPidFile(spawned, surrogate.pidFile, 'default codexQueue to launch the surrogate child');
     const childPid = readPid(surrogate.pidFile);
+    assert.equal(spawned.child.pid, childPid, 'set-up: observed child matches surrogate PID');
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before stdin EOF');
     assert.ok(leaseHolder(ctx.store), 'set-up: server holds the lease while wake is in flight');
 
+    await clock.runDue();
+    const spawnsBeforeStop = children.spawns.length;
     const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
+    const pubsubCallsBeforeStop = pubsub.calls.length;
+    const closeWatch = trackCloseSettlement(server.closed, () => ({
+      childClosed: spawned.isClosed(),
+      alive: isAlive(childPid),
+      marker: fs.existsSync(surrogate.markerFile),
+      lease: leaseHolder(ctx.store),
+    }));
     ended = true;
     client.end();
     await clock.runDue();
     assert.deepEqual(
-      killsFor(childPid),
+      children.killsFor(childPid),
       ['SIGKILL'],
       'stdin EOF must send SIGKILL to the in-flight wake child immediately',
     );
-    await finishClose(clock, server.closed, outMs, 'Codex server.closed after stdin EOF');
+    await spawned.closed;
+    closeAttempted = true;
+    await clock.finish(
+      closeWatch.tracked,
+      'Codex server.closed after stdin EOF',
+      Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+    );
+    const atClose = closeWatch.get();
+    assert.ok(atClose, 'Codex server.closed settled');
+    if (atClose.outcome.error) throw atClose.outcome.error;
     closeDone = true;
 
+    assert.equal(
+      atClose.childClosed,
+      true,
+      'in-flight Codex wake child must have closed before server.closed resolves',
+    );
+    assert.equal(
+      atClose.alive,
+      false,
+      'in-flight Codex wake child must not be alive when server.closed resolves',
+    );
     assert.equal(
       isAlive(childPid),
       false,
       'in-flight Codex wake child must be stopped and reaped before server.closed resolves',
+    );
+    assert.equal(
+      atClose.marker,
+      false,
+      'stopped Codex child must not write its completion marker',
     );
     assert.equal(
       fs.existsSync(surrogate.markerFile),
@@ -429,9 +697,11 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       0,
       'claimed notices get no duplicate hint of their own',
     );
+    assert.equal(atClose.lease, null, 'lease must be released before server.closed resolves');
     assert.equal(leaseHolder(ctx.store), null, 'lease must be released on exit');
 
     const launches = readLaunches(surrogate.launchesFile);
+    assert.equal(children.spawns.length, 1, 'only one Codex child spawned; second chat was not woken');
     assert.equal(launches.length, 1, 'second chat must not be woken on server exit');
     assert.deepEqual(claimedIds(ctx.store, 'chat-ops'), [], 'second chat has no claims');
     assert.equal(
@@ -448,15 +718,39 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       secrets: [secretWake, secretPassive, secretOps],
     });
     assert.deepEqual(errors, [], 'no mailroom errors');
-    await watch(clock, 100, () => {
+    await clock.runDue();
+    assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no immediate Google call after server.closed');
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Codex child after server.closed');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Codex launch after server.closed');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no late Google call after server.closed');
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Codex child after server.closed');
       assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after server.closed');
     });
+  } catch (err) {
+    testFailed = true;
+    throw err;
   } finally {
-    if (!ended) client.end();
+    children.killAllOpen();
     surrogate.killAll();
-    if (!closeDone) {
-      await finishClose(clock, server.closed, outMs, 'Codex server cleanup close').catch(() => {});
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
     }
+    if (!closeAttempted) {
+      if (!ended) client.end();
+      try {
+        await clock.runDue();
+        await clock.finish(
+          server.closed,
+          'Codex server cleanup close',
+          Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+        );
+        closeDone = true;
+      } catch {
+        // closeDone remains false; forceCloseScratchDbs runs below.
+      }
+    }
+    if (testFailed || !closeDone) forceCloseScratchDbs();
   }
 });
 
@@ -465,7 +759,8 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
 test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-srv-');
   const clock = heldClock(t, NOW);
-  const killsFor = spyChildKills(t);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const children = installChildObserver(s);
   const surrogate = makeHangingSurrogate(s, 'copilot-surrogate');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
@@ -520,34 +815,76 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
   });
 
   let ended = false;
+  let closeAttempted = false;
   let closeDone = false;
+  let testFailed = false;
   try {
     assert.equal(server.on, true, 'set-up: Copilot server is on');
     await clock.finish(client.initialize(), 'Copilot initialize', CLOSE_LIMIT_MS);
-    await clock.until(() => runCalls.length >= 1, 'copilotSend to invoke run', 500);
-    await realWork(() => fs.existsSync(surrogate.pidFile), 'copilotSend to launch the surrogate child');
+    await clock.until(
+      () => runCalls.length >= 1 && children.spawns.length >= 1,
+      'copilotSend to invoke run and spawn child',
+      500,
+    );
+    const spawned = children.spawns[0];
+    assertWakeExecOptions(spawned, 'Copilot wake');
+    await waitForPidFile(spawned, surrogate.pidFile, 'copilotSend to launch the surrogate child');
     const childPid = readPid(surrogate.pidFile);
+    assert.equal(spawned.child.pid, childPid, 'set-up: observed child matches surrogate PID');
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before stdin EOF');
     assert.ok(leaseHolder(ctx.store), 'set-up: server holds the lease while wake is in flight');
 
+    await clock.runDue();
+    const spawnsBeforeStop = children.spawns.length;
     const runCallsBeforeStop = runCalls.length;
     const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
+    const pubsubCallsBeforeStop = pubsub.calls.length;
+    const closeWatch = trackCloseSettlement(server.closed, () => ({
+      childClosed: spawned.isClosed(),
+      alive: isAlive(childPid),
+      marker: fs.existsSync(surrogate.markerFile),
+      lease: leaseHolder(ctx.store),
+    }));
     ended = true;
     client.end();
     await clock.runDue();
     assert.deepEqual(
-      killsFor(childPid),
+      children.killsFor(childPid),
       ['SIGKILL'],
       'stdin EOF must send SIGKILL to the in-flight wake child immediately',
     );
-    await finishClose(clock, server.closed, outMs, 'Copilot server.closed after stdin EOF');
+    await spawned.closed;
+    closeAttempted = true;
+    await clock.finish(
+      closeWatch.tracked,
+      'Copilot server.closed after stdin EOF',
+      Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+    );
+    const atClose = closeWatch.get();
+    assert.ok(atClose, 'Copilot server.closed settled');
+    if (atClose.outcome.error) throw atClose.outcome.error;
     closeDone = true;
 
+    assert.equal(
+      atClose.childClosed,
+      true,
+      'in-flight Copilot wake child must have closed before server.closed resolves',
+    );
+    assert.equal(
+      atClose.alive,
+      false,
+      'in-flight Copilot wake child must not be alive when server.closed resolves',
+    );
     assert.equal(
       isAlive(childPid),
       false,
       'in-flight Copilot wake child must be stopped and reaped before server.closed resolves',
+    );
+    assert.equal(
+      atClose.marker,
+      false,
+      'stopped Copilot child must not write its completion marker',
     );
     assert.equal(
       fs.existsSync(surrogate.markerFile),
@@ -572,10 +909,12 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       0,
       'claimed notices get no duplicate hint of their own',
     );
+    assert.equal(atClose.lease, null, 'lease must be released before server.closed resolves');
     assert.equal(leaseHolder(ctx.store), null, 'lease must be released on exit');
 
     assert.equal(runCalls.length, 1, 'copilotSend ran once; second chat was not woken');
     assert.equal(runCalls[0][0], APP_EXECUTABLE, 'copilotSend targeted the real app executable');
+    assert.equal(children.spawns.length, 1, 'only one Copilot child spawned');
     assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'only one surrogate child launched');
     assert.deepEqual(claimedIds(ctx.store, CHAT_2), [], 'second chat has no claims');
     assert.equal(
@@ -592,16 +931,41 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       secrets: [secretWake, secretPassive, secretOps],
     });
     assert.deepEqual(errors, [], 'no mailroom errors');
-    await watch(clock, 100, () => {
+    await clock.runDue();
+    assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no immediate Google call after server.closed');
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Copilot child after server.closed');
+    assert.equal(runCalls.length, runCallsBeforeStop, 'no immediate copilotSend run after server.closed');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Copilot launch after server.closed');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no late Google call after server.closed');
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Copilot child after server.closed');
       assert.equal(runCalls.length, runCallsBeforeStop, 'no late copilotSend run after server.closed');
       assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after server.closed');
     });
+  } catch (err) {
+    testFailed = true;
+    throw err;
   } finally {
-    if (!ended) client.end();
+    children.killAllOpen();
     surrogate.killAll();
-    if (!closeDone) {
-      await finishClose(clock, server.closed, outMs, 'Copilot server cleanup close').catch(() => {});
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
     }
+    if (!closeAttempted) {
+      if (!ended) client.end();
+      try {
+        await clock.runDue();
+        await clock.finish(
+          server.closed,
+          'Copilot server cleanup close',
+          Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+        );
+        closeDone = true;
+      } catch {
+        // closeDone remains false; forceCloseScratchDbs runs below.
+      }
+    }
+    if (testFailed || !closeDone) forceCloseScratchDbs();
   }
 });
 
@@ -610,7 +974,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
 test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-waker-');
   const clock = heldClock(t, NOW);
-  const killsFor = spyChildKills(t);
+  const children = installChildObserver(s);
   const surrogate = makeHangingSurrogate(s, 'codex-direct');
   const home = path.join(s.dir, 'home');
   const base = NOW - MINUTE;
@@ -644,30 +1008,61 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
   });
 
   let stopPromise = null;
-  let stopDone = false;
+  let stopAttempted = false;
   try {
-    await clock.until(() => claimedIds(ctx.store, 'chat-kq').length === 2, 'direct Codex waker to claim chat-kq', 500);
-    await realWork(() => fs.existsSync(surrogate.pidFile), 'direct Codex waker to launch surrogate child');
+    await clock.until(
+      () => claimedIds(ctx.store, 'chat-kq').length === 2 && children.spawns.length >= 1,
+      'direct Codex waker to claim chat-kq and spawn child',
+      500,
+    );
+    const spawned = children.spawns[0];
+    assertWakeExecOptions(spawned, 'direct Codex wake');
+    await waitForPidFile(spawned, surrogate.pidFile, 'direct Codex waker to launch surrogate child');
     const childPid = readPid(surrogate.pidFile);
+    assert.equal(spawned.child.pid, childPid, 'set-up: observed child matches surrogate PID');
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before waker.stop()');
 
+    const spawnsBeforeStop = children.spawns.length;
     const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
     stopPromise = waker.stop();
-    stopPromise.catch(() => {});
+    const closeWatch = trackCloseSettlement(stopPromise, () => ({
+      childClosed: spawned.isClosed(),
+      alive: isAlive(childPid),
+      marker: fs.existsSync(surrogate.markerFile),
+    }));
     await clock.runDue();
     assert.deepEqual(
-      killsFor(childPid),
+      children.killsFor(childPid),
       ['SIGKILL'],
       'waker.stop() must send SIGKILL to the in-flight wake child immediately',
     );
-    await finishClose(clock, stopPromise, () => 0, 'Codex waker.stop()');
-    stopDone = true;
+    await spawned.closed;
+    stopAttempted = true;
+    await clock.finish(closeWatch.tracked, 'Codex waker.stop()', 0);
+    const atClose = closeWatch.get();
+    assert.ok(atClose, 'Codex waker.stop() settled');
+    if (atClose.outcome.error) throw atClose.outcome.error;
 
+    assert.equal(
+      atClose.childClosed,
+      true,
+      'in-flight Codex child must have closed before waker.stop() resolves',
+    );
+    assert.equal(
+      atClose.alive,
+      false,
+      'in-flight Codex child must not be alive when waker.stop() resolves',
+    );
     assert.equal(
       isAlive(childPid),
       false,
       'in-flight Codex child must be killed and reaped before waker.stop() resolves',
+    );
+    assert.equal(
+      atClose.marker,
+      false,
+      'stopped Codex child must not write its marker',
     );
     assert.equal(
       fs.existsSync(surrogate.markerFile),
@@ -690,6 +1085,7 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
+    assert.equal(children.spawns.length, 1, 'only one Codex child spawned');
     assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'second chat must not be woken');
     assert.deepEqual(claimedIds(ctx.store, 'chat-ops'), [], 'second chat has no claims');
     assert.equal(
@@ -704,13 +1100,21 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       }
     }
     assert.deepEqual(errors, [], 'no waker errors');
-    await watch(clock, 100, () => {
+    await clock.runDue();
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Codex child after waker.stop()');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Codex launch after waker.stop()');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Codex child after waker.stop()');
       assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after waker.stop()');
     });
   } finally {
+    children.killAllOpen();
     surrogate.killAll();
-    if (!stopDone) {
-      await finishClose(clock, stopPromise ?? waker.stop(), () => 0, 'Codex waker cleanup').catch(() => {});
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
+    }
+    if (!stopAttempted) {
+      await clock.finish(stopPromise ?? waker.stop(), 'Codex waker cleanup', 0).catch(() => {});
     }
   }
 });
@@ -718,7 +1122,7 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
 test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-waker-');
   const clock = heldClock(t, NOW);
-  const killsFor = spyChildKills(t);
+  const children = installChildObserver(s);
   const surrogate = makeHangingSurrogate(s, 'copilot-direct');
   const home = path.join(s.dir, 'home');
   const base = NOW - MINUTE;
@@ -758,31 +1162,62 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
   });
 
   let stopPromise = null;
-  let stopDone = false;
+  let stopAttempted = false;
   try {
-    await clock.until(() => runCalls.length >= 1, 'direct Copilot waker to invoke run', 500);
-    await realWork(() => fs.existsSync(surrogate.pidFile), 'direct Copilot waker to launch surrogate child');
+    await clock.until(
+      () => runCalls.length >= 1 && children.spawns.length >= 1,
+      'direct Copilot waker to invoke run and spawn child',
+      500,
+    );
+    const spawned = children.spawns[0];
+    assertWakeExecOptions(spawned, 'direct Copilot wake');
+    await waitForPidFile(spawned, surrogate.pidFile, 'direct Copilot waker to launch surrogate child');
     const childPid = readPid(surrogate.pidFile);
+    assert.equal(spawned.child.pid, childPid, 'set-up: observed child matches surrogate PID');
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before waker.stop()');
 
+    const spawnsBeforeStop = children.spawns.length;
     const runCallsBeforeStop = runCalls.length;
     const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
     stopPromise = waker.stop();
-    stopPromise.catch(() => {});
+    const closeWatch = trackCloseSettlement(stopPromise, () => ({
+      childClosed: spawned.isClosed(),
+      alive: isAlive(childPid),
+      marker: fs.existsSync(surrogate.markerFile),
+    }));
     await clock.runDue();
     assert.deepEqual(
-      killsFor(childPid),
+      children.killsFor(childPid),
       ['SIGKILL'],
       'waker.stop() must send SIGKILL to the in-flight wake child immediately',
     );
-    await finishClose(clock, stopPromise, () => 0, 'Copilot waker.stop()');
-    stopDone = true;
+    await spawned.closed;
+    stopAttempted = true;
+    await clock.finish(closeWatch.tracked, 'Copilot waker.stop()', 0);
+    const atClose = closeWatch.get();
+    assert.ok(atClose, 'Copilot waker.stop() settled');
+    if (atClose.outcome.error) throw atClose.outcome.error;
 
+    assert.equal(
+      atClose.childClosed,
+      true,
+      'in-flight Copilot child must have closed before waker.stop() resolves',
+    );
+    assert.equal(
+      atClose.alive,
+      false,
+      'in-flight Copilot child must not be alive when waker.stop() resolves',
+    );
     assert.equal(
       isAlive(childPid),
       false,
       'in-flight Copilot child must be killed and reaped before waker.stop() resolves',
+    );
+    assert.equal(
+      atClose.marker,
+      false,
+      'stopped Copilot child must not write its marker',
     );
     assert.equal(
       fs.existsSync(surrogate.markerFile),
@@ -804,6 +1239,7 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
     assert.equal(runCalls.length, 1, 'second chat must not be woken');
+    assert.equal(children.spawns.length, 1, 'only one Copilot child spawned');
     assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'only one surrogate child launched');
     assert.deepEqual(claimedIds(ctx.store, CHAT_2), [], 'second chat has no claims');
     assert.equal(
@@ -818,14 +1254,23 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
       }
     }
     assert.deepEqual(errors, [], 'no waker errors');
-    await watch(clock, 100, () => {
+    await clock.runDue();
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Copilot child after waker.stop()');
+    assert.equal(runCalls.length, runCallsBeforeStop, 'no immediate copilotSend run after waker.stop()');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Copilot launch after waker.stop()');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Copilot child after waker.stop()');
       assert.equal(runCalls.length, runCallsBeforeStop, 'no late copilotSend run after waker.stop()');
       assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after waker.stop()');
     });
   } finally {
+    children.killAllOpen();
     surrogate.killAll();
-    if (!stopDone) {
-      await finishClose(clock, stopPromise ?? waker.stop(), () => 0, 'Copilot waker cleanup').catch(() => {});
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
+    }
+    if (!stopAttempted) {
+      await clock.finish(stopPromise ?? waker.stop(), 'Copilot waker cleanup', 0).catch(() => {});
     }
   }
 });
@@ -835,6 +1280,8 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
 test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-ok-');
   const clock = heldClock(t, NOW);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const children = installChildObserver(s);
   const surrogate = makeFastExitSurrogate(s, 'codex-fast');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
@@ -869,17 +1316,32 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     mailroom: { ...FAST, onError: (e) => errors.push(e) },
   });
 
-  let launchesBeforeStop = 0;
+  let ended = false;
+  let closeDone = false;
+  let testFailed = false;
   try {
     assert.equal(server.on, true);
     await clock.finish(client.initialize(), 'Codex contrast initialize', CLOSE_LIMIT_MS);
-    await clock.until(() => claimedIds(ctx.store, 'chat-kq').length === 1, 'Codex contrast waker to claim chat-kq', 500);
-    await realWork(() => fs.existsSync(surrogate.doneFile), 'fast-exit Codex surrogate to run');
-    const childPid = readPid(surrogate.doneFile);
-    await realWork(() => !isAlive(childPid), 'fast-exit Codex surrogate to be reaped');
-    await realWork(() => canRetry(codexRecords(ctx.store, 'chat-kq')).length === 1, 'Codex waker post-exit commit');
+    await clock.until(
+      () => claimedIds(ctx.store, 'chat-kq').length === 1 && children.spawns.length >= 1,
+      'Codex contrast waker to claim chat-kq and spawn child',
+      500,
+    );
+    const spawned = children.spawns[0];
+    assertWakeExecOptions(spawned, 'Codex contrast wake');
+    const exit = await spawned.closed;
+    assert.equal(exit.error, null, `Codex contrast surrogate spawn error: ${exit.error?.message}`);
+    assert.equal(exit.code, 0, 'Codex contrast surrogate must exit 0');
+    assert.equal(exit.signal, null, 'Codex contrast surrogate must not be signalled');
+    await clock.runDue();
+    assert.equal(
+      canRetry(codexRecords(ctx.store, 'chat-kq')).length,
+      1,
+      'Codex waker post-exit commit must complete immediately after child exit 0',
+    );
 
-    await watch(clock, 100, () => {
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(children.spawns.length, 1, 'no second Codex child spawned across later wake rounds');
       assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'no second launch across later wake rounds');
       assert.deepEqual(logs.lines, [], '0 error log lines across later wake rounds');
     });
@@ -903,21 +1365,60 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     );
     assert.deepEqual(logs.lines, [], '0 error log lines on clean wake');
     assert.deepEqual(errors, [], 'no mailroom errors');
-    launchesBeforeStop = launches.length;
-  } finally {
+
+    const spawnsBeforeStop = children.spawns.length;
+    const launchesBeforeStop = launches.length;
+    const pubsubCallsBeforeStop = pubsub.calls.length;
+    ended = true;
     client.end();
     await clock.runDue();
-    await clock.finish(server.closed, 'Codex contrast server.closed', Math.max(outMs(), CLOSE_LIMIT_MS));
+    await clock.finish(
+      server.closed,
+      'Codex contrast server.closed',
+      Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+    );
+    closeDone = true;
+    assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
+    await clock.runDue();
+    assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no immediate Google call after clean shutdown');
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Codex child after clean shutdown');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Codex launch after clean shutdown');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no late Google call after clean shutdown');
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Codex child after clean shutdown');
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after clean shutdown');
+    });
+  } catch (err) {
+    testFailed = true;
+    throw err;
+  } finally {
+    children.killAllOpen();
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
+    }
+    if (!closeDone && !ended) {
+      client.end();
+      try {
+        await clock.runDue();
+        await clock.finish(
+          server.closed,
+          'Codex contrast cleanup close',
+          Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+        );
+        closeDone = true;
+      } catch {
+        // closeDone remains false; forceCloseScratchDbs runs below.
+      }
+    }
+    if (testFailed || !closeDone) forceCloseScratchDbs();
   }
-  assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
-  await watch(clock, 100, () => {
-    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after clean shutdown');
-  });
 });
 
 test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue103-copilot-ok-');
   const clock = heldClock(t, NOW);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
+  const children = installChildObserver(s);
   const surrogate = makeFastExitSurrogate(s, 'copilot-fast');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
@@ -932,15 +1433,7 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
   const [nWake] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: secretBody }], { now: base + 1000 });
   ctx.lease.release();
 
-  let settled = 0;
-  const run = (_file, args, options) => {
-    const pending = execFileAsync(process.execPath, [surrogate.scriptPath, ...args], options);
-    pending.then(
-      () => { settled += 1; },
-      () => { settled += 1; },
-    );
-    return pending;
-  };
+  const run = (_file, args, options) => execFileAsync(process.execPath, [surrogate.scriptPath, ...args], options);
 
   const logs = logRecorder();
   const errors = [];
@@ -964,18 +1457,42 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     mailroom: { ...FAST, onError: (e) => errors.push(e) },
   });
 
-  let launchesBeforeStop = 0;
+  let ended = false;
+  let closeDone = false;
+  let testFailed = false;
   try {
     assert.equal(server.on, true);
     await clock.finish(client.initialize(), 'Copilot contrast initialize', CLOSE_LIMIT_MS);
-    await clock.until(() => claimedIds(ctx.store, CHAT_1).length === 1, 'Copilot contrast waker to claim CHAT_1', 500);
-    await realWork(
-      () => settled === 2 && fs.existsSync(surrogate.doneFile),
-      'fast-exit Copilot surrogate to complete the send and the read of the queue',
+    await clock.until(
+      () => claimedIds(ctx.store, CHAT_1).length === 1 && children.spawns.length >= 1,
+      'Copilot contrast waker to claim CHAT_1 and spawn send child',
+      500,
     );
-    await realWork(() => canRetry(copilotRecords(ctx.store, CHAT_1)).length === 1, 'Copilot waker post-exit commit');
+    const sendSpawn = children.spawns[0];
+    assertWakeExecOptions(sendSpawn, 'Copilot contrast send');
+    const sendExit = await sendSpawn.closed;
+    assert.equal(sendExit.error, null, `Copilot contrast send spawn error: ${sendExit.error?.message}`);
+    assert.equal(sendExit.code, 0, 'Copilot contrast send surrogate must exit 0');
+    assert.equal(sendExit.signal, null, 'Copilot contrast send surrogate must not be signalled');
 
-    await watch(clock, 100, () => {
+    await clock.runDue();
+    assert.equal(children.spawns.length, 2, 'Copilot contrast must spawn session queue child immediately after send exit 0');
+    const queueSpawn = children.spawns[1];
+    assertWakeExecOptions(queueSpawn, 'Copilot contrast queue');
+    const queueExit = await queueSpawn.closed;
+    assert.equal(queueExit.error, null, `Copilot contrast queue spawn error: ${queueExit.error?.message}`);
+    assert.equal(queueExit.code, 0, 'Copilot contrast queue surrogate must exit 0');
+    assert.equal(queueExit.signal, null, 'Copilot contrast queue surrogate must not be signalled');
+
+    await clock.runDue();
+    assert.equal(
+      canRetry(copilotRecords(ctx.store, CHAT_1)).length,
+      1,
+      'Copilot waker post-exit commit must complete immediately after queue child exit 0',
+    );
+
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(children.spawns.length, 2, 'no extra Copilot child spawned across later wake rounds');
       assert.equal(readLaunches(surrogate.launchesFile).length, 2, 'no extra launch across later wake rounds');
       assert.deepEqual(logs.lines, [], '0 error log lines across later wake rounds');
     });
@@ -1000,16 +1517,53 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     );
     assert.deepEqual(logs.lines, [], '0 error log lines on clean wake');
     assert.deepEqual(errors, [], 'no mailroom errors');
-    launchesBeforeStop = launches.length;
-  } finally {
+
+    const spawnsBeforeStop = children.spawns.length;
+    const launchesBeforeStop = launches.length;
+    const pubsubCallsBeforeStop = pubsub.calls.length;
+    ended = true;
     client.end();
     await clock.runDue();
-    await clock.finish(server.closed, 'Copilot contrast server.closed', Math.max(outMs(), CLOSE_LIMIT_MS));
+    await clock.finish(
+      server.closed,
+      'Copilot contrast server.closed',
+      Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+    );
+    closeDone = true;
+    assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
+    await clock.runDue();
+    assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no immediate Google call after clean shutdown');
+    assert.equal(children.spawns.length, spawnsBeforeStop, 'no immediate Copilot child after clean shutdown');
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no immediate Copilot launch after clean shutdown');
+    await watch(clock, WATCH_MS, () => {
+      assert.equal(pubsub.calls.length, pubsubCallsBeforeStop, 'no late Google call after clean shutdown');
+      assert.equal(children.spawns.length, spawnsBeforeStop, 'no late Copilot child after clean shutdown');
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after clean shutdown');
+    });
+  } catch (err) {
+    testFailed = true;
+    throw err;
+  } finally {
+    children.killAllOpen();
+    for (const entry of children.spawns) {
+      if (!entry.isClosed()) await entry.closed;
+    }
+    if (!closeDone && !ended) {
+      client.end();
+      try {
+        await clock.runDue();
+        await clock.finish(
+          server.closed,
+          'Copilot contrast cleanup close',
+          Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS),
+        );
+        closeDone = true;
+      } catch {
+        // closeDone remains false; forceCloseScratchDbs runs below.
+      }
+    }
+    if (testFailed || !closeDone) forceCloseScratchDbs();
   }
-  assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
-  await watch(clock, 100, () => {
-    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after clean shutdown');
-  });
 });
 
 // ============================================================ 5. Pre-aborted signal

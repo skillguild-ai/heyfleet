@@ -28,6 +28,7 @@ import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { idText, isFriend } from '../../core/friends.js';
 import { startOrcaMailroom } from '../../plugins/orca/bin/mailroom.js';
@@ -227,11 +228,60 @@ function assertProblemLines(lines, program, expected) {
   }
 }
 
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
 function world(t, program) {
   const s = scratch(t, 'say-so-');
   const clock = ownClock(t);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
   const w = appHome(s, program.harness);
-  return { s, clock, ...w, file: (name) => path.join(w.dir, name) };
+  return { s, clock, forceCloseScratchDbs, ...w, file: (name) => path.join(w.dir, name) };
 }
 
 // Runs the program over the home, gives body what it logs, and stops it on the
@@ -275,9 +325,13 @@ async function run(program, w, options, body) {
         });
       }
     } catch (stopError) {
+      w.forceCloseScratchDbs();
       if (!bodyError && !settleError) throw stopError;
     }
-    if (!bodyError && settleError) throw settleError;
+    if (!bodyError && settleError) {
+      w.forceCloseScratchDbs();
+      throw settleError;
+    }
   }
   for (const line of lines) {
     assert.equal(typeof line, 'string');

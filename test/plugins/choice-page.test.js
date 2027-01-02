@@ -25,6 +25,8 @@ process.env.TZ = 'UTC';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { friendJobs } from '../../core/friends.js';
 import { claimAnnouncements } from '../../core/notices.js';
 import { startToolServer } from '../../core/tool-server.js';
@@ -45,16 +47,66 @@ const T = { timeout: 90_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const EMPTY_WAIT_MS = 1; // matches connectHome's fakeGoogle emptyWaitMs
 const CLOSE_LIMIT_MS = 200;
+const CALL_LIMIT_MS = 500;
 const OTHER = { codex: 'claude-code', orca: 'claude-code', antigravity: 'codex', copilot: 'codex', 'claude-code': 'codex' };
 const APP = { 'claude-code': 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot', orca: 'Orca', antigravity: 'Antigravity' };
+
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
 
 // One tool server of `harness` on `home`, on a held clock installed right
 // before it starts and closed cleanly on that clock when the test ends.
 async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, choice } = {}) {
   const clock = heldClock(t, now);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
   const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: null });
+  const rawClient = mcpClient(input, output, { timeoutMs: null });
   const extra = choice === undefined ? {} : { choice };
   let server;
   if (harness === 'orca') {
@@ -68,16 +120,29 @@ async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, choice
     server = await startToolServer({ harness, home, input, output, pubsub, tokens, certs, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs: 300, ...extra });
   }
   s.onCleanup(async () => {
-    const callsBefore = pubsub.calls.length;
-    client.end();
-    await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
-    await watch(clock, 50, () => {
-      assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
-    });
+    try {
+      const callsBefore = pubsub.calls.length;
+      rawClient.end();
+      await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
+      await watch(clock, 50, () => {
+        assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
+      });
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
+    }
   });
-  client.init = await clock.finish(client.initialize(), `${harness} initialize`, CLOSE_LIMIT_MS);
+  const init = await clock.finish(rawClient.initialize(), `${harness} initialize`, CLOSE_LIMIT_MS);
   await clock.runDue();
-  return client;
+  const requestLabel = (method, params) =>
+    method === 'tools/call' && params?.name ? `${harness} tools/call ${params.name}` : `${harness} ${method}`;
+  return {
+    ...rawClient,
+    init,
+    call: (name, args) => clock.finish(rawClient.call(name, args), `${harness} tools/call ${name}`, CALL_LIMIT_MS),
+    request: (method, params, opts) =>
+      clock.finish(rawClient.request(method, params, opts), requestLabel(method, params), CALL_LIMIT_MS),
+  };
 }
 
 // A home where `harness` has jobs from `other` that wait, and its tool server
@@ -89,13 +154,30 @@ async function standIn(t, harness, bodies) {
   const jobs = await waitingJobs(h, harness, other, bodies);
   const client = await serve(t, h.s, h.now(), harness, h.home, { pubsub: h.mail.client(`${harness}-page`), tokens: h.tokens, choice: true });
   const pages = [];
+  let hostError = null;
+  const checkHost = () => {
+    if (hostError) {
+      const error = hostError;
+      hostError = null;
+      throw error;
+    }
+  };
   h.s.onCleanup(() => {
     for (const p of pages) p.close();
+    checkHost();
   });
   const readHtml = async () => {
     const reply = await client.request('resources/read', { uri: CHOICE_URI_TEXT });
     assert.equal(reply.error, undefined, JSON.stringify(reply.error));
     return reply.result.contents[0].text;
+  };
+  const callFromPage = async (params) => {
+    try {
+      return await client.request('tools/call', params);
+    } catch (error) {
+      if (error?.code === 'ERR_ASSERTION' && !hostError) hostError = error;
+      throw error;
+    }
   };
   // The agent calls show_choice once for a job; an app that draws the page
   // again gives it the stored input and result of that first call.
@@ -110,7 +192,12 @@ async function standIn(t, harness, bodies) {
       firstResults.set(id, toolResult);
     }
     const html = await readHtml();
-    const p = openPage({ html, call: (params) => client.request('tools/call', params), toolInput: { id }, toolResult, answers });
+    const p = openPage({ html, call: callFromPage, toolInput: { id }, toolResult, answers });
+    const rawSettled = p.settled.bind(p);
+    p.settled = async () => {
+      await rawSettled();
+      checkHost();
+    };
     pages.push(p);
     if (draw) await drawn(p);
     return p;

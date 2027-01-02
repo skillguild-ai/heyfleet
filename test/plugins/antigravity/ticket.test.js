@@ -27,6 +27,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { scratch } from '../../core/helpers/procs.js';
 import { B, ADDRESS, certs, MINUTE, NOW, HEX32 } from '../../core/helpers/messages.js';
 import { heldClock } from '../../core/fixtures/held-clock.js';
@@ -302,9 +303,58 @@ test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools 
 
 const CLOSE_LIMIT_MS = 200;
 
+// Tracks open DatabaseSync connections under `dir` so a failed teardown can
+// close leaked scratch handles before folder removal (2027-01-01). Never
+// called on a clean teardown, keeping omitted product closes visible.
+function trackScratchDbs(s, dir) {
+  const root = path.resolve(dir) + path.sep;
+  const D = DatabaseSync.prototype;
+  const origExec = D.exec;
+  const origPrepare = D.prepare;
+  const dbs = new Set();
+  const note = (db) => {
+    if (!db || !db.isOpen) return;
+    let loc;
+    try {
+      loc = db.location();
+    } catch {
+      return;
+    }
+    if (typeof loc === 'string' && loc !== '' && path.resolve(loc).startsWith(root)) dbs.add(db);
+  };
+  D.exec = function exec(...args) {
+    note(this);
+    return origExec.apply(this, args);
+  };
+  D.prepare = function prepare(...args) {
+    note(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    D.exec = origExec;
+    D.prepare = origPrepare;
+  });
+  return () => {
+    for (const db of dbs) {
+      if (!db.isOpen) continue;
+      try {
+        if (db.isTransaction) origExec.call(db, 'ROLLBACK');
+      } catch {
+        // best-effort rollback before closing
+      }
+      try {
+        db.close();
+      } catch {
+        // best-effort close
+      }
+    }
+  };
+}
+
 async function serverWorld(t) {
   const s = scratch(t, 'issue31-tkt-srv-');
   const clock = heldClock(t, NOW);
+  const forceCloseScratchDbs = trackScratchDbs(s, s.dir);
   const agy = makeHome(s, 'home', 'antigravity', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${agy.id}`);
@@ -335,13 +385,18 @@ async function serverWorld(t) {
     leaseRetryMs: 20,
   });
   s.onCleanup(async () => {
-    const callsBefore = pubsub.calls.length;
-    rawClient.end();
-    await clock.runDue();
-    await clock.finish(server.closed, 'antigravity tool server to close', CLOSE_LIMIT_MS);
-    await watch(clock, 50, () => {
-      assert.equal(pubsub.calls.length, callsBefore, 'no Google calls after tool server closes');
-    });
+    try {
+      const callsBefore = pubsub.calls.length;
+      rawClient.end();
+      await clock.runDue();
+      await clock.finish(server.closed, 'antigravity tool server to close', CLOSE_LIMIT_MS);
+      await watch(clock, 50, () => {
+        assert.equal(pubsub.calls.length, callsBefore, 'no Google calls after tool server closes');
+      });
+    } catch (error) {
+      forceCloseScratchDbs();
+      throw error;
+    }
   });
   assert.equal(server.on, true);
   await clock.finish(rawClient.initialize(), 'antigravity tool server initialize', CLOSE_LIMIT_MS);
