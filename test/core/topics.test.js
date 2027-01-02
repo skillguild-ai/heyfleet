@@ -1,6 +1,20 @@
 // Tests for configurable Pub/Sub topic overrides (`messagesTopic` and
 // `directoryTopic` in config.json; `--messages-topic` and `--directory-topic`
 // on `heyfleet setup`) across core and plugins.
+//
+// Time (2027-01-01): no real time decides a result of the runtime tests. Each
+// mailroom and tool server runs on a clock that only the test moves
+// (fixtures/held-clock.js), held from before the first store, lease or
+// server is made: the mailroom's rounds, its lease, the fake Google's empty
+// pull (which ends at once when the mailroom aborts it, as a real request
+// does), the tool's submit deadline and every answer of the MCP client. A "then
+// it happens" is "within this much of the test's clock", and a "nothing
+// happens" is checked at every millisecond of a span. Every mailroom and
+// server stops on that clock and must end at once, and no call to Pub/Sub may
+// follow. The joinDirectory test against a local HTTP server fires the one
+// timeout it needs itself; no other request runs on a real timer. The tests of
+// setup, doctor, the CLI and rotate run the fake gcloud of
+// helpers/setup-fakes.js as child processes on the real clock.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,9 +76,10 @@ import {
   snapshot,
   sink,
 } from './helpers/setup-fakes.js';
-import { scratch, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { heldClock } from './fixtures/held-clock.js';
 import { A, B, NOW, ACCOUNT_A, certs, setup as setupStore } from './helpers/messages.js';
 import { befriendOn, cardOf } from './helpers/peers.js';
 
@@ -83,16 +98,101 @@ const TOKENS = {
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const check = (h, name) => h.checks.find((c) => c.name === name);
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
+const textOf = (res) => res.content.map((c) => c.text).join('');
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
+// ------------------------------------------------------------ the test's clock
+
+// Times on the test's clock. A server or sidecar that waits on the clock while
+// it starts gets it moved by START_MS at most, so that it fails and does not hang.
+const START_MS = 10_000;
+// How long the cases watch, at every millisecond, that nothing more happens
+// (more than every timing of FAST, the submit deadlines of these tests and the
+// lease retry of the Antigravity transient drain); and that nothing calls
+// Pub/Sub after a stop or close.
+const AFTER_MS = 1000;
+const AFTER_STOP_MS = 1000;
+
+// Moves the clock by ms, one millisecond at a time, and runs check(ms moved)
+// after each step.
+async function watch(clock, ms, check) {
+  for (let i = 1; i <= ms; i += 1) {
+    await clock.advance(1);
+    check(i);
+  }
 }
+
+const endOf = (promise) => {
+  const end = { done: false };
+  Promise.resolve(promise).then(
+    (value) => Object.assign(end, { done: true, value }),
+    (error) => Object.assign(end, { done: true, error }),
+  );
+  return end;
+};
+
+const failed = (what, error) => assert.fail(`${what} failed: ${error?.code ?? error?.name ?? 'error'}: ${error?.message ?? error}`);
+
+// The value of a promise that may wait on the test's clock, which moves by
+// limitMs at most. No end in that time, or a rejection, fails as an assertion.
+async function onTime(clock, promise, what, limitMs) {
+  const end = endOf(promise);
+  await clock.until(() => end.done, what, limitMs);
+  if ('error' in end) failed(what, end.error);
+  return end.value;
+}
+
+// The value of a promise that ends at once: what is due at this instant runs,
+// and the clock does not move. A later end, or a rejection, fails as an assertion.
+async function atOnce(clock, promise, what) {
+  const end = endOf(promise);
+  await clock.runDue();
+  assert.equal(end.done, true, `${what}: not at once on the test's clock`);
+  if ('error' in end) failed(what, end.error);
+  return end.value;
+}
+
+// Nothing calls Pub/Sub (the clients' recorded calls) in the AFTER_STOP_MS
+// after a stop or close.
+async function quietAfter(clock, clients, what) {
+  const counts = () => clients.map((c) => c.calls.length);
+  const before = counts();
+  await watch(clock, AFTER_STOP_MS, (ms) => assert.deepEqual(counts(), before, `no call to Pub/Sub ${ms} ms after ${what}`));
+}
+
+// An MCP client whose answers are bounded on the test's clock: an answer may
+// wait for the mailroom or a submit deadline, which only the clock's steps move.
+function onClock(clock, client, limitMs) {
+  return {
+    initialize: () => onTime(clock, client.initialize(), 'the answer to initialize', limitMs),
+    call: (name, args) => onTime(clock, client.call(name, args), `the answer to ${name}`, limitMs),
+    text: (name, args) => onTime(clock, client.text(name, args), `the answer to ${name}`, limitMs),
+    end: () => client.end(),
+  };
+}
+
+// The fake Google's empty pull (helpers/google.js emptyWait) on the test's
+// clock: it waits ms (setTimeout is looked up at each call), or ends at once
+// when the mailroom aborts the pull, with the error a real request gives then.
+function emptyWait({ ms, signal }) {
+  return new Promise((resolve, reject) => {
+    const aborted = () => new PubSubError('ABORTED', 'fake pull: aborted');
+    if (signal?.aborted) {
+      reject(aborted());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(aborted());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+const heldGoogle = (options = {}) => fakeGoogle({ emptyWaitMs: 10, ...options, emptyWait });
 
 function makeHome(s, name, harness, { person = 'owner', machine, account, robot = null, messagesTopic, directoryTopic } = {}) {
   const home = path.join(s.dir, name);
@@ -621,12 +721,44 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
   });
 
   test('joinDirectory seeks after cut-off create response (retried to 409) and after timed-out create, even with an old peer card present', { timeout: 15_000 }, async (t) => {
+    // No request runs on a real timer (2027-01-01): each request asks the
+    // client's timeoutSignal for a signal of its own, with its op and the
+    // client's timeoutMs, and here none of them fires by itself. Only case B
+    // fires one: the create's. Each case checks that every request the server
+    // got asked for its own signal, in the same order, with the op of that
+    // request and the full timeoutMs.
+    const TIMEOUT_MS = 12_345;
+    const OPS = { GET: 'getSubscription', PUT: 'createSubscription', POST: 'seek' };
+    const heldTimeouts = () => {
+      const given = [];
+      const timeoutSignal = (ms, op) => {
+        const controller = new AbortController();
+        given.push({ op, ms, controller });
+        return controller.signal;
+      };
+      return { given, timeoutSignal, asked: () => given.map(({ op, ms }) => ({ op, ms })) };
+    };
+    const ownSignals = (log, timeouts, what) =>
+      assert.deepEqual(timeouts.asked(), log.map((line) => ({ op: OPS[line.split(' ')[0]], ms: TIMEOUT_MS })), what);
+    // A rejection becomes a value, so that a run that should work and fails
+    // fails the test as an assertion that shows the error.
+    const outcomeOf = (promise) =>
+      promise.then(
+        (value) => ({ value }),
+        (error) => ({ error: { code: error?.code, status: error?.status, message: error?.message } }),
+      );
+
+    // The server's log holds one line per request: method and subscription.
     const startServer = async (handler) => {
       const sockets = new Set();
+      const log = [];
       const server = http.createServer((req, res) => {
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
-        req.on('end', () => handler(req, res, Buffer.concat(chunks).toString('utf8')));
+        req.on('end', () => {
+          log.push(`${req.method} ${req.url.replace(/^.*\/subscriptions\//, '')}`);
+          handler(req, res, Buffer.concat(chunks).toString('utf8'));
+        });
       });
       server.on('connection', (sock) => {
         sockets.add(sock);
@@ -638,7 +770,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         server.closeAllConnections();
         await new Promise((resolve) => server.close(() => resolve()));
       });
-      return `http://127.0.0.1:${server.address().port}`;
+      return { endpoint: `http://127.0.0.1:${server.address().port}`, log };
     };
 
     const sendJson = (res, status, body) => {
@@ -662,7 +794,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
       let exists = false;
       let puts = 0;
       let seeks = 0;
-      const endpoint = await startServer((req, res) => {
+      const { endpoint, log } = await startServer((req, res) => {
         if (req.method === 'GET' && req.url.endsWith('/subscriptions/dir-x')) {
           if (!exists) return sendJson(res, 404, { error: { code: 404 } });
           return sendJson(res, 200, subShape(CUSTOM_DIR));
@@ -684,15 +816,18 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         }
         return sendJson(res, 500, { error: { code: 500 } });
       });
+      const timeouts = heldTimeouts();
       const ps = createPubSub({
         project: PROJECT,
         account: OWNER,
         tokens: fakeTokens,
         endpoint,
+        timeoutMs: TIMEOUT_MS,
+        timeoutSignal: timeouts.timeoutSignal,
         attempts: 3,
         sleep: async () => {},
       });
-      const out1 = await joinDirectory({
+      const out1 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -701,12 +836,12 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW,
         sleep: async () => {},
-      });
+      }));
       assert.equal(puts, 2, 'client retried PUT after cut-off body and hit 409');
-      assert.deepEqual(out1, { created: false, sought: true });
+      assert.deepEqual(out1, { value: { created: false, sought: true } });
       assert.equal(seeks, 1, 'sought once on recovery from cut-off create');
 
-      const out2 = await joinDirectory({
+      const out2 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -715,35 +850,32 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW + 1000,
         sleep: async () => {},
-      });
-      assert.deepEqual(out2, { created: false, sought: false });
+      }));
+      assert.deepEqual(out2, { value: { created: false, sought: false } });
       assert.equal(seeks, 1, 'no second seek on repeat run');
+      ownSignals(log, timeouts, 'case A: each request had a timeout signal of its own');
     }
 
     // Case B: PUT creates subscription then times out -> next run sees existing subscription and still seeks.
     // The test decides when the create times out: it fires the create's timeout signal once the
-    // fake server has the PUT. Every other request runs on the client's normal timeout, which
-    // never fires here. The server then ends the PUT's connection, so a client that ignored
-    // the timeout signal fails with another code instead of hanging.
+    // fake server has the PUT. No other signal fires. The server then ends the PUT's connection,
+    // so a client that ignored the timeout signal fails with another code instead of hanging.
     {
       const { store } = setupStore(t, { prefix: 'topics-timeout-', acquire: false });
       storeCard(store, readCard(cardOf(B)));
       let exists = false;
       let seeks = 0;
-      let createTimeout = null;
-      const timeoutSignal = (ms, op) => {
-        if (op !== 'createSubscription') return AbortSignal.timeout(ms);
-        createTimeout = new AbortController();
-        return createTimeout.signal;
-      };
-      const endpoint = await startServer((req, res) => {
+      const timeouts = heldTimeouts();
+      const { endpoint, log } = await startServer((req, res) => {
         if (req.method === 'GET' && req.url.endsWith('/subscriptions/dir-x')) {
           if (!exists) return sendJson(res, 404, { error: { code: 404 } });
           return sendJson(res, 200, subShape(CUSTOM_DIR));
         }
         if (req.method === 'PUT' && req.url.endsWith('/subscriptions/dir-x')) {
           exists = true;
-          createTimeout?.abort(new DOMException('create timed out', 'TimeoutError'));
+          // The signal of the request in flight, when it is the create's.
+          const current = timeouts.given.at(-1);
+          if (current?.op === 'createSubscription') current.controller.abort(new DOMException('create timed out', 'TimeoutError'));
           res.socket.destroy();
           return;
         }
@@ -758,7 +890,8 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         account: OWNER,
         tokens: fakeTokens,
         endpoint,
-        timeoutSignal,
+        timeoutMs: TIMEOUT_MS,
+        timeoutSignal: timeouts.timeoutSignal,
         attempts: 1,
         sleep: async () => {},
       });
@@ -780,7 +913,9 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
       );
       assert.equal(seeks, 0, 'timed out before seek');
 
-      const out2 = await joinDirectory({
+      const mark = log.length;
+      const askedMark = timeouts.given.length;
+      const out2 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -789,11 +924,19 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW + 1000,
         sleep: async () => {},
-      });
-      assert.deepEqual(out2, { created: false, sought: true });
+      }));
+      assert.deepEqual(out2, { value: { created: false, sought: true } });
       assert.equal(seeks, 1, 'sought once on recovery after timed-out create');
+      // The recovery get and seek reached the server, each on a signal of its
+      // own with the full timeoutMs: neither inherits the create's spent timeout.
+      assert.deepEqual(log.slice(mark), ['GET dir-x', 'POST dir-x:seek'], 'the recovery get and seek reached the server');
+      assert.deepEqual(
+        timeouts.asked().slice(askedMark),
+        [{ op: 'getSubscription', ms: TIMEOUT_MS }, { op: 'seek', ms: TIMEOUT_MS }],
+        'the recovery get and seek each asked for a full timeout of their own',
+      );
 
-      const out3 = await joinDirectory({
+      const out3 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -802,9 +945,15 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW + 2000,
         sleep: async () => {},
-      });
-      assert.deepEqual(out3, { created: false, sought: false });
+      }));
+      assert.deepEqual(out3, { value: { created: false, sought: false } });
       assert.equal(seeks, 1, 'no second seek on third run');
+      ownSignals(log, timeouts, 'case B: each request had a timeout signal of its own');
+      assert.deepEqual(
+        timeouts.given.filter((g) => g.controller.signal.aborted).map((g) => g.op),
+        ['createSubscription'],
+        'only the create timed out',
+      );
     }
 
     // Case C: PUT creates subscription then returns HTTP 499 (cancelled) -> next run still seeks once across two reruns
@@ -813,7 +962,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
       storeCard(store, readCard(cardOf(B)));
       let exists = false;
       let seeks = 0;
-      const endpoint = await startServer((req, res) => {
+      const { endpoint, log } = await startServer((req, res) => {
         if (req.method === 'GET' && req.url.endsWith('/subscriptions/dir-x')) {
           if (!exists) return sendJson(res, 404, { error: { code: 404 } });
           return sendJson(res, 200, subShape(CUSTOM_DIR));
@@ -828,11 +977,14 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         }
         return sendJson(res, 500, { error: { code: 500 } });
       });
+      const timeouts = heldTimeouts();
       const ps = createPubSub({
         project: PROJECT,
         account: OWNER,
         tokens: fakeTokens,
         endpoint,
+        timeoutMs: TIMEOUT_MS,
+        timeoutSignal: timeouts.timeoutSignal,
         attempts: 3,
         sleep: async () => {},
       });
@@ -851,7 +1003,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
       );
       assert.equal(seeks, 0, '499 occurred before seek');
 
-      const out2 = await joinDirectory({
+      const out2 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -860,11 +1012,11 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW + 1000,
         sleep: async () => {},
-      });
-      assert.deepEqual(out2, { created: false, sought: true });
+      }));
+      assert.deepEqual(out2, { value: { created: false, sought: true } });
       assert.equal(seeks, 1, 'sought once on recovery after HTTP 499 create');
 
-      const out3 = await joinDirectory({
+      const out3 = await outcomeOf(joinDirectory({
         pubsub: ps,
         store,
         subscription: 'dir-x',
@@ -873,9 +1025,10 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
         project: PROJECT,
         now: NOW + 2000,
         sleep: async () => {},
-      });
-      assert.deepEqual(out3, { created: false, sought: false });
+      }));
+      assert.deepEqual(out3, { value: { created: false, sought: false } });
       assert.equal(seeks, 1, 'no second seek on second rerun');
+      ownSignals(log, timeouts, 'case C: each request had a timeout signal of its own');
     }
   });
 
@@ -985,9 +1138,10 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
 describe('runtime mailrooms and tool servers honor custom topics from config.json', () => {
   test('startToolServer exchanges cards and notices exclusively on custom topics and rejects invalid topics', { timeout: 30_000 }, async (t) => {
     const s = scratch(t, 'topics-srv-');
+    const clock = heldClock(t, NOW);
     const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
-    const google = fakeGoogle({ emptyWaitMs: 20, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const google = heldGoogle({ emptyWaitMs: 20, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     for (const x of [a, b]) {
       google.addSubscription(`inbox-${x.id}`);
       google.addSubscription(`dir-${x.id}`);
@@ -997,69 +1151,74 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     s.onCleanup(() => checkA.close());
     s.onCleanup(() => checkB.close());
 
-    const ends = [];
     const start = async (who) => {
       const { input, output } = mcpStreams();
-      const client = mcpClient(input, output, { timeoutMs: 15_000 });
-      const server = await startToolServer({
+      const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }), 15_000);
+      const pubsub = google.client(who.harness);
+      const server = await onTime(clock, startToolServer({
         harness: who.harness,
         home: who.home,
         input,
         output,
-        pubsub: google.client(who.harness),
+        pubsub,
         tokens: TOKENS,
         certs,
         mailroom: FAST,
-      });
-      ends.push(async () => {
+      }), `${who.harness} tool server start`, START_MS);
+      // A case that fails early still closes its servers, on the test's clock.
+      s.onCleanup(async () => {
         client.end();
-        await within(server.closed, 5000, `${who.harness} closed`);
+        await clock.finish(server.closed, `${who.harness} closed (clean-up)`, 60_000);
       });
       await client.initialize();
-      return client;
+      return { client, server, pubsub };
     };
 
-    try {
-      const clientA = await start(a);
-      const clientB = await start(b);
-      await clientA.text('whoami', { name: 'alpha', chat_ticket: issueTicket(checkA, { chat: 'sess-a' }) });
-      await clientB.text('whoami', { name: 'beta', chat_ticket: issueTicket(checkB, { chat: 'sess-b' }) });
+    const srvA = await start(a);
+    const srvB = await start(b);
+    const clientA = srvA.client;
+    const clientB = srvB.client;
+    await clientA.text('whoami', { name: 'alpha', chat_ticket: issueTicket(checkA, { chat: 'sess-a' }) });
+    await clientB.text('whoami', { name: 'beta', chat_ticket: issueTicket(checkB, { chat: 'sess-b' }) });
 
-      await waitFor(() => getCard(checkA, { code: b.code }) !== null && getCard(checkB, { code: a.code }) !== null, {
-        timeoutMs: 10_000,
-        what: 'cards exchanged on custom directory topic',
-      });
-      await clientA.text('friends', { action: 'add', code: b.code });
-      await clientB.text('friends', { action: 'add', code: a.code });
-      await waitFor(
-        () => checkA.db.prepare(`SELECT state FROM friends WHERE id = ?`).get(b.id)?.state === 'friend' &&
-              checkB.db.prepare(`SELECT state FROM friends WHERE id = ?`).get(a.id)?.state === 'friend',
-        { timeoutMs: 10_000, what: 'mutual friendship on custom messages topic' },
-      );
+    await clock.until(() => getCard(checkA, { code: b.code }) !== null && getCard(checkB, { code: a.code }) !== null, 'cards exchanged on custom directory topic', 10_000);
+    await clientA.text('friends', { action: 'add', code: b.code });
+    await clientB.text('friends', { action: 'add', code: a.code });
+    await clock.until(
+      () => checkA.db.prepare(`SELECT state FROM friends WHERE id = ?`).get(b.id)?.state === 'friend' &&
+            checkB.db.prepare(`SELECT state FROM friends WHERE id = ?`).get(a.id)?.state === 'friend',
+      'mutual friendship on custom messages topic',
+      10_000,
+    );
 
-      const sent = await clientA.text('send', {
-        to: `${b.address}/beta`,
-        body: 'hello over custom topics',
-        chat_ticket: issueTicket(checkA, { chat: 'sess-a' }),
-      });
-      assert.ok(sent.startsWith('published'), sent);
-      await waitFor(
-        () => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1,
-        { timeoutMs: 10_000, what: 'notice received on B' },
-      );
-      assert.equal(publishedCard(checkA).topic, CUSTOM_DIR);
-      assert.equal(publishedCard(checkB).topic, CUSTOM_DIR);
-      const inbox = await clientB.text('inbox', { chat_ticket: issueTicket(checkB, { chat: 'sess-b' }) });
-      assert.ok(inbox.includes('hello over custom topics'), inbox);
+    const sent = await clientA.text('send', {
+      to: `${b.address}/beta`,
+      body: 'hello over custom topics',
+      chat_ticket: issueTicket(checkA, { chat: 'sess-a' }),
+    });
+    assert.ok(sent.startsWith('published'), sent);
+    await clock.until(
+      () => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1,
+      'notice received on B',
+      10_000,
+    );
+    assert.equal(publishedCard(checkA).topic, CUSTOM_DIR);
+    assert.equal(publishedCard(checkB).topic, CUSTOM_DIR);
+    const inbox = await clientB.text('inbox', { chat_ticket: issueTicket(checkB, { chat: 'sess-b' }) });
+    assert.ok(inbox.includes('hello over custom topics'), inbox);
 
-      // Zero publishes ever touched default 'messages' or 'directory'
-      const defaultPubs = google.published.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC);
-      assert.deepEqual(defaultPubs, []);
-      assert.ok(google.published.some((p) => p.topic === CUSTOM_DIR));
-      assert.ok(google.published.some((p) => p.topic === CUSTOM_MSG));
-    } finally {
-      for (const end of ends) await end();
-    }
+    // Zero publishes ever touched default 'messages' or 'directory'
+    const defaultPubs = () => google.published.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC);
+    assert.deepEqual(defaultPubs(), []);
+    assert.ok(google.published.some((p) => p.topic === CUSTOM_DIR));
+    assert.ok(google.published.some((p) => p.topic === CUSTOM_MSG));
+    // Nor later, while both mailrooms go on.
+    await watch(clock, AFTER_MS, (ms) => assert.deepEqual(defaultPubs(), [], `no publish on a default topic ${ms} ms later`));
+
+    clientA.end();
+    clientB.end();
+    await atOnce(clock, Promise.all([srvA.server.closed, srvB.server.closed]), 'both tool servers closed');
+    await quietAfter(clock, [srvA.pubsub, srvB.pubsub], 'the tool servers closed');
 
     // Invalid topics in config.json fail fast before opening store.db
     const bad = makeHome(s, 'home-bad', 'codex', { machine: 'mac-bad', account: 'x@example.com', messagesTopic: 'bad topic' });
@@ -1073,9 +1232,10 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
   test('startMailroom honors explicit messagesTopic and directoryTopic options', { timeout: 15_000 }, async (t) => {
     const s = scratch(t, 'topics-mailroom-');
+    const clock = heldClock(t, NOW);
     const store = openStore(path.join(s.dir, 'store.db'));
     s.onCleanup(() => store.close());
-    const google = fakeGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const google = heldGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     const inbox = `inbox-${idText(A.id)}`;
     const dir = `dir-${idText(A.id)}`;
     google.addSubscription(inbox);
@@ -1097,29 +1257,32 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       clock: () => NOW,
       ...FAST,
     });
-    try {
-      await waitFor(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 3000, what: 'card on custom directory topic' });
-      assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
-    } finally {
-      await within(m.stop(), 5000, 'mailroom stop');
-    }
+    s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop (clean-up)', 60_000));
+    await clock.until(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'card on custom directory topic', 3000);
+    assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
+    await watch(clock, AFTER_MS, (ms) =>
+      assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC || p.topic === MESSAGES_TOPIC), [], `no publish on a default topic ${ms} ms later`),
+    );
+    await atOnce(clock, m.stop(), 'mailroom stop');
+    await quietAfter(clock, [pubsub], 'the stop');
   });
 
   test('Antigravity sidecar and tool-server transient drain honor custom topics', { timeout: 20_000 }, async (t) => {
     const s = scratch(t, 'topics-agy-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home-agy', 'antigravity', {
       machine: 'mac-a',
       account: 'a@example.com',
       messagesTopic: CUSTOM_MSG,
       directoryTopic: CUSTOM_DIR,
     });
-    const google = fakeGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const google = heldGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     google.addSubscription(`inbox-${me.id}`);
     google.addSubscription(`dir-${me.id}`);
 
     // 1) Sidecar publishes card to CUSTOM_DIR
     const sidecarPubsub = google.client('agy-sidecar');
-    const sidecar = await startAntigravityMailroom({
+    const sidecar = await onTime(clock, startAntigravityMailroom({
       home: me.home,
       env: {},
       pubsub: sidecarPubsub,
@@ -1128,22 +1291,21 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       checkChat: async () => ({ open: false }),
       sendMessage: async () => {},
       mailroom: FAST,
-    });
-    try {
-      await waitFor(() => sidecarPubsub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 5000, what: 'sidecar card on custom dir topic' });
-      assert.deepEqual(sidecarPubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
-    } finally {
-      await within(sidecar.stop(), 5000, 'sidecar stop');
-    }
+    }), 'sidecar start', START_MS);
+    s.onCleanup(() => clock.finish(sidecar.stop(), 'sidecar stop (clean-up)', 60_000));
+    await clock.until(() => sidecarPubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'sidecar card on custom dir topic', 5000);
+    assert.deepEqual(sidecarPubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
+    await atOnce(clock, sidecar.stop(), 'sidecar stop');
+    await quietAfter(clock, [sidecarPubsub], 'the sidecar stop');
 
     // 2) Tool server transient drain (with sidecar stopped) publishes notice to CUSTOM_MSG
     const store = openStore(path.join(me.dir, 'store.db'));
     s.onCleanup(() => store.close());
     befriendOn(store, me.identity, B);
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }), 10_000);
     const srvPubsub = google.client('agy-server');
-    const server = await startAntigravityToolServer({
+    const server = await onTime(clock, startAntigravityToolServer({
       home: me.home,
       env: {},
       parentExecutable: '/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server',
@@ -1153,22 +1315,29 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       submitTimeoutMs: 5000,
-    });
-    try {
-      await client.initialize();
-      const res = await client.text('send', {
-        from: 'ci',
-        reply_to: `${me.address}/ci/home`,
-        to: 'owner/mac-b/codex/kq',
-        body: 'transient drain custom topic',
-      });
-      assert.ok(res.startsWith('published'), res);
-      assert.equal(srvPubsub.publishes.filter((p) => p.topic === CUSTOM_MSG).length, 1);
-      assert.equal(srvPubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC).length, 0);
-    } finally {
+    }), 'agy server start', START_MS);
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'agy server closed');
-    }
+      await clock.finish(server.closed, 'agy server closed (clean-up)', 60_000);
+    });
+    await client.initialize();
+    const res = await client.text('send', {
+      from: 'ci',
+      reply_to: `${me.address}/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'transient drain custom topic',
+    });
+    assert.ok(res.startsWith('published'), res);
+    assert.equal(srvPubsub.publishes.filter((p) => p.topic === CUSTOM_MSG).length, 1);
+    assert.equal(srvPubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC).length, 0);
+    // The drain is over: nothing more goes out, on either topic.
+    await watch(clock, AFTER_MS, (ms) => {
+      assert.equal(srvPubsub.publishes.filter((p) => p.topic === CUSTOM_MSG).length, 1, `still one notice on ${CUSTOM_MSG} ${ms} ms later`);
+      assert.equal(srvPubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC).length, 0, `none on ${MESSAGES_TOPIC} ${ms} ms later`);
+    });
+    client.end();
+    await atOnce(clock, server.closed, 'agy server closed');
+    await quietAfter(clock, [srvPubsub], 'the agy server closed');
 
     // 3) Invalid topics fail fast before opening store.db
     const bad = makeHome(s, 'home-agy-bad', 'antigravity', { machine: 'mac-a', account: 'a@example.com', messagesTopic: 'bad topic' });
@@ -1204,17 +1373,18 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
   test('Orca mailroom honors custom topics from config.json and rejects invalid topics', { timeout: 15_000 }, async (t) => {
     const s = scratch(t, 'topics-orca-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home-orca', 'orca', {
       machine: 'mac-a',
       account: 'a@example.com',
       messagesTopic: CUSTOM_MSG,
       directoryTopic: CUSTOM_DIR,
     });
-    const google = fakeGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const google = heldGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     google.addSubscription(`inbox-${me.id}`);
     google.addSubscription(`dir-${me.id}`);
     const pubsub = google.client('orca-mailroom');
-    const orcaRoom = await startOrcaMailroom({
+    const orcaRoom = await onTime(clock, startOrcaMailroom({
       home: me.home,
       orcaBin: '/usr/bin/true',
       orca: async () => ({ ok: true, items: [] }),
@@ -1225,13 +1395,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       mailroom: FAST,
       log: () => {},
-    });
-    try {
-      await waitFor(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 5000, what: 'orca card on custom dir topic' });
-      assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
-    } finally {
-      await within(orcaRoom.stop(), 5000, 'orca mailroom stop');
-    }
+    }), 'orca mailroom start', START_MS);
+    s.onCleanup(() => clock.finish(orcaRoom.stop(), 'orca mailroom stop (clean-up)', 60_000));
+    await clock.until(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'orca card on custom dir topic', 5000);
+    assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
+    await atOnce(clock, orcaRoom.stop(), 'orca mailroom stop');
+    await quietAfter(clock, [pubsub], 'the orca mailroom stop');
 
     const bad = makeHome(s, 'home-orca-bad', 'orca', { machine: 'mac-a', account: 'a@example.com', directoryTopic: 'goog-bad' });
     await assert.rejects(
@@ -1254,9 +1423,10 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
   test('startMailroom rejects invalid, equal, and one-sided colliding topics before touching lease or Pub/Sub, and mailroomOptions cannot override config', { timeout: 15_000 }, async (t) => {
     const s = scratch(t, 'topics-mailroom-bad-');
+    const clock = heldClock(t, NOW);
     const store = openStore(path.join(s.dir, 'store.db'));
     s.onCleanup(() => store.close());
-    const google = fakeGoogle({ emptyWaitMs: 10 });
+    const google = heldGoogle({ emptyWaitMs: 10 });
     const pubsub = google.client('bad-room');
     const inbox = `inbox-${idText(A.id)}`;
     const dir = `dir-${idText(A.id)}`;
@@ -1302,14 +1472,17 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       directoryTopic: 'bad topic',
       topics: () => ({ messagesTopic: 'hijack-msg', directoryTopic: 'hijack-dir' }),
     };
-    const customGoogle = fakeGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const customGoogle = heldGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    // Every publish of a launcher goes to a topic of its config.json, never to one of overrideOpts.
+    const onlyConfigTopics = (pub, who) =>
+      assert.deepEqual(pub.publishes.filter((p) => p.topic !== CUSTOM_DIR && p.topic !== CUSTOM_MSG).map((p) => p.topic), [], `${who} published only on its config.json topics`);
 
     const meCodex = makeHome(s, 'home-ovr-codex', 'codex', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     customGoogle.addSubscription(`inbox-${meCodex.id}`);
     customGoogle.addSubscription(`dir-${meCodex.id}`);
     const codexStreams = mcpStreams();
     const codexPub = customGoogle.client('ovr-codex');
-    const codexSrv = await startToolServer({
+    const codexSrv = await onTime(clock, startToolServer({
       harness: 'codex',
       home: meCodex.home,
       input: codexStreams.input,
@@ -1318,19 +1491,22 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       mailroom: overrideOpts,
-    });
-    try {
-      await waitFor(() => codexPub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 3000, what: 'tool-server kept config topic' });
-    } finally {
+    }), 'codex tool server start', START_MS);
+    s.onCleanup(async () => {
       codexStreams.input.end();
-      await within(codexSrv.closed, 5000, 'codex closed');
-    }
+      await clock.finish(codexSrv.closed, 'codex closed (clean-up)', 60_000);
+    });
+    await clock.until(() => codexPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'tool-server kept config topic', 3000);
+    onlyConfigTopics(codexPub, 'the codex tool server');
+    codexStreams.input.end();
+    await atOnce(clock, codexSrv.closed, 'codex closed');
+    await quietAfter(clock, [codexPub], 'the codex tool server closed');
 
     const meAgy = makeHome(s, 'home-ovr-agy', 'antigravity', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     customGoogle.addSubscription(`inbox-${meAgy.id}`);
     customGoogle.addSubscription(`dir-${meAgy.id}`);
     const agyPub = customGoogle.client('ovr-agy');
-    const agySidecar = await startAntigravityMailroom({
+    const agySidecar = await onTime(clock, startAntigravityMailroom({
       home: meAgy.home,
       env: {},
       pubsub: agyPub,
@@ -1339,18 +1515,18 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       checkChat: async () => ({ open: false }),
       sendMessage: async () => {},
       mailroom: overrideOpts,
-    });
-    try {
-      await waitFor(() => agyPub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 3000, what: 'sidecar kept config topic' });
-    } finally {
-      await within(agySidecar.stop(), 5000, 'sidecar stopped');
-    }
+    }), 'sidecar start', START_MS);
+    s.onCleanup(() => clock.finish(agySidecar.stop(), 'sidecar stopped (clean-up)', 60_000));
+    await clock.until(() => agyPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'sidecar kept config topic', 3000);
+    onlyConfigTopics(agyPub, 'the Antigravity sidecar');
+    await atOnce(clock, agySidecar.stop(), 'sidecar stopped');
+    await quietAfter(clock, [agyPub], 'the sidecar stopped');
 
     const meOrca = makeHome(s, 'home-ovr-orca', 'orca', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     customGoogle.addSubscription(`inbox-${meOrca.id}`);
     customGoogle.addSubscription(`dir-${meOrca.id}`);
     const orcaPub = customGoogle.client('ovr-orca');
-    const orcaRoom = await startOrcaMailroom({
+    const orcaRoom = await onTime(clock, startOrcaMailroom({
       home: meOrca.home,
       orcaBin: '/usr/bin/true',
       orca: async () => ({ ok: true, items: [] }),
@@ -1361,12 +1537,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       mailroom: overrideOpts,
       log: () => {},
-    });
-    try {
-      await waitFor(() => orcaPub.publishes.some((p) => p.topic === CUSTOM_DIR), { timeoutMs: 3000, what: 'orca kept config topic' });
-    } finally {
-      await within(orcaRoom.stop(), 5000, 'orca stopped');
-    }
+    }), 'orca mailroom start', START_MS);
+    s.onCleanup(() => clock.finish(orcaRoom.stop(), 'orca stopped (clean-up)', 60_000));
+    await clock.until(() => orcaPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'orca kept config topic', 3000);
+    onlyConfigTopics(orcaPub, 'the Orca mailroom');
+    await atOnce(clock, orcaRoom.stop(), 'orca stopped');
+    await quietAfter(clock, [orcaPub], 'the orca mailroom stopped');
   });
 
   test('all enabled production launchers reject colliding topics before creating any Pub/Sub client', { timeout: 15_000 }, async (t) => {
@@ -1471,12 +1647,17 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     }
   });
 
+  // The first setup runs before the test's clock is held (helpers/setup-fakes.js
+  // runs its fake gcloud as child processes on the real clock). From the tool
+  // server on, the clock is the test's. The setup in the middle waits on no
+  // timer here, so that clock stands still while its child processes run.
   test('live mailroom picks up a messages-only topic switch from setup without restart', { skip: SKIP, timeout: 20_000 }, async (t) => {
     const w = world(t);
     const r1 = await setup({ harness: 'codex', ...w.deps() });
     assert.equal(r1.ok, true, JSON.stringify(r1.problems));
     const dir = w.dir('codex');
     const me = identityFromFile(dir);
+    const clock = heldClock(t, w.T);
 
     const store = openStore(path.join(dir, 'store.db'));
     w.s.onCleanup(() => store.close());
@@ -1484,8 +1665,8 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
     const pubsub = w.google.makePubSub({ project: PROJECT, account: OWNER });
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
-    const server = await startToolServer({
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }), 10_000);
+    const server = await onTime(clock, startToolServer({
       harness: 'codex',
       home: w.home,
       input,
@@ -1494,59 +1675,68 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       mailroom: FAST,
-    });
-    try {
-      await client.initialize();
-      await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 3000, what: 'live mailroom active' });
-
-      // 1) Notice before switch goes to default 'messages'
-      const pubMark1 = w.google.published.length;
-      const firstSend = await client.text('send', {
-        from: 'ci',
-        reply_to: `owner/mac-mini/codex/ci/home`,
-        to: 'owner/mac-b/codex/kq',
-        body: 'before switch',
-      });
-      assert.ok(firstSend.startsWith('published'), firstSend);
-      assert.equal(w.google.published.slice(pubMark1).filter((p) => p.topic === MESSAGES_TOPIC).length, 1);
-
-      // 2) Delete inbox-<id> and run messages-only setup while the mailroom STILL holds the lease
-      w.google.remove(`inbox-${me.id}`);
-      const r2 = await setup({ harness: 'codex', ...w.deps(), messagesTopic: CUSTOM_MSG });
-      assert.equal(r2.ok, true, JSON.stringify(r2.problems));
-      assert.equal(r2.card, 'fresh', 'directory card stayed fresh while lease was held');
-      assert.equal(server.mailroom.state, 'active', 'mailroom still running');
-
-      // 3) Next notice on the SAME running mailroom immediately publishes to CUSTOM_MSG
-      const pubMark2 = w.google.published.length;
-      const secondSend = await client.text('send', {
-        from: 'ci',
-        reply_to: `owner/mac-mini/codex/ci/home`,
-        to: 'owner/mac-b/codex/kq',
-        body: 'after switch',
-      });
-      assert.ok(secondSend.startsWith('published'), secondSend);
-      const afterPubs = w.google.published.slice(pubMark2);
-      assert.equal(afterPubs.filter((p) => p.topic === CUSTOM_MSG).length, 1, 'published to new messages topic');
-      assert.equal(afterPubs.filter((p) => p.topic === MESSAGES_TOPIC).length, 0, 'nothing sent to old messages topic');
-    } finally {
+    }), 'live server start', START_MS);
+    w.s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'live server closed');
-    }
+      await clock.finish(server.closed, 'live server closed (clean-up)', 60_000);
+    });
+    await client.initialize();
+    await clock.until(() => server.mailroom.state === 'active', 'live mailroom active', 3000);
+
+    // 1) Notice before switch goes to default 'messages'
+    const pubMark1 = w.google.published.length;
+    const firstSend = await client.text('send', {
+      from: 'ci',
+      reply_to: `owner/mac-mini/codex/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'before switch',
+    });
+    assert.ok(firstSend.startsWith('published'), firstSend);
+    assert.equal(w.google.published.slice(pubMark1).filter((p) => p.topic === MESSAGES_TOPIC).length, 1);
+
+    // 2) Delete inbox-<id> and run messages-only setup while the mailroom STILL holds the lease
+    w.google.remove(`inbox-${me.id}`);
+    const r2 = await setup({ harness: 'codex', ...w.deps(), messagesTopic: CUSTOM_MSG });
+    assert.equal(r2.ok, true, JSON.stringify(r2.problems));
+    assert.equal(r2.card, 'fresh', 'directory card stayed fresh while lease was held');
+    assert.equal(server.mailroom.state, 'active', 'mailroom still running');
+
+    // 3) Next notice on the SAME running mailroom immediately publishes to CUSTOM_MSG
+    const pubMark2 = w.google.published.length;
+    const secondSend = await client.text('send', {
+      from: 'ci',
+      reply_to: `owner/mac-mini/codex/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'after switch',
+    });
+    assert.ok(secondSend.startsWith('published'), secondSend);
+    const afterPubs = () => w.google.published.slice(pubMark2);
+    assert.equal(afterPubs().filter((p) => p.topic === CUSTOM_MSG).length, 1, 'published to new messages topic');
+    assert.equal(afterPubs().filter((p) => p.topic === MESSAGES_TOPIC).length, 0, 'nothing sent to old messages topic');
+    // Nor later, while the mailroom goes on.
+    await watch(clock, AFTER_MS, (ms) => {
+      assert.equal(afterPubs().filter((p) => p.topic === CUSTOM_MSG).length, 1, `still one notice on the new messages topic ${ms} ms later`);
+      assert.equal(afterPubs().filter((p) => p.topic === MESSAGES_TOPIC).length, 0, `nothing sent to old messages topic ${ms} ms later`);
+    });
+
+    client.end();
+    await atOnce(clock, server.closed, 'live server closed');
+    await quietAfter(clock, [w.google], 'the live server closed');
   });
 
   test('live mailroom and Antigravity transient drain refuse to publish to new topics when project changes in config.json', { timeout: 20_000 }, async (t) => {
     const s = scratch(t, 'topics-proj-switch-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home-codex', 'codex', { machine: 'mac-a', account: 'a@example.com' });
-    const googleA = fakeGoogle({ emptyWaitMs: 10 });
+    const googleA = heldGoogle({ emptyWaitMs: 10 });
     googleA.addSubscription(`inbox-${me.id}`);
     googleA.addSubscription(`dir-${me.id}`);
     const pubsubA = googleA.client('proj-a');
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }), 10_000);
     const errors = [];
     const states = [];
-    const server = await startToolServer({
+    const server = await onTime(clock, startToolServer({
       harness: 'codex',
       home: me.home,
       input,
@@ -1556,43 +1746,46 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       submitTimeoutMs: 200,
       mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
-    });
-    try {
-      await client.initialize();
-      await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 3000, what: 'active on project A' });
-      const store = openStore(path.join(me.dir, 'store.db'));
-      s.onCleanup(() => store.close());
-      befriendOn(store, me.identity, B);
-
-      // Simulate setup switching to project-b with custom topics
-      const cfgFile = path.join(me.dir, 'config.json');
-      const updated = { ...readJson(cfgFile), project: 'project-b', messagesTopic: 'team-b', directoryTopic: 'people-b' };
-      fs.writeFileSync(cfgFile, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
-
-      await waitFor(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', { timeoutMs: 3000, what: 'mailroom suspended on project change' });
-      const stateMark = states.length;
-      const callsAfterSuspend = pubsubA.calls.length;
-      await client.call('send', {
-        from: 'ci',
-        reply_to: `${me.address}/ci/home`,
-        to: 'owner/mac-b/codex/kq',
-        body: 'must not route to project A',
-      });
-      // The standby loop reads config.json again on each round and tells onError again. Two more
-      // rounds after the send give the mailroom its chance to call Pub/Sub; a call ends the wait at once.
-      const roundsMark = errors.length;
-      await waitFor(() => pubsubA.calls.length > callsAfterSuspend || errors.length >= roundsMark + 2, {
-        timeoutMs: 3000,
-        what: 'two standby rounds after the send, or a Pub/Sub call',
-      });
-      assert.deepEqual(states.slice(stateMark), [], 'mailroom stayed in standby without returning to active while project mismatched');
-      assert.equal(pubsubA.publishes.filter((p) => p.topic === 'team-b' || p.topic === 'people-b').length, 0);
-      assert.equal(pubsubA.calls.length, callsAfterSuspend, 'no further Pub/Sub calls after project change');
-      assert.ok(errors.some((e) => /restart/i.test(e.message)), JSON.stringify(errors.map((e) => e.message)));
-    } finally {
+    }), 'project switch server start', START_MS);
+    s.onCleanup(async () => {
       client.end();
-      await within(server.closed, 5000, 'project switch server closed');
-    }
+      await clock.finish(server.closed, 'project switch server closed (clean-up)', 60_000);
+    });
+    await client.initialize();
+    await clock.until(() => server.mailroom.state === 'active', 'active on project A', 3000);
+    const store = openStore(path.join(me.dir, 'store.db'));
+    s.onCleanup(() => store.close());
+    befriendOn(store, me.identity, B);
+
+    // Simulate setup switching to project-b with custom topics
+    const cfgFile = path.join(me.dir, 'config.json');
+    const updated = { ...readJson(cfgFile), project: 'project-b', messagesTopic: 'team-b', directoryTopic: 'people-b' };
+    fs.writeFileSync(cfgFile, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+
+    await clock.until(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', 'mailroom suspended on project change', 3000);
+    const stateMark = states.length;
+    const callsAfterSuspend = pubsubA.calls.length;
+    const refused = await client.call('send', {
+      from: 'ci',
+      reply_to: `${me.address}/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'must not route to project A',
+    });
+    assert.equal(refused.isError, true, `the send is refused: ${textOf(refused)}`);
+    // The standby loop reads config.json again on each round and tells onError again. The
+    // mailroom gets many rounds (acquireEveryMs 30) and the whole submit deadline (200 ms)
+    // to call Pub/Sub or turn active; each millisecond is checked.
+    const roundsMark = errors.length;
+    await watch(clock, AFTER_MS, (ms) => {
+      assert.deepEqual(states.slice(stateMark), [], `mailroom stayed in standby without returning to active while project mismatched (${ms} ms after the send)`);
+      assert.equal(pubsubA.publishes.filter((p) => p.topic === 'team-b' || p.topic === 'people-b').length, 0);
+      assert.equal(pubsubA.calls.length, callsAfterSuspend, `no further Pub/Sub calls after project change (${ms} ms after the send)`);
+    });
+    assert.ok(errors.length >= roundsMark + 2, `standby rounds ran after the send (${errors.length - roundsMark})`);
+    assert.ok(errors.some((e) => /restart/i.test(e.message)), JSON.stringify(errors.map((e) => e.message)));
+    client.end();
+    await atOnce(clock, server.closed, 'project switch server closed');
+    await quietAfter(clock, [pubsubA], 'the project switch server closed');
 
     // Antigravity transient drain also refuses to publish to new topic on old project client
     const agy = makeHome(s, 'home-agy', 'antigravity', { machine: 'mac-a', account: 'a@example.com' });
@@ -1601,8 +1794,8 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     befriendOn(agyStore, agy.identity, B);
     const agyPub = googleA.client('agy-proj-a');
     const agyStreams = mcpStreams();
-    const agyClient = mcpClient(agyStreams.input, agyStreams.output, { timeoutMs: 10_000 });
-    const agyServer = await startAntigravityToolServer({
+    const agyClient = onClock(clock, mcpClient(agyStreams.input, agyStreams.output, { timeoutMs: null }), 10_000);
+    const agyServer = await onTime(clock, startAntigravityToolServer({
       home: agy.home,
       env: {},
       parentExecutable: '/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server',
@@ -1612,30 +1805,39 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       submitTimeoutMs: 150,
-    });
-    try {
-      await agyClient.initialize();
-      const cfgFile = path.join(agy.dir, 'config.json');
-      fs.writeFileSync(
-        cfgFile,
-        `${JSON.stringify({ ...readJson(cfgFile), project: 'project-b', messagesTopic: 'team-b' }, null, 2)}\n`,
-        { mode: 0o600 },
-      );
-      await agyClient.call('send', {
-        from: 'ci',
-        reply_to: `${agy.address}/ci/home`,
-        to: 'owner/mac-b/codex/kq',
-        body: 'must not drain to project A',
-      });
-      assert.deepEqual(agyPub.publishes, [], 'Antigravity transient drain published nothing on project switch');
-    } finally {
+    }), 'agy server start', START_MS);
+    s.onCleanup(async () => {
       agyClient.end();
-      await within(agyServer.closed, 5000, 'agy server closed');
-    }
+      await clock.finish(agyServer.closed, 'agy server closed (clean-up)', 60_000);
+    });
+    await agyClient.initialize();
+    const agyCfgFile = path.join(agy.dir, 'config.json');
+    fs.writeFileSync(
+      agyCfgFile,
+      `${JSON.stringify({ ...readJson(agyCfgFile), project: 'project-b', messagesTopic: 'team-b' }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+    const agyRefused = await agyClient.call('send', {
+      from: 'ci',
+      reply_to: `${agy.address}/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'must not drain to project A',
+    });
+    assert.equal(agyRefused.isError, true, `the Antigravity send is refused: ${textOf(agyRefused)}`);
+    assert.deepEqual(agyPub.publishes, [], 'Antigravity transient drain published nothing on project switch');
+    // Past the submit deadline (150 ms) and the drain's lease retry: no call at any millisecond.
+    await watch(clock, AFTER_MS, (ms) => {
+      assert.deepEqual(agyPub.publishes, [], `Antigravity transient drain published nothing on project switch (${ms} ms after the send)`);
+      assert.deepEqual(agyPub.calls, [], `no Pub/Sub call by the Antigravity tool server (${ms} ms after the send)`);
+    });
+    agyClient.end();
+    await atOnce(clock, agyServer.closed, 'agy server closed');
+    await quietAfter(clock, [agyPub], 'the agy server closed');
   });
 
   test('live mailroom suspends all Pub/Sub activity when config.json is replaced with null, array, or colliding topics, and resumes when repaired', { timeout: 20_000 }, async (t) => {
     const s = scratch(t, 'topics-invalid-reload-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home-codex', 'codex', {
       machine: 'mac-a',
       account: 'a@example.com',
@@ -1644,15 +1846,15 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     });
     const cfgFile = path.join(me.dir, 'config.json');
     const validRaw = fs.readFileSync(cfgFile, 'utf8');
-    const google = fakeGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
+    const google = heldGoogle({ emptyWaitMs: 10, messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     google.addSubscription(`inbox-${me.id}`);
     google.addSubscription(`dir-${me.id}`);
     const pubsub = google.client('live-custom');
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 10_000 });
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }), 10_000);
     const errors = [];
     const states = [];
-    const server = await startToolServer({
+    const server = await onTime(clock, startToolServer({
       harness: 'codex',
       home: me.home,
       input,
@@ -1661,93 +1863,95 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       tokens: TOKENS,
       certs,
       // The send after the repair waits for the mailroom to publish; this deadline is far beyond
-      // the test's own limit, so the mailroom's work decides that answer, never the clock.
+      // the bound of that answer on the test's clock, so the mailroom's work decides it, never
+      // the deadline.
       submitTimeoutMs: 600_000,
       mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
+    }), 'invalid-reload server start', START_MS);
+    s.onCleanup(async () => {
+      client.end();
+      await clock.finish(server.closed, 'invalid-reload server closed (clean-up)', 60_000);
     });
-    try {
-      await client.initialize();
-      await waitFor(() => server.mailroom.state === 'active' && pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), {
-        timeoutMs: 3000,
-        what: 'active on custom topics',
-      });
-      const store = openStore(path.join(me.dir, 'store.db'));
-      s.onCleanup(() => store.close());
-      befriendOn(store, me.identity, B);
+    await client.initialize();
+    await clock.until(() => server.mailroom.state === 'active' && pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'active on custom topics', 3000);
+    const store = openStore(path.join(me.dir, 'store.db'));
+    s.onCleanup(() => store.close());
+    befriendOn(store, me.identity, B);
 
-      for (const badContent of [
-        'null\n',
-        '[]\n',
-        `${JSON.stringify({ ...JSON.parse(validRaw), messagesTopic: 'same-topic', directoryTopic: 'same-topic' }, null, 2)}\n`,
-      ]) {
-        fs.writeFileSync(cfgFile, badContent, { mode: 0o600 });
-        await waitFor(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', { timeoutMs: 3000, what: `suspended for ${badContent.trim()}` });
-        const stateMark = states.length;
-        const callCount = pubsub.calls.length;
-        await client.call('send', {
-          from: 'ci',
-          reply_to: `${me.address}/ci/home`,
-          to: 'owner/mac-b/codex/kq',
-          body: 'must not publish while config invalid',
-        });
-        // The standby loop reads config.json again on each round and tells onError again. Two more
-        // rounds after the send give the mailroom its chance to call Pub/Sub; a call ends the wait at once.
-        const roundsMark = errors.length;
-        await waitFor(() => pubsub.calls.length > callCount || errors.length >= roundsMark + 2, {
-          timeoutMs: 3000,
-          what: `two standby rounds after the send, or a Pub/Sub call, while config is ${badContent.trim()}`,
-        });
-        assert.deepEqual(
-          states.slice(stateMark),
-          [],
-          `mailroom stayed in standby without returning to active while config is ${badContent.trim()}`,
-        );
-        assert.equal(pubsub.calls.length, callCount, `zero Pub/Sub calls while config is ${badContent.trim()}`);
-        assert.deepEqual(
-          pubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC),
-          [],
-          'never fell back to default topics',
-        );
-      }
-
-      // Repairing config.json resumes normal active mailroom operation (positive contrast).
-      const beforeRepairMark = states.length;
-      fs.writeFileSync(cfgFile, validRaw, { mode: 0o600 });
-      await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 3000, what: 'resumed after valid config restored' });
-      assert.deepEqual(states.slice(beforeRepairMark), ['active'], 'repairing config.json records active transition');
-      const res = await client.text('send', {
+    const defaultPubs = () => pubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC);
+    for (const badContent of [
+      'null\n',
+      '[]\n',
+      `${JSON.stringify({ ...JSON.parse(validRaw), messagesTopic: 'same-topic', directoryTopic: 'same-topic' }, null, 2)}\n`,
+    ]) {
+      fs.writeFileSync(cfgFile, badContent, { mode: 0o600 });
+      await clock.until(() => server.mailroom.state === 'standby' && states.at(-1) === 'standby', `suspended for ${badContent.trim()}`, 3000);
+      const stateMark = states.length;
+      const callCount = pubsub.calls.length;
+      const refused = await client.call('send', {
         from: 'ci',
         reply_to: `${me.address}/ci/home`,
         to: 'owner/mac-b/codex/kq',
-        body: 'resumed on custom topic',
+        body: 'must not publish while config invalid',
       });
-      assert.ok(res.startsWith('published'), res);
-      assert.ok(pubsub.publishes.some((p) => p.topic === CUSTOM_MSG));
-      assert.deepEqual(pubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC || p.topic === DIRECTORY_TOPIC), []);
-    } finally {
-      client.end();
-      await within(server.closed, 5000, 'invalid-reload server closed');
+      assert.equal(refused.isError, true, `the send is refused while config is ${badContent.trim()}: ${textOf(refused)}`);
+      // The standby loop reads config.json again on each round and tells onError again. The
+      // mailroom gets many rounds (acquireEveryMs 30) to call Pub/Sub or turn active; each
+      // millisecond is checked.
+      const roundsMark = errors.length;
+      await watch(clock, AFTER_MS, (ms) => {
+        assert.deepEqual(
+          states.slice(stateMark),
+          [],
+          `mailroom stayed in standby without returning to active while config is ${badContent.trim()} (${ms} ms after the send)`,
+        );
+        assert.equal(pubsub.calls.length, callCount, `zero Pub/Sub calls while config is ${badContent.trim()} (${ms} ms after the send)`);
+        assert.deepEqual(defaultPubs(), [], 'never fell back to default topics');
+      });
+      assert.ok(errors.length >= roundsMark + 2, `standby rounds ran while config is ${badContent.trim()} (${errors.length - roundsMark})`);
     }
+
+    // Repairing config.json resumes normal active mailroom operation (positive contrast).
+    const beforeRepairMark = states.length;
+    fs.writeFileSync(cfgFile, validRaw, { mode: 0o600 });
+    await clock.until(() => server.mailroom.state === 'active', 'resumed after valid config restored', 3000);
+    assert.deepEqual(states.slice(beforeRepairMark), ['active'], 'repairing config.json records active transition');
+    const res = await client.text('send', {
+      from: 'ci',
+      reply_to: `${me.address}/ci/home`,
+      to: 'owner/mac-b/codex/kq',
+      body: 'resumed on custom topic',
+    });
+    assert.ok(res.startsWith('published'), res);
+    assert.ok(pubsub.publishes.some((p) => p.topic === CUSTOM_MSG));
+    assert.deepEqual(defaultPubs(), []);
+    client.end();
+    await atOnce(clock, server.closed, 'invalid-reload server closed');
+    await quietAfter(clock, [pubsub], 'the invalid-reload server closed');
   });
 
   test('held directory pull releases lease immediately on project switch and commits or acknowledges nothing when late batch arrives', { timeout: 15_000 }, async (t) => {
     const s = scratch(t, 'topics-held-pull-');
+    const clock = heldClock(t, NOW);
     const me = makeHome(s, 'home-held', 'codex', { machine: 'mac-a', account: 'a@example.com' });
     const dirSub = `dir-${me.id}`;
     let releasePull;
-    let pullEntered;
-    const pullStarted = new Promise((resolve) => { pullEntered = resolve; });
+    let pullEntered = false;
     const acks = [];
+    const calls = [];
     const pubsub = {
+      calls,
       async publish(topic, messages, opts) {
         opts?.guard?.();
+        calls.push({ op: 'publish', topic });
         return messages.map((_, i) => `m${i}`);
       },
       async pull(sub, opts) {
         // Check guard BEFORE the wait only, matching production core/pubsub.js.
         opts?.guard?.();
+        calls.push({ op: 'pull', sub });
         if (sub === dirSub && !releasePull) {
-          pullEntered();
+          pullEntered = true;
           return await new Promise((resolve) => { releasePull = resolve; });
         }
         // Every other pull is an empty long poll that ends when the active run ends.
@@ -1758,66 +1962,77 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       },
       async acknowledge(sub, ackIds, opts) {
         opts?.guard?.();
+        calls.push({ op: 'acknowledge', sub });
         acks.push({ sub, ackIds });
       },
       async seek(sub, time, opts) {
         opts?.guard?.();
+        calls.push({ op: 'seek', sub });
       },
     };
 
+    // The server tells of the project change on its stderr; the test keeps that line out of its output.
+    const stderr = sink();
     const { input, output } = mcpStreams();
-    const server = await startToolServer({
+    const server = await onTime(clock, startToolServer({
       harness: 'codex',
       home: me.home,
       input,
       output,
+      stderr,
       pubsub,
       tokens: TOKENS,
       certs,
       mailroom: { ...FAST, takeoverMs: 45_000, renewMs: 50 },
+    }), 'held-pull server start', START_MS);
+    s.onCleanup(async () => {
+      releasePull?.([]);
+      input.end();
+      await clock.finish(server.closed, 'held-pull server closed (clean-up)', 60_000);
     });
     const storeCheck = openStore(path.join(me.dir, 'store.db'));
     s.onCleanup(() => storeCheck.close());
     const rival = new Lease(storeCheck, { holder: 'rival-holder', takeoverMs: 45_000, renewMs: 60_000 });
     s.onCleanup(() => rival.release());
-    try {
-      await within(pullStarted, 3000, 'held directory pull started');
-      assert.equal(rival.tryAcquire(), false, 'old mailroom holds lease while pull is open');
 
-      // Switch project in config.json while the directory pull is still open
-      const cfgFile = path.join(me.dir, 'config.json');
-      fs.writeFileSync(
-        cfgFile,
-        `${JSON.stringify({ ...readJson(cfgFile), project: 'project-b', directoryTopic: 'people-b' }, null, 2)}\n`,
-        { mode: 0o600 },
-      );
+    await clock.until(() => pullEntered, 'held directory pull started', 3000);
+    assert.equal(rival.tryAcquire(), false, 'old mailroom holds lease while pull is open');
 
-      // Even BEFORE the held pull returns, the old mailroom must release the lease
-      // so a second holder can acquire it immediately without waiting takeoverMs.
-      await waitFor(() => rival.tryAcquire() === true, { timeoutMs: 3000, what: 'rival acquired lease while pull still held' });
+    // Switch project in config.json while the directory pull is still open
+    const cfgFile = path.join(me.dir, 'config.json');
+    fs.writeFileSync(
+      cfgFile,
+      `${JSON.stringify({ ...readJson(cfgFile), project: 'project-b', directoryTopic: 'people-b' }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
 
-      // Now deliver a nonempty card batch on the late pull from project A
-      const peerCardMsg = cardOf(B);
-      releasePull([{ ackId: 'late-ack-1', messageId: 'late-1', data: peerCardMsg.data, attributes: peerCardMsg.attributes }]);
-      await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 3000, what: 'old mailroom entered standby' });
-    } finally {
-      releasePull?.([]);
-      rival.release();
-      input.end();
-      await within(server.closed, 5000, 'held-pull server closed');
-    }
+    // Even BEFORE the held pull returns, the old mailroom must release the lease
+    // so a second holder can acquire it immediately without waiting takeoverMs.
+    await clock.until(() => rival.tryAcquire() === true, 'rival acquired lease while pull still held', 3000);
 
+    // Now deliver a nonempty card batch on the late pull from project A
+    const peerCardMsg = cardOf(B);
+    releasePull([{ ackId: 'late-ack-1', messageId: 'late-1', data: peerCardMsg.data, attributes: peerCardMsg.attributes }]);
+    await clock.until(() => server.mailroom.state === 'standby', 'old mailroom entered standby', 3000);
+    rival.release();
+    input.end();
     // server.closed: the mailroom has stopped, with all its loops and card refreshes ended,
     // so whatever it did with the late batch is done.
+    await atOnce(clock, server.closed, 'held-pull server closed');
+    await quietAfter(clock, [pubsub], 'the held-pull server closed');
+
     assert.equal(getCard(storeCheck, { id: B.id }), null, 'late pull committed nothing to store');
     assert.deepEqual(acks, [], 'late pull acknowledged nothing');
   });
 
-  // Driven purely by kick() and explicit onState / onError callbacks with no
-  // sleeps or wall-clock waits: proves startMailroom never briefly returns to
-  // active or takes the lease while topics() throws (2026-12-31).
+  // Driven purely by kick() and explicit onState / onError callbacks: every
+  // timing of the mailroom is 60 s, and the test's clock does not move while
+  // it waits for a transition, so each must come at once, without a timer.
+  // Proves startMailroom never briefly returns to active or takes the lease
+  // while topics() throws (2026-12-31).
   test('startMailroom stays in standby without transitioning to active or taking the lease while topics() throws, and returns to active once valid again', { timeout: 15_000 }, async (t) => {
     const s = scratch(t, 'topics-standby-invalid-');
+    const clock = heldClock(t, NOW);
     const store = openStore(path.join(s.dir, 'store.db'));
     s.onCleanup(() => store.close());
     const inboxSub = `inbox-${idText(A.id)}`;
@@ -1826,31 +2041,15 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
     const states = [];
     const errors = [];
-    const stateWaiters = [];
-    const errorWaiters = [];
-    const notify = (waiters) => {
-      for (const fn of [...waiters]) fn();
+    // The state or count comes without the clock moving.
+    const waitForState = async (predicate, what) => {
+      await clock.runDue();
+      assert.ok(predicate(), `${what}: not at once on the test's clock (states ${JSON.stringify(states)})`);
     };
-    const waitForState = (predicate, what) => within(new Promise((resolve) => {
-      if (predicate()) return resolve();
-      const check = () => {
-        if (predicate()) {
-          stateWaiters.splice(stateWaiters.indexOf(check), 1);
-          resolve();
-        }
-      };
-      stateWaiters.push(check);
-    }), 5000, what);
-    const waitForErrorCount = (count, what) => within(new Promise((resolve) => {
-      if (errors.length >= count) return resolve();
-      const check = () => {
-        if (errors.length >= count) {
-          errorWaiters.splice(errorWaiters.indexOf(check), 1);
-          resolve();
-        }
-      };
-      errorWaiters.push(check);
-    }), 5000, what);
+    const waitForErrorCount = async (count, what) => {
+      await clock.runDue();
+      assert.ok(errors.length >= count, `${what}: not at once on the test's clock (${errors.length} errors)`);
+    };
 
     let configValid = true;
     const topics = () => {
@@ -1860,6 +2059,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
 
     const pubsubCalls = [];
     const pubsub = {
+      calls: pubsubCalls,
       async publish(topic, messages, opts) {
         opts?.guard?.();
         pubsubCalls.push({ op: 'publish', topic });
@@ -1903,61 +2103,56 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       pollMs: 60_000,
       retryMs: 60_000,
       minEmptyGapMs: 60_000,
-      onState: (next) => {
-        states.push(next);
-        notify(stateWaiters);
-      },
-      onError: (err) => {
-        errors.push(err);
-        notify(errorWaiters);
-      },
+      onState: (next) => states.push(next),
+      onError: (err) => errors.push(err),
     });
-    try {
-      // 1) Starts valid: observes standby then active, and holds the lease.
-      await waitForState(() => states.at(-1) === 'active', 'initial active state');
-      assert.deepEqual(states, ['standby', 'active'], 'initial transitions are standby then active');
-      assert.equal(m.state, 'active');
-      assert.equal(m.lease.held, true);
-      assert.equal(leaseRow()?.holder, 'room-standby-test');
+    s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop (clean-up)', 60_000));
 
-      // 2) topics() switches to throwing: kick() transitions to standby and releases the lease.
-      configValid = false;
-      const beforeStandby = states.length;
+    // 1) Starts valid: observes standby then active, and holds the lease.
+    await waitForState(() => states.at(-1) === 'active', 'initial active state');
+    assert.deepEqual(states, ['standby', 'active'], 'initial transitions are standby then active');
+    assert.equal(m.state, 'active');
+    assert.equal(m.lease.held, true);
+    assert.equal(leaseRow()?.holder, 'room-standby-test');
+
+    // 2) topics() switches to throwing: kick() transitions to standby and releases the lease.
+    configValid = false;
+    const beforeStandby = states.length;
+    m.kick();
+    await waitForState(() => states.length > beforeStandby && states.at(-1) === 'standby', 'transition to standby on invalid topics');
+    assert.deepEqual(states.slice(beforeStandby), ['standby']);
+    assert.equal(m.state, 'standby');
+    assert.equal(m.lease.held, false);
+    assert.equal(leaseRow()?.holder ?? null, null, 'lease released on invalid topics');
+    assert.ok(errors.length >= 1, 'onError reported invalid topics');
+
+    // 3) Two more kick() cycles while topics() still throws: never returns to active or acquires the lease.
+    const standbyStateMark = states.length;
+    const standbyGen = leaseRow()?.generation ?? 0;
+    const callsAfterStandby = pubsubCalls.length;
+    for (let round = 1; round <= 2; round += 1) {
+      const targetErrors = errors.length + 1;
       m.kick();
-      await waitForState(() => states.length > beforeStandby && states.at(-1) === 'standby', 'transition to standby on invalid topics');
-      assert.deepEqual(states.slice(beforeStandby), ['standby']);
+      await waitForErrorCount(targetErrors, `invalid-config standby round ${round}`);
+      assert.deepEqual(states.slice(standbyStateMark), [], `no state transition during invalid round ${round}`);
       assert.equal(m.state, 'standby');
       assert.equal(m.lease.held, false);
-      assert.equal(leaseRow()?.holder ?? null, null, 'lease released on invalid topics');
-      assert.ok(errors.length >= 1, 'onError reported invalid topics');
-
-      // 3) Two more kick() cycles while topics() still throws: never returns to active or acquires the lease.
-      const standbyStateMark = states.length;
-      const standbyGen = leaseRow()?.generation ?? 0;
-      const callsAfterStandby = pubsubCalls.length;
-      for (let round = 1; round <= 2; round += 1) {
-        const targetErrors = errors.length + 1;
-        m.kick();
-        await waitForErrorCount(targetErrors, `invalid-config standby round ${round}`);
-        assert.deepEqual(states.slice(standbyStateMark), [], `no state transition during invalid round ${round}`);
-        assert.equal(m.state, 'standby');
-        assert.equal(m.lease.held, false);
-        assert.equal(leaseRow()?.holder ?? null, null, `lease not held during invalid round ${round}`);
-        assert.equal(leaseRow()?.generation ?? 0, standbyGen, `lease never acquired during invalid round ${round}`);
-        assert.equal(pubsubCalls.length, callsAfterStandby, `no Pub/Sub calls during invalid round ${round}`);
-      }
-
-      // 4) Positive contrast: topics() returns valid topics again, kick() transitions back to active and holds lease.
-      configValid = true;
-      const beforeResume = states.length;
-      m.kick();
-      await waitForState(() => states.length > beforeResume && states.at(-1) === 'active', 'return to active once topics valid again');
-      assert.deepEqual(states.slice(beforeResume), ['active'], 'resumes cleanly to active');
-      assert.equal(m.state, 'active');
-      assert.equal(m.lease.held, true);
-      assert.equal(leaseRow()?.holder, 'room-standby-test');
-    } finally {
-      await within(m.stop(), 5000, 'mailroom stop');
+      assert.equal(leaseRow()?.holder ?? null, null, `lease not held during invalid round ${round}`);
+      assert.equal(leaseRow()?.generation ?? 0, standbyGen, `lease never acquired during invalid round ${round}`);
+      assert.equal(pubsubCalls.length, callsAfterStandby, `no Pub/Sub calls during invalid round ${round}`);
     }
+
+    // 4) Positive contrast: topics() returns valid topics again, kick() transitions back to active and holds lease.
+    configValid = true;
+    const beforeResume = states.length;
+    m.kick();
+    await waitForState(() => states.length > beforeResume && states.at(-1) === 'active', 'return to active once topics valid again');
+    assert.deepEqual(states.slice(beforeResume), ['active'], 'resumes cleanly to active');
+    assert.equal(m.state, 'active');
+    assert.equal(m.lease.held, true);
+    assert.equal(leaseRow()?.holder, 'room-standby-test');
+
+    await atOnce(clock, m.stop(), 'mailroom stop');
+    await quietAfter(clock, [pubsub], 'the stop');
   });
 });
