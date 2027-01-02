@@ -24,6 +24,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { scratch } from '../../core/helpers/procs.js';
 import { certs, MINUTE, NOW } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -52,23 +53,49 @@ const isNoServerLine = (line) => line.includes('did not start Heyfleet');
 
 async function withHeldServers(clock, body) {
   const opened = [];
+  const dbs = new Set();
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.exec = function exec(...args) {
+    dbs.add(this);
+    return origExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function prepare(...args) {
+    dbs.add(this);
+    return origPrepare.apply(this, args);
+  };
 
   async function openWith(start, label, outMs = () => 0) {
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: null });
     const server = await start({ input, output });
+    const entry = {
+      server,
+      client,
+      label,
+      outMs,
+      closed: false,
+      attempted: false,
+      settled: false,
+      close: null,
+    };
+    const markClosed = () => { entry.closed = true; };
+    Promise.resolve(server.closed).then(markClosed, markClosed);
     let closing = null;
-    const close = (limitMs) => {
+    const close = () => {
+      entry.attempted = true;
       closing ??= (async () => {
         client.end();
         await clock.runDue();
-        await clock.finish(server.closed, `${label}: closed`, limitMs ?? outMs());
+        await clock.finish(server.closed, `${label}: closed`, outMs());
         assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP on the output`);
         assert.deepEqual(spawnAttempts.splice(0), [], `${label}: no program started`);
+        entry.settled = true;
       })();
       return closing;
     };
-    opened.push(close);
+    entry.close = close;
+    opened.push(entry);
     return { server, client, close };
   }
 
@@ -96,7 +123,37 @@ async function withHeldServers(clock, body) {
     done = true;
   } finally {
     const problems = [];
-    for (const close of opened) await close(done ? undefined : 200).catch((error) => problems.push(error));
+    try {
+      if (done) {
+        for (const entry of opened) await entry.close().catch((error) => problems.push(error));
+      }
+      // On a failed body or failed close, close any server lease and SQLite
+      // handle left open by a hung or delayed stop before scratch removes the
+      // folder; green runs skip this so the product itself must close them
+      // (2027-01-01).
+      if (!done || problems.length > 0) {
+        for (const entry of opened) {
+          if (entry.settled) continue;
+          try { entry.client.end(); } catch {}
+          if (!entry.attempted && !entry.closed) {
+            try {
+              await clock.runDue();
+              await clock.finish(entry.server.closed, `${entry.label}: cleanup close`, Math.min(200, Math.max(entry.outMs(), 200)));
+            } catch {}
+          }
+          if (!entry.closed) {
+            try { entry.server.mailroom?.lease?.release(); } catch {}
+            try { entry.server.mailroom?.lease?.store?.close(); } catch {}
+          }
+        }
+        for (const db of dbs) {
+          try { if (db.isOpen) db.close(); } catch {}
+        }
+      }
+    } finally {
+      DatabaseSync.prototype.exec = origExec;
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
     if (done && problems.length > 0) throw problems[0];
   }
 }
