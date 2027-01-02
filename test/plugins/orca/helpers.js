@@ -293,29 +293,12 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0 } = {}) {
 
 // The one command line that reaches openTerminal: the send line that
 // deliverMail (plugins/orca/lib/deliver.js) builds, whole. Each path is
-// absolute, in single quotes, free of single quotes, line breaks and NULs
-// (deliver.js's SAFE_PATH), and accepted by isSafePath only when it uses safe
-// path characters (Unicode letters/digits, `_ ./@+,:~()-`) or starts with the
-// checkout's own valid repoRoot prefix followed by a safe path suffix. The bot
-// and chat ids are lowercase UUIDs; the standard output, standard error and
-// exit code files are mail.out, mail.err and mail.exit (through mail.exit.tmp)
-// in the folder of the body file mail.body (2027-01-02).
-const DELIVER_SAFE_PATH = /^\/[^'\n\r\0]*$/;
-const SAFE_PATH = /^\/[\p{L}\p{N}_ ./@+,:~()-]*$/u;
-const SAFE_PATH_SUFFIX = /^[\p{L}\p{N}_ ./@+,:~()-]*$/u;
-const REPO_ROOT_PREFIX = repoRoot.length > 1 ? repoRoot.replace(/\/+$/, '') : '';
-const REPO_ROOT_SAFE = REPO_ROOT_PREFIX.length > 1 && DELIVER_SAFE_PATH.test(REPO_ROOT_PREFIX);
-
-const SEND_LINE = /^'(\/[^'\n\r\0]*)' orchestration send --to bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: --chat ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))? --from 'Heyfleet' --type handoff --subject 'Heyfleet notice' --body-file '(\/[^'\n\r\0]*)\/mail\.body' --json > '\4\/mail\.out' 2> '\4\/mail\.err'; echo \$\? > '\4\/mail\.exit\.tmp'; mv '\4\/mail\.exit\.tmp' '\4\/mail\.exit'$/;
-
-function isSafePath(value) {
-  if (typeof value !== 'string' || !DELIVER_SAFE_PATH.test(value)) return false;
-  if (SAFE_PATH.test(value)) return true;
-  if (REPO_ROOT_SAFE && (value === REPO_ROOT_PREFIX || value.startsWith(`${REPO_ROOT_PREFIX}/`))) {
-    return SAFE_PATH_SUFFIX.test(value.slice(REPO_ROOT_PREFIX.length));
-  }
-  return false;
-}
+// absolute, in single quotes, of Unicode letters/digits and `_ ./@+,:~()-`
+// only; the bot and chat ids are lowercase UUIDs; the standard output,
+// standard error and exit code files are mail.out, mail.err and mail.exit
+// (through mail.exit.tmp) in the folder of the body file mail.body
+// (2027-01-02).
+const SEND_LINE = /^'(\/[\p{L}\p{N}_ .\/@+,:~()-]*)' orchestration send --to bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: --chat ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))? --from 'Heyfleet' --type handoff --subject 'Heyfleet notice' --body-file '(\/[\p{L}\p{N}_ .\/@+,:~()-]*)\/mail\.body' --json > '\4\/mail\.out' 2> '\4\/mail\.err'; echo \$\? > '\4\/mail\.exit\.tmp'; mv '\4\/mail\.exit\.tmp' '\4\/mail\.exit'$/u;
 
 // That line, run with the values of the line as positional parameters: $1 the
 // orca executable, $2 the bot id, $3 the chat id or nothing, $4 the folder of
@@ -329,14 +312,13 @@ const SEND_SCRIPT = [
 ].join('\n');
 
 // The values of a send line, or null for any other command line. The line is
-// tested whole first and both paths are checked by isSafePath before values
-// are returned, so a checker that follows outside data into a command (CodeQL)
-// sees that the values come from a validated line (2027-01-02).
+// tested whole first and only then read, so a checker that follows outside
+// data into a command (CodeQL) sees that the values come from a line that
+// matched (2027-01-02).
 function sendLineValues(command) {
   if (typeof command !== 'string') return null;
   if (SEND_LINE.test(command)) {
     const [, orca, bot, chat = '', run] = SEND_LINE.exec(command);
-    if (!isSafePath(orca) || !isSafePath(run)) return null;
     return { orca, bot, chat, run };
   }
   return null;
