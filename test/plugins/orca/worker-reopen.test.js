@@ -574,7 +574,10 @@ async function parseInChild(t, samples, { node = process.execPath } = {}) {
     child.once('error', (error) => resolve({ error }));
     child.once('close', (c, sig) => resolve({ code: c, signal: sig }));
   });
+  // A child that never started (no pid) has nothing to end, and gives no
+  // 'close' to wait for; one that runs is killed, and then ends.
   s.onCleanup(async () => {
+    if (child.pid === undefined) return;
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
   });
@@ -600,13 +603,23 @@ test('parseIdle: HIDIdleTime in ns from ioreg output, as whole milliseconds roun
 
 // A child that cannot start (here: no such program, ENOENT) fails the test at
 // once by an assertion that names the error, with no uncaught exception and
-// no wait for a bound (2027-01-02).
+// no wait for a bound (2027-01-02). A spawn error that parseInChild left
+// unhandled would be uncaught: that ends the wait here too, so the test then
+// fails at once as well, and never waits for its timeout.
 test('parseInChild: a child that cannot start fails at once by an assertion naming its spawn error', T, async (t) => {
   const missing = path.join(repoRoot, '.tmp', 'no-such-folder', 'node');
   assert.equal(fs.existsSync(missing), false, 'set-up: no such program');
-  await assert.rejects(parseInChild(t, [IOREG], { node: missing }), (error) => {
-    assert.equal(error.code, 'ERR_ASSERTION', `an assertion, not ${error.stack}`);
-    assert.match(error.message, /ENOENT/, 'it names the spawn error');
-    return true;
+  let onUncaught;
+  const uncaught = new Promise((resolve) => {
+    onUncaught = resolve;
+    process.once('uncaughtException', onUncaught);
   });
+  t.after(() => process.off('uncaughtException', onUncaught));
+  const outcome = await Promise.race([
+    parseInChild(t, [IOREG], { node: missing }).then((value) => ({ value }), (error) => ({ error })),
+    uncaught.then((error) => ({ uncaught: error })),
+  ]);
+  assert.equal(outcome.uncaught, undefined, `no uncaught exception: ${outcome.uncaught?.stack}`);
+  assert.equal(outcome.error?.code, 'ERR_ASSERTION', `an assertion, not ${outcome.error?.stack ?? JSON.stringify(outcome.value)}`);
+  assert.match(outcome.error.message, /ENOENT/, 'it names the spawn error');
 });
