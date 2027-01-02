@@ -11,10 +11,10 @@
 // it happens" is "within this much of the test's clock", and a "nothing
 // happens" is checked at every millisecond of a span. Every mailroom and
 // server stops on that clock and must end at once, and no call to Pub/Sub may
-// follow. The joinDirectory test against a local HTTP server fires the one
-// timeout it needs itself; no other request runs on a real timer. The tests of
-// setup, doctor, the CLI and rotate run the fake gcloud of
-// helpers/setup-fakes.js as child processes on the real clock.
+// come while it stops or after. The joinDirectory test against a local HTTP
+// server fires the one timeout it needs itself; no other request runs on a
+// real timer. The tests of setup, doctor, the CLI and rotate run the fake
+// gcloud of helpers/setup-fakes.js as child processes on the real clock.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -151,12 +151,39 @@ async function atOnce(clock, promise, what) {
   return end.value;
 }
 
-// Nothing calls Pub/Sub (the clients' recorded calls) in the AFTER_STOP_MS
-// after a stop or close.
-async function quietAfter(clock, clients, what) {
+// Counts the calls that reach Pub/Sub (the clients' recorded calls). Taken
+// right before a stop or close is asked, so that a call made while stopping
+// counts; the check it returns, run once the stop has ended, asserts that no
+// call came during the stop nor at any millisecond of the AFTER_STOP_MS after.
+function quietFrom(clock, clients) {
   const counts = () => clients.map((c) => c.calls.length);
   const before = counts();
-  await watch(clock, AFTER_STOP_MS, (ms) => assert.deepEqual(counts(), before, `no call to Pub/Sub ${ms} ms after ${what}`));
+  return async (what) => {
+    assert.deepEqual(counts(), before, `no call to Pub/Sub during ${what}`);
+    await watch(clock, AFTER_STOP_MS, (ms) => assert.deepEqual(counts(), before, `no call to Pub/Sub ${ms} ms after ${what}`));
+  };
+}
+
+// How far a clean-up moves the clock for a stop or close that the case did
+// not reach: enough for what may still be in flight (a send waits up to its
+// submit deadline, 200 ms in the cases that have a short one, then one poll
+// step; a pull ends at once when aborted), short so that a stop that hangs
+// fails fast.
+const CLEANUP_MS = 300;
+
+// A stop or close, asked once: stop() asks it and gives the promise of its
+// end. The case asks it and checks that it ends at once. A case that fails
+// before that asks it in its clean-up. A stop the case already asked is not
+// waited for again: if it did not end at once, that is already the case's
+// failure, and the clock does not run on for loops that did not stop
+// (2027-01-01).
+function stopper(clock, s, what, stop) {
+  let stopping = null;
+  const ask = () => (stopping ??= Promise.resolve(stop()));
+  s.onCleanup(async () => {
+    if (stopping === null) await clock.finish(ask(), `${what} (clean-up)`, CLEANUP_MS);
+  });
+  return ask;
 }
 
 // An MCP client whose answers are bounded on the test's clock: an answer may
@@ -1166,12 +1193,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         mailroom: FAST,
       }), `${who.harness} tool server start`, START_MS);
       // A case that fails early still closes its servers, on the test's clock.
-      s.onCleanup(async () => {
+      const close = stopper(clock, s, `the close of ${who.harness}`, () => {
         client.end();
-        await clock.finish(server.closed, `${who.harness} closed (clean-up)`, 60_000);
+        return server.closed;
       });
       await client.initialize();
-      return { client, server, pubsub };
+      return { client, server, pubsub, close };
     };
 
     const srvA = await start(a);
@@ -1215,10 +1242,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     // Nor later, while both mailrooms go on.
     await watch(clock, AFTER_MS, (ms) => assert.deepEqual(defaultPubs(), [], `no publish on a default topic ${ms} ms later`));
 
-    clientA.end();
-    clientB.end();
-    await atOnce(clock, Promise.all([srvA.server.closed, srvB.server.closed]), 'both tool servers closed');
-    await quietAfter(clock, [srvA.pubsub, srvB.pubsub], 'the tool servers closed');
+    const quiet = quietFrom(clock, [srvA.pubsub, srvB.pubsub]);
+    await atOnce(clock, Promise.all([srvA.close(), srvB.close()]), 'both tool servers closed');
+    await quiet('the close of the tool servers');
 
     // Invalid topics in config.json fail fast before opening store.db
     const bad = makeHome(s, 'home-bad', 'codex', { machine: 'mac-bad', account: 'x@example.com', messagesTopic: 'bad topic' });
@@ -1257,14 +1283,15 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       clock: () => NOW,
       ...FAST,
     });
-    s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop (clean-up)', 60_000));
+    const stop = stopper(clock, s, 'mailroom stop', () => m.stop());
     await clock.until(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'card on custom directory topic', 3000);
     assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
     await watch(clock, AFTER_MS, (ms) =>
       assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC || p.topic === MESSAGES_TOPIC), [], `no publish on a default topic ${ms} ms later`),
     );
-    await atOnce(clock, m.stop(), 'mailroom stop');
-    await quietAfter(clock, [pubsub], 'the stop');
+    const quiet = quietFrom(clock, [pubsub]);
+    await atOnce(clock, stop(), 'mailroom stop');
+    await quiet('the stop');
   });
 
   test('Antigravity sidecar and tool-server transient drain honor custom topics', { timeout: 20_000 }, async (t) => {
@@ -1292,11 +1319,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       sendMessage: async () => {},
       mailroom: FAST,
     }), 'sidecar start', START_MS);
-    s.onCleanup(() => clock.finish(sidecar.stop(), 'sidecar stop (clean-up)', 60_000));
+    const stopSidecar = stopper(clock, s, 'sidecar stop', () => sidecar.stop());
     await clock.until(() => sidecarPubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'sidecar card on custom dir topic', 5000);
     assert.deepEqual(sidecarPubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
-    await atOnce(clock, sidecar.stop(), 'sidecar stop');
-    await quietAfter(clock, [sidecarPubsub], 'the sidecar stop');
+    const quietSidecar = quietFrom(clock, [sidecarPubsub]);
+    await atOnce(clock, stopSidecar(), 'sidecar stop');
+    await quietSidecar('the sidecar stop');
 
     // 2) Tool server transient drain (with sidecar stopped) publishes notice to CUSTOM_MSG
     const store = openStore(path.join(me.dir, 'store.db'));
@@ -1316,9 +1344,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       submitTimeoutMs: 5000,
     }), 'agy server start', START_MS);
-    s.onCleanup(async () => {
+    const close = stopper(clock, s, 'the close of the agy server', () => {
       client.end();
-      await clock.finish(server.closed, 'agy server closed (clean-up)', 60_000);
+      return server.closed;
     });
     await client.initialize();
     const res = await client.text('send', {
@@ -1335,9 +1363,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       assert.equal(srvPubsub.publishes.filter((p) => p.topic === CUSTOM_MSG).length, 1, `still one notice on ${CUSTOM_MSG} ${ms} ms later`);
       assert.equal(srvPubsub.publishes.filter((p) => p.topic === MESSAGES_TOPIC).length, 0, `none on ${MESSAGES_TOPIC} ${ms} ms later`);
     });
-    client.end();
-    await atOnce(clock, server.closed, 'agy server closed');
-    await quietAfter(clock, [srvPubsub], 'the agy server closed');
+    const quiet = quietFrom(clock, [srvPubsub]);
+    await atOnce(clock, close(), 'agy server closed');
+    await quiet('the close of the agy server');
 
     // 3) Invalid topics fail fast before opening store.db
     const bad = makeHome(s, 'home-agy-bad', 'antigravity', { machine: 'mac-a', account: 'a@example.com', messagesTopic: 'bad topic' });
@@ -1396,11 +1424,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       mailroom: FAST,
       log: () => {},
     }), 'orca mailroom start', START_MS);
-    s.onCleanup(() => clock.finish(orcaRoom.stop(), 'orca mailroom stop (clean-up)', 60_000));
+    const stopOrca = stopper(clock, s, 'orca mailroom stop', () => orcaRoom.stop());
     await clock.until(() => pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'orca card on custom dir topic', 5000);
     assert.deepEqual(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC), []);
-    await atOnce(clock, orcaRoom.stop(), 'orca mailroom stop');
-    await quietAfter(clock, [pubsub], 'the orca mailroom stop');
+    const quiet = quietFrom(clock, [pubsub]);
+    await atOnce(clock, stopOrca(), 'orca mailroom stop');
+    await quiet('the orca mailroom stop');
 
     const bad = makeHome(s, 'home-orca-bad', 'orca', { machine: 'mac-a', account: 'a@example.com', directoryTopic: 'goog-bad' });
     await assert.rejects(
@@ -1492,15 +1521,15 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       mailroom: overrideOpts,
     }), 'codex tool server start', START_MS);
-    s.onCleanup(async () => {
+    const closeCodex = stopper(clock, s, 'the close of the codex tool server', () => {
       codexStreams.input.end();
-      await clock.finish(codexSrv.closed, 'codex closed (clean-up)', 60_000);
+      return codexSrv.closed;
     });
     await clock.until(() => codexPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'tool-server kept config topic', 3000);
     onlyConfigTopics(codexPub, 'the codex tool server');
-    codexStreams.input.end();
-    await atOnce(clock, codexSrv.closed, 'codex closed');
-    await quietAfter(clock, [codexPub], 'the codex tool server closed');
+    const quietCodex = quietFrom(clock, [codexPub]);
+    await atOnce(clock, closeCodex(), 'codex closed');
+    await quietCodex('the close of the codex tool server');
 
     const meAgy = makeHome(s, 'home-ovr-agy', 'antigravity', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     customGoogle.addSubscription(`inbox-${meAgy.id}`);
@@ -1516,11 +1545,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       sendMessage: async () => {},
       mailroom: overrideOpts,
     }), 'sidecar start', START_MS);
-    s.onCleanup(() => clock.finish(agySidecar.stop(), 'sidecar stopped (clean-up)', 60_000));
+    const stopAgy = stopper(clock, s, 'sidecar stop', () => agySidecar.stop());
     await clock.until(() => agyPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'sidecar kept config topic', 3000);
     onlyConfigTopics(agyPub, 'the Antigravity sidecar');
-    await atOnce(clock, agySidecar.stop(), 'sidecar stopped');
-    await quietAfter(clock, [agyPub], 'the sidecar stopped');
+    const quietAgy = quietFrom(clock, [agyPub]);
+    await atOnce(clock, stopAgy(), 'sidecar stopped');
+    await quietAgy('the sidecar stop');
 
     const meOrca = makeHome(s, 'home-ovr-orca', 'orca', { machine: 'mac-a', account: 'a@example.com', messagesTopic: CUSTOM_MSG, directoryTopic: CUSTOM_DIR });
     customGoogle.addSubscription(`inbox-${meOrca.id}`);
@@ -1538,11 +1568,12 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       mailroom: overrideOpts,
       log: () => {},
     }), 'orca mailroom start', START_MS);
-    s.onCleanup(() => clock.finish(orcaRoom.stop(), 'orca stopped (clean-up)', 60_000));
+    const stopOrca = stopper(clock, s, 'orca mailroom stop', () => orcaRoom.stop());
     await clock.until(() => orcaPub.publishes.some((p) => p.topic === CUSTOM_DIR), 'orca kept config topic', 3000);
     onlyConfigTopics(orcaPub, 'the Orca mailroom');
-    await atOnce(clock, orcaRoom.stop(), 'orca stopped');
-    await quietAfter(clock, [orcaPub], 'the orca mailroom stopped');
+    const quietOrca = quietFrom(clock, [orcaPub]);
+    await atOnce(clock, stopOrca(), 'orca stopped');
+    await quietOrca('the orca mailroom stop');
   });
 
   test('all enabled production launchers reject colliding topics before creating any Pub/Sub client', { timeout: 15_000 }, async (t) => {
@@ -1676,9 +1707,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       mailroom: FAST,
     }), 'live server start', START_MS);
-    w.s.onCleanup(async () => {
+    const close = stopper(clock, w.s, 'the close of the live server', () => {
       client.end();
-      await clock.finish(server.closed, 'live server closed (clean-up)', 60_000);
+      return server.closed;
     });
     await client.initialize();
     await clock.until(() => server.mailroom.state === 'active', 'live mailroom active', 3000);
@@ -1719,9 +1750,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       assert.equal(afterPubs().filter((p) => p.topic === MESSAGES_TOPIC).length, 0, `nothing sent to old messages topic ${ms} ms later`);
     });
 
-    client.end();
-    await atOnce(clock, server.closed, 'live server closed');
-    await quietAfter(clock, [w.google], 'the live server closed');
+    const quiet = quietFrom(clock, [w.google]);
+    await atOnce(clock, close(), 'live server closed');
+    await quiet('the close of the live server');
   });
 
   test('live mailroom and Antigravity transient drain refuse to publish to new topics when project changes in config.json', { timeout: 20_000 }, async (t) => {
@@ -1747,9 +1778,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       submitTimeoutMs: 200,
       mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
     }), 'project switch server start', START_MS);
-    s.onCleanup(async () => {
+    const close = stopper(clock, s, 'the close of the project switch server', () => {
       client.end();
-      await clock.finish(server.closed, 'project switch server closed (clean-up)', 60_000);
+      return server.closed;
     });
     await client.initialize();
     await clock.until(() => server.mailroom.state === 'active', 'active on project A', 3000);
@@ -1783,9 +1814,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     });
     assert.ok(errors.length >= roundsMark + 2, `standby rounds ran after the send (${errors.length - roundsMark})`);
     assert.ok(errors.some((e) => /restart/i.test(e.message)), JSON.stringify(errors.map((e) => e.message)));
-    client.end();
-    await atOnce(clock, server.closed, 'project switch server closed');
-    await quietAfter(clock, [pubsubA], 'the project switch server closed');
+    const quiet = quietFrom(clock, [pubsubA]);
+    await atOnce(clock, close(), 'project switch server closed');
+    await quiet('the close of the project switch server');
 
     // Antigravity transient drain also refuses to publish to new topic on old project client
     const agy = makeHome(s, 'home-agy', 'antigravity', { machine: 'mac-a', account: 'a@example.com' });
@@ -1806,9 +1837,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       submitTimeoutMs: 150,
     }), 'agy server start', START_MS);
-    s.onCleanup(async () => {
+    const closeAgy = stopper(clock, s, 'the close of the agy server', () => {
       agyClient.end();
-      await clock.finish(agyServer.closed, 'agy server closed (clean-up)', 60_000);
+      return agyServer.closed;
     });
     await agyClient.initialize();
     const agyCfgFile = path.join(agy.dir, 'config.json');
@@ -1830,9 +1861,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       assert.deepEqual(agyPub.publishes, [], `Antigravity transient drain published nothing on project switch (${ms} ms after the send)`);
       assert.deepEqual(agyPub.calls, [], `no Pub/Sub call by the Antigravity tool server (${ms} ms after the send)`);
     });
-    agyClient.end();
-    await atOnce(clock, agyServer.closed, 'agy server closed');
-    await quietAfter(clock, [agyPub], 'the agy server closed');
+    const quietAgy = quietFrom(clock, [agyPub]);
+    await atOnce(clock, closeAgy(), 'agy server closed');
+    await quietAgy('the close of the agy server');
   });
 
   test('live mailroom suspends all Pub/Sub activity when config.json is replaced with null, array, or colliding topics, and resumes when repaired', { timeout: 20_000 }, async (t) => {
@@ -1868,9 +1899,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       submitTimeoutMs: 600_000,
       mailroom: { ...FAST, onError: (e) => errors.push(e), onState: (next) => states.push(next) },
     }), 'invalid-reload server start', START_MS);
-    s.onCleanup(async () => {
+    const close = stopper(clock, s, 'the close of the invalid-reload server', () => {
       client.end();
-      await clock.finish(server.closed, 'invalid-reload server closed (clean-up)', 60_000);
+      return server.closed;
     });
     await client.initialize();
     await clock.until(() => server.mailroom.state === 'active' && pubsub.publishes.some((p) => p.topic === CUSTOM_DIR), 'active on custom topics', 3000);
@@ -1925,9 +1956,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     assert.ok(res.startsWith('published'), res);
     assert.ok(pubsub.publishes.some((p) => p.topic === CUSTOM_MSG));
     assert.deepEqual(defaultPubs(), []);
-    client.end();
-    await atOnce(clock, server.closed, 'invalid-reload server closed');
-    await quietAfter(clock, [pubsub], 'the invalid-reload server closed');
+    const quiet = quietFrom(clock, [pubsub]);
+    await atOnce(clock, close(), 'invalid-reload server closed');
+    await quiet('the close of the invalid-reload server');
   });
 
   test('held directory pull releases lease immediately on project switch and commits or acknowledges nothing when late batch arrives', { timeout: 15_000 }, async (t) => {
@@ -1985,10 +2016,11 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       certs,
       mailroom: { ...FAST, takeoverMs: 45_000, renewMs: 50 },
     }), 'held-pull server start', START_MS);
-    s.onCleanup(async () => {
+    // A held pull is let go first (a no-op once the case has let it go).
+    const close = stopper(clock, s, 'the close of the held-pull server', () => {
       releasePull?.([]);
       input.end();
-      await clock.finish(server.closed, 'held-pull server closed (clean-up)', 60_000);
+      return server.closed;
     });
     const storeCheck = openStore(path.join(me.dir, 'store.db'));
     s.onCleanup(() => storeCheck.close());
@@ -2015,11 +2047,11 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     releasePull([{ ackId: 'late-ack-1', messageId: 'late-1', data: peerCardMsg.data, attributes: peerCardMsg.attributes }]);
     await clock.until(() => server.mailroom.state === 'standby', 'old mailroom entered standby', 3000);
     rival.release();
-    input.end();
+    const quiet = quietFrom(clock, [pubsub]);
     // server.closed: the mailroom has stopped, with all its loops and card refreshes ended,
     // so whatever it did with the late batch is done.
-    await atOnce(clock, server.closed, 'held-pull server closed');
-    await quietAfter(clock, [pubsub], 'the held-pull server closed');
+    await atOnce(clock, close(), 'held-pull server closed');
+    await quiet('the close of the held-pull server');
 
     assert.equal(getCard(storeCheck, { id: B.id }), null, 'late pull committed nothing to store');
     assert.deepEqual(acks, [], 'late pull acknowledged nothing');
@@ -2106,7 +2138,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       onState: (next) => states.push(next),
       onError: (err) => errors.push(err),
     });
-    s.onCleanup(() => clock.finish(m.stop(), 'mailroom stop (clean-up)', 60_000));
+    const stop = stopper(clock, s, 'mailroom stop', () => m.stop());
 
     // 1) Starts valid: observes standby then active, and holds the lease.
     await waitForState(() => states.at(-1) === 'active', 'initial active state');
@@ -2152,7 +2184,8 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
     assert.equal(m.lease.held, true);
     assert.equal(leaseRow()?.holder, 'room-standby-test');
 
-    await atOnce(clock, m.stop(), 'mailroom stop');
-    await quietAfter(clock, [pubsub], 'the stop');
+    const quiet = quietFrom(clock, [pubsub]);
+    await atOnce(clock, stop(), 'mailroom stop');
+    await quiet('the stop');
   });
 });

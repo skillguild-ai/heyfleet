@@ -27,8 +27,8 @@
 // fires by itself. A "then it goes out" is "within this much of the test's
 // clock", and a "nothing more goes out" is checked at every millisecond of a
 // span. Every mailroom and card refresh is stopped on that clock and must end
-// at once, and no call to Pub/Sub may follow its stop. The only real time left
-// is the safety limit of each test.
+// at once, and no call to Pub/Sub may come while it stops or after. The only
+// real time left is the safety limit of each test.
 //
 // Temporary folders are scratch folders under <repo>/.tmp (helpers/procs.js),
 // removed when each test ends. Nothing reads or writes ~/.heyfleet.
@@ -137,15 +137,11 @@ async function atOnce(clock, promise, what) {
 // A scratch folder (helpers/procs.js) with A's store and a held lease, on a
 // clock of the test's own (fixtures/held-clock.js), held from before the
 // store and the lease are made.
-// node:test runs after hooks in the order they were added, so the async
-// cleanups (a mailroom's stop, a refresh's stop) are added before scratch's
-// own hook, which releases the lease, closes the store and removes the folder;
-// the clock is put back after that hook.
+// Clean-ups (a mailroom's stop, a refresh's stop) go to scratch's closers:
+// they run last-added first, so before the lease is released and the store
+// closed, each even when one before it failed, and before the clock is put
+// back and the folder removed.
 function room(t) {
-  const cleanups = []; // run last-added first, before the store closes
-  t.after(async () => {
-    for (const fn of cleanups.reverse()) await fn();
-  });
   const s = scratch(t, 'issue122-');
   const clock = heldClock(t, NOW);
   const store = openStore(path.join(s.dir, 'store.db'));
@@ -153,7 +149,26 @@ function room(t) {
   const lease = new Lease(store, { holder: 'A', renewMs: 60_000 });
   s.onCleanup(() => lease.release());
   assert.equal(lease.tryAcquire(), true, 'set-up: the test lease is taken');
-  return { dir: s.dir, store, lease, clock, onCleanup: (fn) => cleanups.push(fn) };
+  return { dir: s.dir, store, lease, clock, onCleanup: (fn) => s.onCleanup(fn) };
+}
+
+// How far a clean-up moves the clock for a stop that the test did not reach:
+// enough for a call still in flight (the fake token lookup takes LOOKUP_MS; a
+// pull ends at once when aborted), short so that a stop that hangs fails fast.
+const CLEANUP_MS = 200;
+
+// A stop (of a mailroom or a card refresh), asked once. The test asks it and
+// checks that it ends at once. A test that fails before that asks it in its
+// clean-up. A stop the test already asked is not waited for again: if it did
+// not end at once, that is already the test's failure, and the clock does
+// not run on for loops that did not stop (2027-01-01).
+function stopper(ctx, what, stop) {
+  let stopping = null;
+  const ask = () => (stopping ??= stop());
+  ctx.onCleanup(async () => {
+    if (stopping === null) await ctx.clock.finish(ask(), `${what} (clean-up)`, CLEANUP_MS);
+  });
+  return ask;
 }
 
 // Stubs global fetch for the Pub/Sub REST publish call; puts it back when the
@@ -479,7 +494,7 @@ describe('the directory topic is checked again right before a card publish', () 
       onError: (e) => errors.push(e),
       project: PROJECT,
     });
-    ctx.onCleanup(() => clock.finish(refresh.stop(), 'the refresh stop (clean-up)', 60_000));
+    const stop = stopper(ctx, 'the refresh stop', () => refresh.stop());
 
     await clock.runDue();
     assert.equal(tokens.calls, 1, 'set-up: the first refresh ran at once and looked up a token');
@@ -494,7 +509,8 @@ describe('the directory topic is checked again right before a card publish', () 
     await watch(clock, AFTER_MS, (ms) =>
       assert.deepEqual(requests.map((r) => r.topic), ['d-two'], `exactly one card request, on d-two, ${ms} ms after it`),
     );
-    await atOnce(clock, refresh.stop(), 'the refresh stop');
+    await atOnce(clock, stop(), 'the refresh stop');
+    assert.equal(requests.length, 1, 'no request while the refresh stops');
     await watch(clock, AFTER_STOP_MS, (ms) => assert.equal(requests.length, 1, `no request ${ms} ms after the stop`));
 
     assert.deepEqual(requests.filter((r) => r.topic === 'd-one').map((r) => r.topic), [], 'nothing went to the stale directory topic');
@@ -628,15 +644,17 @@ function mailroomOf(ctx, client, initial) {
     ...FAST,
   });
   // A test that fails early still stops its mailroom, on the test's clock.
-  ctx.onCleanup(() => ctx.clock.finish(m.stop(), 'mailroom stop (clean-up)', 60_000));
-  return { m, errors };
+  const stop = stopper(ctx, 'mailroom stop', () => m.stop());
+  return { m, errors, stop };
 }
 
 // Stops the mailroom: its stop() ends at once on the test's clock, and no call
-// reaches the client in the AFTER_STOP_MS after it.
-async function stopRoom(ctx, m, client) {
-  await atOnce(ctx.clock, m.stop(), 'mailroom stop');
+// reaches the client while it stops nor in the AFTER_STOP_MS after it. The
+// count is taken before stop() is asked, so a call made while stopping counts.
+async function stopRoom(ctx, stop, client) {
   const entered = client.entered;
+  await atOnce(ctx.clock, stop(), 'mailroom stop');
+  assert.equal(client.entered, entered, 'no call to Pub/Sub while the mailroom stops');
   await watch(ctx.clock, AFTER_STOP_MS, (ms) => assert.equal(client.entered, entered, `no call to Pub/Sub ${ms} ms after the stop`));
 }
 
@@ -652,7 +670,7 @@ describe('a running mailroom with topics from config.json', () => {
       const { clock } = ctx;
       befriendOn(ctx.store, A, B);
       const client = fakeClient();
-      const { m } = mailroomOf(ctx, client, initial);
+      const { m, stop } = mailroomOf(ctx, client, initial);
       await clock.until(() => m.state === 'active' && ofKind(client, 'card').length > 0, 'mailroom active with its card out', STARTED_MS);
 
       client.onLookup = (topic, messages) => {
@@ -676,7 +694,7 @@ describe('a running mailroom with topics from config.json', () => {
       await watch(clock, AFTER_MS, (ms) =>
         assert.deepEqual(ofKind(client, 'notice').map((p) => p.topic), [changed.messagesTopic], `still one notice, on ${changed.messagesTopic}, ${ms} ms later`),
       );
-      await stopRoom(ctx, m, client);
+      await stopRoom(ctx, stop, client);
 
       assert.deepEqual(rowOf(ctx.store, requestId), { kind: 'notice', status: 'done', result: { status: 'published', messageId: payload.messageId } });
       assert.equal(attemptCount(ctx.store, { messageId: payload.messageId, channel: 'publish' }), 1, 'only the attempt that went out is recorded');
@@ -698,7 +716,7 @@ describe('a running mailroom with topics from config.json', () => {
           writeConfig(ctx.dir, changed);
         }
       };
-      const { m } = mailroomOf(ctx, client, initial);
+      const { m, stop } = mailroomOf(ctx, client, initial);
       await clock.until(
         () => publishedCard(ctx.store)?.topic === changed.directoryTopic || ofKind(client, 'card').some((p) => p.topic === stale),
         `a card on ${changed.directoryTopic} (or one on the stale ${stale})`,
@@ -711,7 +729,7 @@ describe('a running mailroom with topics from config.json', () => {
         assert.deepEqual(cards.filter((p) => p.topic === stale).map((p) => p.topic), [], `no card went to the stale ${stale} (${ms} ms after)`);
         assert.deepEqual(cards.map((p) => p.topic), [changed.directoryTopic], `exactly one card request, on ${changed.directoryTopic} (${ms} ms after)`);
       });
-      await stopRoom(ctx, m, client);
+      await stopRoom(ctx, stop, client);
       assert.equal(client.onLookup, null, 'set-up: config.json was changed during the lookup');
       const cards = ofKind(client, 'card');
       assert.deepEqual(cards.filter((p) => p.topic === stale).map((p) => p.topic), [], `no card went to the stale ${stale}`);
@@ -726,7 +744,7 @@ describe('a running mailroom with topics from config.json', () => {
     const { clock } = ctx;
     befriendOn(ctx.store, A, B);
     const client = fakeClient();
-    const { m } = mailroomOf(ctx, client, { messagesTopic: 'm-one', directoryTopic: 'd-one' });
+    const { m, stop } = mailroomOf(ctx, client, { messagesTopic: 'm-one', directoryTopic: 'd-one' });
     await clock.until(() => m.state === 'active' && ofKind(client, 'card').length > 0, 'mailroom active with its card out', STARTED_MS);
     const payload = noticePayload(0x23);
     const requestId = enqueue(ctx.store, { kind: 'notice', payload });
@@ -740,7 +758,7 @@ describe('a running mailroom with topics from config.json', () => {
     await watch(clock, AFTER_MS, (ms) =>
       assert.deepEqual(client.published.map((p) => ({ topic: p.topic, kinds: p.kinds })), sent, `one card and one notice, ${ms} ms after the notice`),
     );
-    await stopRoom(ctx, m, client);
+    await stopRoom(ctx, stop, client);
 
     assert.deepEqual(client.published.map((p) => ({ topic: p.topic, kinds: p.kinds })), sent);
     assert.deepEqual(rowOf(ctx.store, requestId), { kind: 'notice', status: 'done', result: { status: 'published', messageId: payload.messageId } });
