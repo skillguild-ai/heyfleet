@@ -287,15 +287,20 @@ export function helperAgreement() {
 
 // A scratch store under <repo>/.tmp with a Lease held by 'A'. renewMs is long,
 // so another Lease with a short takeover time can take it over (takeOver).
-export function setup(t, { prefix = 'issue13-', acquire = true, storeNow = () => T0 } = {}) {
+// holdClock, when given, holds the test's clock after the scratch folder is made
+// (what scratch closes then runs on it) and before the store and the lease: a
+// lease takes Date.now as it is when it is made. What it returns comes back as h
+// (2027-01-01).
+export function setup(t, { prefix = 'issue13-', acquire = true, storeNow = () => T0, holdClock } = {}) {
   const s = scratch(t, prefix);
+  const h = holdClock?.();
   const file = path.join(s.dir, 'store.db');
   const store = openStore(file, { now: storeNow });
   s.onCleanup(() => store.close());
   const lease = new Lease(store, { holder: 'A', renewMs: 60_000 });
   s.onCleanup(() => lease.release());
   if (acquire) assert.equal(lease.tryAcquire(), true, 'the test lease is taken');
-  return { s, file, store, lease };
+  return { s, file, store, lease, h };
 }
 
 // A second connection to the same file, to see only what was committed.
