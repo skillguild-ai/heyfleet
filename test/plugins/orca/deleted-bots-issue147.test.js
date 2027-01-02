@@ -45,7 +45,7 @@ import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import {
   A, T0, HOUR, notice, KQ_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
   makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, orcaStore, writeOrcaIdentity,
-  messageState, leaseHolder,
+  messageState, leaseHolder, sendLineArgs,
 } from './helpers.js';
 
 const { syncHomes } = botsLib;
@@ -290,9 +290,11 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
 
 const THROWS = new Error('orca: not running');
 
-// Runs the real /bin/sh -c command and tracks in-flight child exit promises so
-// the held clock pauses while an OS shell child finishes writing mail.exit
-// (2027-01-01).
+// Runs each deliverMail send line in a real shell in its own process group,
+// passing its values as positional parameters of a fixed script (helpers
+// sendLineArgs) and refusing any other line, and tracks in-flight child exit
+// promises so the held clock pauses while an OS shell child finishes writing
+// mail.exit (2027-01-02).
 function trackedTerminals() {
   const opened = [];
   const closed = [];
@@ -332,7 +334,7 @@ function trackedTerminals() {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', command], {
+      const proc = spawn('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,

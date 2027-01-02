@@ -39,6 +39,7 @@ import { PROBLEM } from '../../core/helpers/login-issue173.js';
 import {
   C, FAST, HOME_S, KQ_ID, TOKENS,
   botHome, fakeOrca, fakeOrcaBin, makeBotFolder, messageState, orcaDir, orcaStore, ownChat, pluginDir, psOf,
+  sendLineArgs,
 } from './helpers.js';
 import { googleForA, publish } from './copilot-helpers.js';
 
@@ -586,10 +587,11 @@ test('the manifest: the item has the flag, and the plugin asks for no new access
 
 // ------------------------------------------------------------ with the mailroom
 
-// Spawns each terminal command with /bin/sh -c in its own process group, tracks
-// OS exit and optional fd-3 ready events (zero polling), and exposes closeAll()
-// so tests always reap every process before scratch() removes the directory
-// (2026-12-31).
+// Runs each deliverMail send line in a real shell in its own process group,
+// passing its values as positional parameters of a fixed script (helpers
+// sendLineArgs) and refusing any other line (2027-01-02). Tracks OS exit and
+// optional fd-3 ready events (zero polling), and exposes closeAll() so tests
+// always reap every process before scratch() removes the directory.
 function spawnTerminals() {
   const opened = []; // { terminalId, path, title, command }
   const closed = []; // terminalId
@@ -637,7 +639,7 @@ function spawnTerminals() {
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawnProgram('/bin/sh', ['-c', command], {
+      const proc = spawnProgram('/bin/sh', sendLineArgs(command), {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,

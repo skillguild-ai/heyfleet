@@ -884,11 +884,68 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
       runner,
       `
 import fs from 'node:fs';
-import { spawn as spawnChild } from 'node:child_process';
+import childProcess, { spawn as spawnChild } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { main } from ${JSON.stringify(cliUrl)};
 
 const cfg = JSON.parse(process.argv[2]);
 const id = cfg.id;
+
+// Answer this world's fake gcloud in-process, as setup-fakes.js does in the
+// parent test process, so token_expiry uses this process's Date.now() and no
+// child process or child deadline decides the gcloud check (2027-01-02).
+const realExecFile = childProcess.execFile;
+childProcess.execFile = function execFile(file, args, options, callback) {
+  const cb = typeof options === 'function' ? options : callback;
+  const opts = typeof options === 'function' ? undefined : options;
+  if (
+    typeof cb === 'function' &&
+    file === cfg.gcloudPath &&
+    Array.isArray(args) &&
+    args[0] === 'config' &&
+    args[1] === 'config-helper'
+  ) {
+    const env = opts?.env;
+    let control = null;
+    try {
+      control = JSON.parse(fs.readFileSync(env.FAKE_GCLOUD_CONTROL, 'utf8'));
+    } catch {
+      control = null;
+    }
+    if (control && typeof control === 'object') {
+      try {
+        fs.appendFileSync(env.FAKE_GCLOUD_LOG, JSON.stringify(args) + '\\n');
+      } catch {
+        return Reflect.apply(realExecFile, this, arguments);
+      }
+      const robot = args.some((a) => a.startsWith('--impersonate-service-account='));
+      const fail = control.helper === 'fail' || (robot && control.impersonate === 'fail');
+      const stderr = 'FAKE-GCLOUD-STDERR WARNING ya29.LEAKED-in-stderr-0123456789\\n';
+      if (fail) {
+        const stdout = 'STDOUT-OF-A-FAILING-RUN ya29.FAKE-access-token-failed\\n';
+        const err = Object.assign(new Error('Command failed: ' + file + ' ' + args.join(' ') + '\\n' + stderr), {
+          code: 1,
+          killed: false,
+          signal: null,
+        });
+        process.nextTick(() => cb(err, stdout, stderr));
+      } else {
+        const stdout = JSON.stringify({
+          configuration: { active_configuration: 'default' },
+          credential: {
+            access_token: 'ya29.FAKE-access-token-' + process.pid + '-abcdefghijklmnop',
+            id_token: 'eyJhbGciOiJSUzI1NiJ9.e30.FAKE-id-sig',
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        }) + '\\n';
+        process.nextTick(() => cb(null, stdout, stderr));
+      }
+      return null;
+    }
+  }
+  return Reflect.apply(realExecFile, this, arguments);
+};
+syncBuiltinESMExports();
 
 // The real child with no timer, as in firedDeadlineSpawn: with cfg.fireOnReady
 // the deadline fires once the fake codex is set up, else never.
@@ -991,6 +1048,7 @@ process.exitCode = code;
             id: setupRes.id,
             home: w.home,
             env: w.env,
+            gcloudPath: path.join(w.bin, 'gcloud'),
             codexFile: fake.file,
             codexTimeoutMs,
             fireOnReady,

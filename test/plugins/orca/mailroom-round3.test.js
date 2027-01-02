@@ -12,7 +12,9 @@
 // As in mailroom.test.js: the fake Google of test/core/helpers/google.js,
 // notices built by test/core/helpers/messages.js for identity A, a stand-in
 // orca seam for worktree ps (helpers fakeOrca), a fake orca executable for
-// the send (helpers fakeOrcaBin), terminals run with /bin/sh -c.
+// the send (helpers fakeOrcaBin), and terminals that run the send line in a
+// real shell, its values as positional parameters of a fixed script (helpers
+// terminals), and refuse any other line (2027-01-02).
 
 process.env.TZ = 'UTC';
 
