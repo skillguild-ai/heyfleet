@@ -8,25 +8,33 @@
 //   mock timers, no real 6 s waits), and resolving only once both have closed.
 //
 // Spec: openspec/specs/message-delivery/spec.md.
+//
+// Time (2027-01-01): no real time decides a result here. Section 1 holds the
+// clock via helpers/held-google.js so "at once" means zero milliseconds of clock
+// movement and post-stop absence is verified across 1000 ms of held time.
+// Section 2 runs entirely on fixtures/held-clock.js and setImmediate turns with
+// zero real sleeps or timers.
 
 process.env.TZ = 'UTC';
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
+import util from 'node:util';
 // Import createPubSub from the built plugin core copy that plugins/orca/bin/mailroom.js uses.
 import { createPubSub } from '../../../plugins/orca/core/pubsub.js';
 import { startOrcaMailroom, main as mailroomMain } from '../../../plugins/orca/bin/mailroom.js';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
-import { certs, MINUTE } from '../../core/helpers/messages.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { certs, MINUTE, NOW } from '../../core/helpers/messages.js';
+import { holdTime, noDeadline, sendJson, turn } from '../../core/helpers/held-google.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import {
   A,
   KQ_ID,
@@ -43,34 +51,62 @@ import {
 } from './helpers.js';
 
 const T = { timeout: 25_000 };
-// What a stop may take on a busy machine; a pull is held far longer.
-const STOP_BUDGET_MS = 5000;
 const HOLD_PULL_MS = 18_000;
+const AFTER_MS = 1_000;
 const INBOX_A = `inbox-${idText(A.id)}`;
 const DIR_A = `dir-${idText(A.id)}`;
 
-const realSetTimeout = globalThis.setTimeout;
-const realSleep = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms));
-
-function within(promise, ms, what) {
-  let timer;
-  const raced = Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = realSetTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
-    }),
-  ]);
-  Promise.resolve(promise).catch(() => {});
-  return raced;
-}
-
-function follow(promise) {
-  const seen = { settled: false };
-  Promise.resolve(promise).then(
-    (value) => Object.assign(seen, { settled: true, value }),
-    (error) => Object.assign(seen, { settled: true, error }),
+// Observe a call immediately so synchronous throws (including falsy values)
+// fail fast by assertion and rejected promises never surface as unhandled
+// rejections (2027-01-02).
+function startTracked(fn, what) {
+  const seen = { settled: false, ok: false, value: undefined, error: undefined, promise: null };
+  let raw;
+  try {
+    raw = fn();
+  } catch (error) {
+    assert.fail(`${what}: threw synchronously: ${util.inspect(error)}`);
+  }
+  seen.promise = Promise.resolve(raw).then(
+    (value) => Object.assign(seen, { settled: true, ok: true, value }),
+    (error) => Object.assign(seen, { settled: true, ok: false, error }),
   );
   return seen;
+}
+
+function assertResolved(seen, what) {
+  if (seen.ok) return seen.value;
+  if (seen.error instanceof assert.AssertionError) throw seen.error;
+  assert.fail(`${what}: rejected with ${util.inspect(seen.error)}`);
+}
+
+// Tracks SQLite handles opened during a test and closes any still open on a
+// failed run before scratch removes the directory. Clean passing runs skip
+// this so any store.close() omitted by the product remains visible (2027-01-01).
+function trackDbsForFailure(t, s) {
+  const dbs = new Set();
+  const state = { clean: false };
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.exec = function exec(...args) {
+    dbs.add(this);
+    return origExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function prepare(...args) {
+    dbs.add(this);
+    return origPrepare.apply(this, args);
+  };
+  s.onCleanup(() => {
+    if (state.clean) return;
+    for (const db of dbs) {
+      try { if (db.isOpen) db.close(); } catch {}
+    }
+  });
+  t.after(() => {
+    DatabaseSync.prototype.exec = origExec;
+    DatabaseSync.prototype.prepare = origPrepare;
+  });
+  return state;
 }
 
 function fakeTokens() {
@@ -110,109 +146,28 @@ function captureStderr(t) {
   };
 }
 
-function sendJson(res, status, body) {
-  if (res.writableEnded || res.destroyed) return;
-  res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(typeof body === 'string' ? body : JSON.stringify(body));
-}
-
-function opOf(url) {
-  const m = /:(publish|pull|acknowledge|seek)$/.exec(url.split('?')[0]);
-  return m ? m[1] : 'other';
-}
-
-function subOf(url) {
-  const m = /\/subscriptions\/([^/:?]+)/.exec(url);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
-async function createHoldingHttpGoogle(t) {
-  const requests = [];
-  const openPulls = new Set();
-  const sockets = new Set();
-  const timers = new Set();
-  let closed = false;
-
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      const bodyText = Buffer.concat(chunks).toString('utf8');
-      const op = opOf(req.url);
-      const rec = {
-        op,
-        url: req.url,
-        sub: subOf(req.url),
-        abortedByClient: false,
-        finished: false,
-      };
-      requests.push(rec);
-      if (op === 'pull') openPulls.add(rec);
-      res.once('finish', () => { rec.finished = true; });
-      res.once('close', () => {
-        if (!res.writableEnded) rec.abortedByClient = true;
-        openPulls.delete(rec);
-      });
-
-      if (op === 'pull') {
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          sendJson(res, 200, {});
-        }, HOLD_PULL_MS);
-        timers.add(timer);
-        res.once('close', () => {
-          clearTimeout(timer);
-          timers.delete(timer);
-        });
-        return;
-      }
-      if (op === 'publish') return sendJson(res, 200, { messageIds: ['srv-1'] });
-      sendJson(res, 200, {});
-    });
+const createHoldingGoogle = (h) =>
+  h.google((rec, res, { hold }) => {
+    if (rec.op === 'pull') return hold(rec, res, HOLD_PULL_MS);
+    if (rec.op === 'publish') return sendJson(res, 200, { messageIds: ['srv-1'] });
+    sendJson(res, 200, {});
   });
-
-  server.on('connection', (s) => {
-    sockets.add(s);
-    s.on('close', () => sockets.delete(s));
-  });
-
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const endpoint = `http://127.0.0.1:${server.address().port}`;
-
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
-    for (const s of sockets) s.destroy();
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(() => resolve()));
-  };
-  if (typeof t.onCleanup === 'function') t.onCleanup(close);
-  else t.after(close);
-
-  return {
-    endpoint,
-    requests,
-    openPulls,
-    close,
-    openPullFor: (sub) => [...openPulls].find((r) => r.sub === sub) ?? null,
-  };
-}
 
 // ============================================================ 1. plugins/orca/bin/mailroom.js
 
 describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => {
   test('startOrcaMailroom().stop() with both inbox and directory HTTP pulls held open finishes at once, releases lease, logs zero errors', T, async (t) => {
     const s = scratch(t, 'issue160-orca-start-');
+    const dbs = trackDbsForFailure(t, s);
+    const h = holdTime(t, NOW);
     const home = path.join(s.dir, 'home');
-    const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
+    const ctx = orcaStore(s, home, { base: NOW - MINUTE, identity: true });
     ctx.lease.release();
     const kq = makeBotFolder(home, 'kq', KQ_ID);
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
-    const g = await createHoldingHttpGoogle(s);
+    const g = await createHoldingGoogle(h);
     const tokens = fakeTokens();
     const pubsub = createPubSub({
       project: PROJECT,
@@ -220,6 +175,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
       endpoint: g.endpoint,
       tokens,
       pullTimeoutMs: 30_000,
+      timeoutSignal: noDeadline,
     });
     const errors = [];
     const logs = [];
@@ -239,46 +195,57 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     });
 
     try {
-      await waitFor(
+      await h.until(
         () => leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A),
-        { timeoutMs: 5000, what: 'Orca mailroom lease and both held HTTP pulls' },
+        'Orca mailroom lease and both held HTTP pulls',
       );
+      await h.settle();
       const inboxReq = g.openPullFor(INBOX_A);
       const dirReq = g.openPullFor(DIR_A);
+      const requestsBeforeStop = g.requests.length;
 
-      const started = performance.now();
-      await within(running.stop(), STOP_BUDGET_MS, 'startOrcaMailroom().stop()');
-      const elapsed = performance.now() - started;
+      const stopSeen = startTracked(() => running.stop(), 'startOrcaMailroom().stop()');
+      await h.until(() => stopSeen.settled, 'startOrcaMailroom().stop()');
+      assertResolved(stopSeen, 'startOrcaMailroom().stop()');
 
-      assert.ok(elapsed < STOP_BUDGET_MS, `stop() took ${elapsed.toFixed(1)} ms`);
       assert.equal(leaseHolder(check), null, 'lease released');
-      await waitFor(() => inboxReq.abortedByClient && dirReq.abortedByClient, {
-        timeoutMs: 1000,
-        what: 'both Orca mailroom HTTP pulls aborted',
-      });
+      await h.until(() => inboxReq.abortedByClient && dirReq.abortedByClient, 'both Orca mailroom HTTP pulls aborted');
       assert.deepEqual(errors, [], `zero onError calls: ${errors.map((e) => e.message)}`);
       assert.deepEqual(logs, [], `zero error lines logged: ${JSON.stringify(logs)}`);
+
+      await h.advance(AFTER_MS);
+      assert.equal(g.requests.length, requestsBeforeStop, 'no further HTTP requests after stop()');
+      dbs.clean = true;
     } finally {
-      await g.close();
-      await running.stop();
+      if (!dbs.clean) {
+        await g.close();
+        try {
+          const p = Promise.resolve(running.stop());
+          p.catch(() => {});
+          await h.drain(p);
+        } catch {}
+        try { running.mailroom?.lease?.release(); } catch {}
+      }
     }
   });
 
   test('plugins/orca/bin/mailroom.js main(): ending stdin with both inbox and directory HTTP pulls held open finishes at once, releases lease, logs zero pull-abort errors', T, async (t) => {
     const s = scratch(t, 'issue160-orca-main-');
+    const dbs = trackDbsForFailure(t, s);
+    const h = holdTime(t, NOW);
     const home = path.join(s.dir, 'home');
-    const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
+    const ctx = orcaStore(s, home, { base: NOW - MINUTE, identity: true });
     ctx.lease.release();
     const kq = makeBotFolder(home, 'kq', KQ_ID);
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
-    const g = await createHoldingHttpGoogle(s);
+    const g = await createHoldingGoogle(h);
     const tokens = fakeTokens();
     const errCap = captureStderr(t);
     const input = new PassThrough();
     const output = new PassThrough();
-    const ended = mailroomMain({
+    const ended = startTracked(() => mailroomMain({
       home,
       input,
       output,
@@ -294,33 +261,38 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
           endpoint: g.endpoint,
           tokens,
           pullTimeoutMs: 30_000,
+          timeoutSignal: noDeadline,
         }),
-    });
+    }), 'plugins/orca/bin/mailroom.js main()');
 
     try {
-      await waitFor(
-        () => leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A),
-        { timeoutMs: 5000, what: 'Orca mailroom main() lease and both held HTTP pulls' },
+      await h.until(
+        () => (leaseHolder(check) !== null && g.openPullFor(INBOX_A) && g.openPullFor(DIR_A)) || ended.settled,
+        'Orca mailroom main() lease and both held HTTP pulls',
       );
+      if (ended.settled) assertResolved(ended, 'plugins/orca/bin/mailroom.js main() before stdin EOF');
+      await h.settle();
       const inboxReq = g.openPullFor(INBOX_A);
       const dirReq = g.openPullFor(DIR_A);
+      const requestsBeforeStop = g.requests.length;
 
-      const started = performance.now();
       input.end();
-      await within(ended, STOP_BUDGET_MS, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
-      const elapsed = performance.now() - started;
+      await h.until(() => ended.settled, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
+      assertResolved(ended, 'plugins/orca/bin/mailroom.js main() on stdin EOF');
 
-      assert.ok(elapsed < STOP_BUDGET_MS, `main() stop took ${elapsed.toFixed(1)} ms`);
       assert.equal(leaseHolder(check), null, 'lease released');
-      await waitFor(() => inboxReq.abortedByClient && dirReq.abortedByClient, {
-        timeoutMs: 1000,
-        what: 'both Orca main() HTTP pulls aborted',
-      });
+      await h.until(() => inboxReq.abortedByClient && dirReq.abortedByClient, 'both Orca main() HTTP pulls aborted');
       assert.deepEqual(errCap.lines, [], `zero pull-abort errors logged to stderr, got: ${errCap.text}`);
+
+      await h.advance(AFTER_MS);
+      assert.equal(g.requests.length, requestsBeforeStop, 'no further HTTP requests after main() stopped');
+      dbs.clean = true;
     } finally {
-      await g.close();
-      input.end();
-      await ended;
+      if (!dbs.clean) {
+        input.end();
+        await g.close();
+        await h.drain(ended.promise);
+      }
     }
   });
 });
@@ -376,11 +348,12 @@ function stubbornChild(stdio, { autoSigkill = true } = {}) {
 }
 
 const flushTurns = async (n = 25) => {
-  for (let i = 0; i < n; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < n; i += 1) await turn();
 };
 
 function setupWorker(t, { hostCall } = {}) {
   const s = scratch(t, 'issue160-worker-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(orcaDir(home), { recursive: true });
   fs.writeFileSync(path.join(orcaDir(home), 'node-path'), `${process.execPath}\n`);
@@ -388,8 +361,6 @@ function setupWorker(t, { hostCall } = {}) {
   const reopenScript = path.join(s.dir, 'plugin', 'bin', 'reopen.js');
   const spawned = [];
   const logs = [];
-
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
 
   const worker = startWorker({
     host: {
@@ -412,10 +383,14 @@ function setupWorker(t, { hostCall } = {}) {
   });
 
   s.onCleanup(async () => {
-    t.mock.timers.reset();
-    const stopped = worker.stop();
+    let seen = null;
+    try {
+      seen = startTracked(() => worker.stop(), 'cleanup worker.stop()');
+    } catch {}
     for (const { child } of spawned) child.end(null, 'SIGKILL');
-    await stopped;
+    if (seen) {
+      for (let i = 0; i < 50 && !seen.settled; i += 1) await turn();
+    }
   });
 
   const mailrooms = () => spawned.filter((x) => x.kind === 'mailroom');
@@ -438,15 +413,16 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     assert.equal(w.mailrooms().length, 1, 'mailroom child started');
     t.mock.timers.tick(100); // trigger reopenEveryMs
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1, 'still one mailroom child');
     assert.equal(w.passes().length, 1, 'reopener pass started');
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
 
     // Start stop() while both are running and pass ignores SIGTERM.
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
-    await realSleep(20);
 
     // BOTH children must receive SIGTERM immediately (not waiting 6 s for pass!).
     assert.deepEqual(pass.kills, ['SIGTERM'], 'reopener pass received SIGTERM at once');
@@ -456,7 +432,6 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
 
     // Mailroom can still receive answers over stdin while stopping.
     mailroom.stdout.write(JSON.stringify({ id: 7, op: 'close', terminalId: 'term-1' }) + '\n');
-    await realSleep(20);
     await flushTurns();
     assert.deepEqual(mailroom.answers, [{ id: 7, ok: true }], 'worker still answers mailroom over open stdin');
     assert.equal(mailroom.stdin.writableEnded, false, 'mailroom stdin is still open');
@@ -475,11 +450,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
 
     t.mock.timers.tick(1);
     await flushTurns();
-    await realSleep(20);
     assert.deepEqual(pass.kills, ['SIGTERM', 'SIGKILL'], 'SIGKILL at 6000 ms');
     assert.deepEqual(mailroom.kills, ['SIGTERM'], 'mailroom still only got SIGTERM');
     assert.equal(seen.settled, true, 'stop() resolves once both children have closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
+
+    t.mock.timers.tick(10_000);
+    await flushTurns();
+    assert.equal(w.spawned.length, 2, 'nothing respawned during or after stop()');
   });
 
   test('when both children ignore SIGTERM, both get SIGTERM at once and both get independent 6 s SIGKILL fallbacks', T, async (t) => {
@@ -489,13 +467,13 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     assert.equal(w.mailrooms().length, 1);
     assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
-    await realSleep(20);
 
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
@@ -511,11 +489,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
 
     t.mock.timers.tick(1);
     await flushTurns();
-    await realSleep(20);
     assert.deepEqual(pass.kills, ['SIGTERM', 'SIGKILL'], 'pass killed at 6 s');
     assert.deepEqual(mailroom.kills, ['SIGTERM', 'SIGKILL'], 'mailroom killed at 6 s');
     assert.equal(seen.settled, true, 'stop() resolves once both closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
+
+    t.mock.timers.tick(10_000);
+    await flushTurns();
+    assert.equal(w.spawned.length, 2, 'nothing respawned during or after stop()');
   });
 
   test('when reopener closes at once on SIGTERM and mailroom ignores SIGTERM, stop() keeps mailroom stdin open, kills mailroom at 6 s, and respawns nothing', T, async (t) => {
@@ -523,11 +504,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     t.mock.timers.tick(100);
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1);
+    assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
@@ -545,16 +529,15 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
 
     t.mock.timers.tick(1);
     await flushTurns();
-    await realSleep(20);
     assert.deepEqual(mailroom.kills, ['SIGTERM', 'SIGKILL']);
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.equal(seen.settled, true);
+    assertResolved(seen, 'worker.stop()');
 
     // Neither child is respawned afterwards.
-    const total = w.spawned.length;
     t.mock.timers.tick(10_000);
     await flushTurns();
-    assert.equal(w.spawned.length, total, 'nothing respawned after stop()');
+    assert.equal(w.spawned.length, 2, 'nothing respawned after stop()');
   });
 
   test('when both children close cleanly on SIGTERM, stop() resolves only after both close and sends no SIGKILL', T, async (t) => {
@@ -562,11 +545,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
     await flushTurns();
     t.mock.timers.tick(100);
     await flushTurns();
+    assert.equal(w.mailrooms().length, 1);
+    assert.equal(w.passes().length, 1);
+    assert.equal(w.spawned.length, 2, 'exactly one mailroom and one pass started');
 
     const mailroom = w.mailrooms()[0].child;
     const pass = w.passes()[0].child;
 
-    const seen = follow(w.worker.stop());
+    const seen = startTracked(() => w.worker.stop(), 'worker.stop()');
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
@@ -579,16 +565,14 @@ describe('2. plugins/orca/worker.mjs startWorker(...).stop() stops both children
 
     mailroom.end(0, null);
     await flushTurns();
-    await realSleep(20);
     assert.equal(seen.settled, true, 'resolved once both closed');
-    assert.equal(seen.error, undefined);
+    assertResolved(seen, 'worker.stop()');
 
     // Advance well past 6 s: neither child gets SIGKILL and nothing respawns.
-    const total = w.spawned.length;
     t.mock.timers.tick(10_000);
     await flushTurns();
     assert.deepEqual(pass.kills, ['SIGTERM']);
     assert.deepEqual(mailroom.kills, ['SIGTERM']);
-    assert.equal(w.spawned.length, total);
+    assert.equal(w.spawned.length, 2);
   });
 });
