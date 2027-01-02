@@ -11,8 +11,9 @@
 //
 // All HTTP traffic stays on 127.0.0.1 (port 0) via a static --import preload in
 // the test's scratch folder that puts the child's clock under IPC control so
-// the full 250 ms card hold window is driven deterministically with no real-time
-// sleeps or wall-clock assertions (2027-01-02).
+// the full 250 ms card hold window and the < 5000 ms post-reply exit budget are
+// driven deterministically with no real-time sleeps or wall-clock assertions
+// (2027-01-02).
 
 process.env.TZ = 'UTC';
 
@@ -283,7 +284,45 @@ const REDIRECT_PRELOAD_SCRIPT = [
   '  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;',
   '  if (typeof raw === "string" && raw.startsWith("https://pubsub.googleapis.com")) {',
   '    const rewritten = target + raw.slice("https://pubsub.googleapis.com".length);',
-  '    return origFetch.call(this, rewritten, init);',
+  '    const pending = origFetch.call(this, rewritten, init);',
+  '    if (!/\\/topics\\/directory:publish(?:$|\\?)/.test(raw)) return pending;',
+  '    const signalDone = () => {',
+  '      turn().then(() => turn()).then(() => {',
+  '        if (process.connected) process.send?.({ event: "card-reply-done" }, () => {});',
+  '      });',
+  '    };',
+  '    return pending.then((res) => {',
+  '      let notified = false;',
+  '      let bodyReadStarted = false;',
+  '      const notify = () => {',
+  '        if (notified) return;',
+  '        notified = true;',
+  '        signalDone();',
+  '      };',
+  '      const wrap = (obj, method) => {',
+  '        if (!obj || typeof obj[method] !== "function") return;',
+  '        const orig = obj[method].bind(obj);',
+  '        obj[method] = (...args) => {',
+  '          bodyReadStarted = true;',
+  '          const out = orig(...args);',
+  '          Promise.resolve(out).then(notify, notify);',
+  '          return out;',
+  '        };',
+  '      };',
+  '      wrap(res, "text");',
+  '      wrap(res, "json");',
+  '      wrap(res, "arrayBuffer");',
+  '      wrap(res, "bytes");',
+  '      wrap(res, "blob");',
+  '      if (!res.ok) wrap(res.body, "cancel");',
+  '      turn().then(() => turn()).then(() => {',
+  '        if (!bodyReadStarted) notify();',
+  '      });',
+  '      return res;',
+  '    }, (err) => {',
+  '      signalDone();',
+  '      throw err;',
+  '    });',
   '  }',
   '  return origFetch.call(this, input, init);',
   '};',
@@ -373,6 +412,7 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (d) => { stderr += d; });
       let replySent = false;
+      let cardReplyDone = false;
       let exitedBeforeReply = false;
       let settled = false;
       let childClosed = false;
@@ -404,11 +444,15 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
         rejectPendingIpc(new Error(`child IPC disconnected (stderr: ${stderr})`));
       });
       child.on('message', (msg) => {
+        if (msg?.event === 'card-reply-done') {
+          cardReplyDone = true;
+          return;
+        }
         if (!msg || typeof msg.rid !== 'number') return;
         const entry = pendingIpc.get(msg.rid);
         if (!entry) return;
         pendingIpc.delete(msg.rid);
-        if (msg.ok === false) entry.reject(new Error(msg.error ?? 'child IPC command failed'));
+        if (msg.ok === false) entry.reject(Object.assign(new Error(msg.error ?? 'child IPC command failed'), { ipcHandlerError: true }));
         else entry.resolve(msg);
       });
       const ipc = (cmd, payload = {}) => {
@@ -503,6 +547,43 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       replySent = true;
       g.cardGate.resolve();
 
+      // Hold the child's simulated clock still while real localhost HTTP I/O
+      // finishes and the child processes the 200 reply, then drive any
+      // remaining shutdown work across the original < 5000 ms exit budget on
+      // its simulated clock (2027-01-02).
+      while (!(cardReplyDone || childClosed)) {
+        await turn();
+        t.signal.throwIfAborted();
+      }
+
+      if (!childClosed) {
+        const postReplyChunks = [
+          ...Array.from({ length: 99 }, () => 50),
+          ...Array.from({ length: 4 }, () => 10),
+          ...Array.from({ length: 9 }, () => 1),
+        ];
+        const runPostReplyIpc = async (cmd, payload) => {
+          try {
+            await ipc(cmd, payload);
+            return true;
+          } catch (error) {
+            if (error?.ipcHandlerError) throw error;
+            await awaitEvent(t, closed, 'child close after IPC disconnect');
+            return false;
+          }
+        };
+        for (const ms of postReplyChunks) {
+          t.signal.throwIfAborted();
+          if (childClosed) break;
+          const alive = await runPostReplyIpc('tick', { ms, step: 1 });
+          if (!alive || childClosed) break;
+        }
+        if (!childClosed) {
+          await runPostReplyIpc('settle', {});
+        }
+      }
+
+      assert.equal(childClosed, true, `child did not exit within 5000 ms after card publish 200 reply (stderr: ${stderr})`);
       const exit = await awaitEvent(t, closed, 'child clean exit');
       assert.equal(exit.error, null, `child spawn error: ${exit.error?.message}`);
       assert.deepEqual({ code: exit.code, signal: exit.signal }, { code: 0, signal: null }, `expected clean exit 0, stderr: ${stderr}`);
