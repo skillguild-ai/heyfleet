@@ -10,8 +10,9 @@
 //   notices seeded through receiveBatch (the real path).
 // - fakeOrcaBin: a fake `orca` executable (a shell script) that records its
 //   argv and the body file, and prints a chosen stdout/stderr/exit code.
-// - terminals: an openTerminal/closeTerminal pair that runs the command line
-//   with /bin/sh -c in its own process group, so the real command runs.
+// - terminals: an openTerminal/closeTerminal pair that runs the send line of
+//   deliverMail in its own process group, so the real command runs; it
+//   refuses any other command line.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -246,8 +247,8 @@ export const noticeRows = (store) =>
 // A shell script standing in for the orca CLI. It writes each argument on its
 // own line to <rec>/argv, copies the file after --body-file to <rec>/body, then
 // prints <rec>/stdout to standard output and <rec>/stderr to standard error
-// and exits `code`; with sleepSeconds it sleeps that long first.
-export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0, sleepSeconds = 0 } = {}) {
+// and exits `code`.
+export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const rec = path.join(dir, 'rec');
   fs.mkdirSync(rec, { recursive: true });
@@ -267,7 +268,6 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0, sleepSeco
       '  prev="$a"',
       'done',
       'mv "$rec/argv.part" "$rec/argv"',
-      sleepSeconds ? `sleep ${sleepSeconds}` : ':',
       'cat "$rec/stdout"',
       'cat "$rec/stderr" >&2',
       `exit ${code}`,
@@ -285,12 +285,48 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0, sleepSeco
 
 // ------------------------------------------------------------ terminals
 
-// openTerminal runs the command line with /bin/sh -c in the given folder, in
-// a process group of its own; closeTerminal kills that group and waits for the
-// shell to end. Every call is recorded; every terminal still running when the
-// test ends is killed. `fail`: openTerminal rejects. `noId`:
-// the command runs, but openTerminal resolves { terminalId: null } (noId
-// true) or {} (noId 'missing'): no id came back.
+// The one command line that reaches openTerminal: the send line that
+// deliverMail (plugins/orca/lib/deliver.js) builds, whole. Each path is
+// absolute, in single quotes, of letters, digits and ` ._/@+,:~-` only; the
+// bot and chat ids are lowercase UUIDs; the standard output, standard error
+// and exit code files are mail.out, mail.err and mail.exit (through
+// mail.exit.tmp) in the folder of the body file mail.body (2027-01-02).
+const SEND_LINE = /^'(\/[\w .\/@+,:~-]*)' orchestration send --to bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: --chat ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))? --from 'Heyfleet' --type handoff --subject 'Heyfleet notice' --body-file '(\/[\w .\/@+,:~-]*)\/mail\.body' --json > '\4\/mail\.out' 2> '\4\/mail\.err'; echo \$\? > '\4\/mail\.exit\.tmp'; mv '\4\/mail\.exit\.tmp' '\4\/mail\.exit'$/;
+
+// That line, run with the values of the line as positional parameters: $1 the
+// orca executable, $2 the bot id, $3 the chat id or nothing, $4 the folder of
+// the mail files. The same argv and redirections as the line itself; no value
+// is ever read as shell code.
+const SEND_SCRIPT = [
+  'orca=$1 bot=$2 chat=$3 run=$4',
+  'shift 4',
+  'if [ -n "$chat" ]; then set -- --chat "$chat"; fi',
+  '"$orca" orchestration send --to "bot:$bot" "$@" --from \'Heyfleet\' --type handoff --subject \'Heyfleet notice\' --body-file "$run/mail.body" --json > "$run/mail.out" 2> "$run/mail.err"; echo $? > "$run/mail.exit.tmp"; mv "$run/mail.exit.tmp" "$run/mail.exit"',
+].join('\n');
+
+// The values of a send line, or null for any other command line. The line is
+// tested whole first and only then read, so a checker that follows outside
+// data into a command (CodeQL) sees that the values come from a line that
+// matched (2027-01-02).
+function sendLineValues(command) {
+  if (typeof command !== 'string') return null;
+  if (SEND_LINE.test(command)) {
+    const [, orca, bot, chat = '', run] = SEND_LINE.exec(command);
+    return { orca, bot, chat, run };
+  }
+  return null;
+}
+
+// openTerminal runs the send line of deliverMail (SEND_LINE) in the given
+// folder, in a process group of its own; closeTerminal kills that group and
+// waits for the shell to end. Every terminal opened is recorded; every
+// terminal still running when the test ends is killed. Any other command line
+// is refused: openTerminal rejects, records nothing and runs nothing.
+// exited(terminalId) resolves with the exit code of that terminal's shell
+// once it has ended (null for an id that was never opened).
+// `fail`: openTerminal rejects. `noId`: the command runs, but openTerminal
+// resolves { terminalId: null } (noId true) or {} (noId 'missing'): no id
+// came back.
 export function terminals(t, { fail = false, noId = false } = {}) {
   const opened = []; // { terminalId, path, title, command }
   const closed = []; // terminalId
@@ -316,10 +352,12 @@ export function terminals(t, { fail = false, noId = false } = {}) {
     closed,
     async openTerminal({ path: cwd, title, command } = {}) {
       if (fail) throw new Error('terminal.create failed');
+      const line = sendLineValues(command);
+      if (!line) throw new Error(`openTerminal refuses a command line that is not the send line of deliverMail: ${JSON.stringify(command)}`);
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
-      const proc = spawn('/bin/sh', ['-c', command], {
+      const proc = spawn('/bin/sh', ['-c', SEND_SCRIPT, 'sh', line.orca, line.bot, line.chat, line.run], {
         cwd,
         env: { PATH: '/usr/bin:/bin', HOME: cwd },
         detached: true,
@@ -336,6 +374,9 @@ export function terminals(t, { fail = false, noId = false } = {}) {
       closed.push(terminalId);
       const proc = procs.get(terminalId);
       if (proc) await killGroup(proc);
+    },
+    exited(terminalId) {
+      return procs.get(terminalId)?.exited ?? Promise.resolve(null);
     },
   };
 }
