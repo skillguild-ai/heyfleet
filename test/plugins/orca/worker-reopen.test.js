@@ -549,12 +549,13 @@ const PARSE_IDLE_SCRIPT = [
 
 // Imports bin/reopen.js in a child with a scratch HOME and no PATH, calls
 // parseIdle on each sample, and prints the results as JSON on one line.
-async function parseInChild(t, samples) {
+// `node`: the program to start, by default this Node.
+async function parseInChild(t, samples, { node = process.execPath } = {}) {
   const s = scratch(t, 'issue65-parse-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const child = spawnReal(
-    process.execPath,
+    node,
     ['--input-type=module', '-e', PARSE_IDLE_SCRIPT, pathToFileURL(REOPEN_BIN).href, JSON.stringify(samples)],
     {
       cwd: s.dir,
@@ -588,4 +589,17 @@ test('parseIdle: HIDIdleTime in ns from ioreg output, as whole milliseconds roun
     '    |   "HIDIdleTime" = 600000000000\n',
   ]);
   assert.deepEqual(out, [712345, null, null, 0, 0, 600000]);
+});
+
+// A child that cannot start (here: no such program, ENOENT) fails the test at
+// once by an assertion that names the error, with no uncaught exception and
+// no wait for a bound (2027-01-02).
+test('parseInChild: a child that cannot start fails at once by an assertion naming its spawn error', T, async (t) => {
+  const missing = path.join(repoRoot, '.tmp', 'no-such-folder', 'node');
+  assert.equal(fs.existsSync(missing), false, 'set-up: no such program');
+  await assert.rejects(parseInChild(t, [IOREG], { node: missing }), (error) => {
+    assert.equal(error.code, 'ERR_ASSERTION', `an assertion, not ${error.stack}`);
+    assert.match(error.message, /ENOENT/, 'it names the spawn error');
+    return true;
+  });
 });
