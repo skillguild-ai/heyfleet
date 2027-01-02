@@ -54,8 +54,11 @@ async function callArgs(home, chat, tool, args = {}) {
   return modified;
 }
 
+const formatReason = (value) => (value instanceof Error ? `${value.name}: ${value.message}` : String(value));
+
 // A real child process holding a lease on its own held clock (fixtures/lease-child.js).
-// No real-time IPC deadlines: a request answers or rejects on child exit (2027-01-01).
+// No real-time IPC deadlines: a request answers or rejects on child exit or spawn
+// error (2027-01-01).
 async function holderProcess(s, file, holder, { takeoverMs, renewMs, now }) {
   const proc = fork(LEASE_CHILD, [JSON.stringify({ file, holder, takeoverMs, renewMs, now })], {
     execArgv: [],
@@ -63,19 +66,27 @@ async function holderProcess(s, file, holder, { takeoverMs, renewMs, now }) {
   });
   let stderr = '';
   let gone = null;
+  let finished = false;
   let rid = 0;
   const messages = [];
   const waiting = [];
-  proc.stderr.on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => {
-    proc.once('exit', (code, signal) => {
-      gone = new Error(`${holder} ended (code ${code}, signal ${signal}) without an answer. stderr: ${stderr}`);
-      for (const w of waiting.splice(0)) w.reject(gone);
-      resolve();
-    });
-  });
+  proc.stderr?.on('data', (d) => { stderr += d; });
+  let resolveExited;
+  const exited = new Promise((resolve) => { resolveExited = resolve; });
+  const finish = (reason) => {
+    if (finished) return;
+    finished = true;
+    gone = new Error(`${holder} ended (${reason}) without an answer. stderr: ${stderr}`);
+    for (const w of waiting.splice(0)) w.reject(gone);
+    resolveExited();
+  };
+  proc.once('error', (error) => finish(`error ${error?.code ?? error?.message ?? error}`));
+  proc.once('exit', (code, signal) => finish(`code ${code}, signal ${signal}`));
+  proc.once('close', (code, signal) => finish(`close ${code}, signal ${signal}`));
   s.onCleanup(async () => {
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    if (!finished && proc.pid && proc.exitCode === null && proc.signalCode === null) {
+      try { proc.kill('SIGKILL'); } catch {}
+    }
     await exited;
   });
   proc.on('message', (m) => {
@@ -83,16 +94,26 @@ async function holderProcess(s, file, holder, { takeoverMs, renewMs, now }) {
     const at = waiting.findIndex((w) => w.match(m));
     if (at >= 0) waiting.splice(at, 1)[0].resolve(m);
   });
-  const next = (match) => new Promise((resolve, reject) => {
+  const next = (match, id = null) => new Promise((resolve, reject) => {
     const found = messages.find(match);
     if (found) resolve(found);
     else if (gone) reject(gone);
-    else waiting.push({ match, resolve, reject });
+    else waiting.push({ id, match, resolve, reject });
   });
   const request = (cmd, args = {}) => {
     const id = (rid += 1);
-    const reply = next((m) => m.rid === id);
-    proc.send({ rid: id, cmd, ...args }, () => {});
+    const reply = next((m) => m.rid === id, id);
+    if (finished) return reply;
+    try {
+      proc.send({ rid: id, cmd, ...args }, (err) => {
+        if (!err) return;
+        const at = waiting.findIndex((w) => w.id === id);
+        if (at >= 0) waiting.splice(at, 1)[0].reject(err);
+      });
+    } catch (err) {
+      const at = waiting.findIndex((w) => w.id === id);
+      if (at >= 0) waiting.splice(at, 1)[0].reject(err);
+    }
     return reply;
   };
   const ready = await next((m) => m.type === 'ready');
@@ -153,18 +174,38 @@ async function withWorld(t, body) {
       home: b.home, pubsub, tokens: TOKENS, certs, send: recorder.send, ready: async () => true, wakeEveryMs: 20,
       log: () => {}, mailroom: STEADY, ...options,
     });
-    const entry = { raw, outMs, closed: false, attempted: false, settled: false, stop: null };
-    const markClosed = () => { entry.closed = true; };
-    Promise.resolve(raw.closed).then(markClosed, markClosed);
-    const stop = () => {
+    const entry = { raw, outMs, closed: false, closedFailed: false, attempted: false, settled: false, stop: null };
+    Promise.resolve(raw.closed).then(
+      () => { entry.closed = true; },
+      () => { entry.closedFailed = true; },
+    );
+    const stop = async () => {
       entry.attempted = true;
       const bound = outMs();
-      const promise = raw.stop();
-      return (async () => {
-        await clock.runDue();
-        await clock.finish(promise, 'child.stop()', bound);
-        entry.settled = true;
-      })();
+      let promise;
+      try {
+        promise = raw.stop();
+      } catch (error) {
+        throw new assert.AssertionError({ message: `child.stop() threw synchronously: ${formatReason(error)}` });
+      }
+      let rejected = false;
+      let rejectionValue;
+      // Attach rejection handler synchronously before any await so Node never
+      // emits unhandledRejection / PromiseRejectionHandledWarning and races
+      // test teardown against cleanup (2027-01-01).
+      const settled = Promise.resolve(promise).then(
+        () => {},
+        (error) => {
+          rejected = true;
+          rejectionValue = error;
+        },
+      );
+      await clock.runDue();
+      await clock.finish(settled, 'child.stop()', bound);
+      if (rejected) {
+        throw new assert.AssertionError({ message: `child.stop() rejected: ${formatReason(rejectionValue)}` });
+      }
+      entry.settled = true;
     };
     entry.stop = stop;
     openedChildren.push(entry);
@@ -186,17 +227,35 @@ async function withWorld(t, body) {
         home, env: {}, gate, appExecutable: NO_APP, input, output, pubsub, tokens: TOKENS, certs,
         send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY, ...options,
       });
-      const entry = { server, client, label, outMs, closed: false, attempted: false, settled: false, close: null };
-      const markClosed = () => { entry.closed = true; };
-      Promise.resolve(server.closed).then(markClosed, markClosed);
+      const entry = { server, client, label, outMs, closed: false, closedFailed: false, attempted: false, settled: false, close: null };
+      Promise.resolve(server.closed).then(
+        () => { entry.closed = true; },
+        () => { entry.closedFailed = true; },
+      );
       let closing = null;
       const close = () => {
         entry.attempted = true;
         closing ??= (async () => {
           const bound = outMs();
-          client.end();
+          try {
+            client.end();
+          } catch (error) {
+            throw new assert.AssertionError({ message: `${label}: client.end() threw: ${formatReason(error)}` });
+          }
+          let rejected = false;
+          let rejectionValue;
+          const settled = Promise.resolve(server.closed).then(
+            () => {},
+            (error) => {
+              rejected = true;
+              rejectionValue = error;
+            },
+          );
           await clock.runDue();
-          await clock.finish(server.closed, `${label}: closed`, bound);
+          await clock.finish(settled, `${label}: closed`, bound);
+          if (rejected) {
+            throw new assert.AssertionError({ message: `${label}: closed rejected: ${formatReason(rejectionValue)}` });
+          }
           assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP on the output`);
           for (const ticket of tickets) assert.ok(!client.raw.includes(ticket), `${label}: no ticket in the output`);
           assert.deepEqual(spawnAttempts.splice(0), [], `${label}: no program started`);
@@ -217,11 +276,21 @@ async function withWorld(t, body) {
       await serverBody(open);
       scopeDone = true;
     } finally {
-      const problems = [];
+      let hasProblem = false;
+      let firstProblem;
       if (scopeDone) {
-        for (const entry of scoped) await entry.close().catch((error) => problems.push(error));
+        for (const entry of scoped) {
+          try {
+            await entry.close();
+          } catch (error) {
+            if (!hasProblem) {
+              hasProblem = true;
+              firstProblem = error;
+            }
+          }
+        }
       }
-      if (scopeDone && problems.length > 0) throw problems[0];
+      if (scopeDone && hasProblem) throw firstProblem;
     }
   }
 
@@ -241,44 +310,60 @@ async function withWorld(t, body) {
     await body(w);
     done = true;
   } finally {
-    const problems = [];
+    let hasProblem = false;
+    let firstProblem;
+    const recordProblem = (error) => {
+      if (!hasProblem) {
+        hasProblem = true;
+        firstProblem = error;
+      }
+    };
     try {
       if (done) {
         for (const entry of openedChildren) {
           if (entry.closed && entry.settled) continue;
-          await entry.stop().catch((error) => problems.push(error));
+          try {
+            await entry.stop();
+          } catch (error) {
+            recordProblem(error);
+          }
         }
       }
-      if (!done || problems.length > 0) {
+      if (!done || hasProblem) {
         failed = true;
         for (const db of dbs) failDbs.add(db);
         for (const entry of allServers) {
           if (entry.settled) continue;
           try { entry.client.end(); } catch {}
-          if (!entry.attempted && !entry.closed) {
+          if (!entry.attempted && !entry.closed && !entry.closedFailed) {
             try {
+              const cleanupSettled = Promise.resolve(entry.server.closed).then(() => {}, () => {});
               await clock.runDue();
-              await clock.finish(entry.server.closed, `${entry.label}: cleanup close`, Math.max(entry.outMs(), 200));
+              await clock.finish(cleanupSettled, `${entry.label}: cleanup close`, Math.max(entry.outMs(), 200));
             } catch {}
           }
-          if (!entry.closed) {
-            try { entry.server.mailroom?.lease?.release(); } catch {}
-            try { entry.server.mailroom?.lease?.store?.close(); } catch {}
-          }
+          try { entry.server.mailroom?.lease?.release(); } catch {}
+          try { entry.server.mailroom?.lease?.store?.close(); } catch {}
         }
         for (const entry of openedChildren) {
           if (entry.settled) continue;
-          if (!entry.attempted && !entry.closed) {
+          if (!entry.attempted && !entry.closed && !entry.closedFailed) {
             try {
-              const p = entry.raw.stop();
-              await clock.runDue();
-              await clock.finish(p, 'cleanup child.stop()', Math.max(entry.outMs(), 200));
+              let p;
+              try {
+                p = entry.raw.stop();
+              } catch {
+                p = null;
+              }
+              if (p) {
+                const cleanupSettled = Promise.resolve(p).then(() => {}, () => {});
+                await clock.runDue();
+                await clock.finish(cleanupSettled, 'cleanup child.stop()', Math.max(entry.outMs(), 200));
+              }
             } catch {}
           }
-          if (!entry.closed) {
-            try { entry.raw.mailroom?.lease?.release(); } catch {}
-            try { entry.raw.mailroom?.lease?.store?.close(); } catch {}
-          }
+          try { entry.raw.mailroom?.lease?.release(); } catch {}
+          try { entry.raw.mailroom?.lease?.store?.close(); } catch {}
         }
         for (const db of dbs) {
           if (db === ctx.store.db) continue;
@@ -289,7 +374,7 @@ async function withWorld(t, body) {
       DatabaseSync.prototype.exec = origExec;
       DatabaseSync.prototype.prepare = origPrepare;
     }
-    if (done && problems.length > 0) throw problems[0];
+    if (done && hasProblem) throw firstProblem;
   }
 }
 

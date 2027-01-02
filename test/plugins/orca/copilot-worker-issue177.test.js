@@ -279,7 +279,10 @@ test('a Copilot child that ends again and again with the same line gives one lin
   const remaining = 1500 - (Date.now() - lastWriteAt);
   await w.clock.advance(remaining);
   w.of('copilot')[3].child.stderr.write(`${line}\n`);
-  await w.clock.until(() => logged() === 2, 'the line again');
+  await w.clock.until(() => logged() === 2, 'the line again at sameLineMs');
+  await w.clock.advance(1600);
+  w.of('copilot')[3].child.stderr.write(`${line}\n`);
+  await w.clock.until(() => logged() === 3, 'the line again after more than sameLineMs');
 });
 
 test('a Copilot child that crashes again and again, does not start, or makes spawn throw: it is tried again, and the mailroom and the reopener go on untouched', T, async (t) => {
@@ -372,12 +375,12 @@ test('stop() while the Copilot child waits to be started again, or while Copilot
     await waiting.childs(1);
     waiting.of('copilot')[0].child.close(1);
     await waiting.clock.runDue();
-    const beforeStop = waiting.of('copilot').length;
+    assert.equal(waiting.of('copilot').length, 1);
     await waiting.clock.finish(one.stop(), 'stop()', 0);
     await waiting.clock.runDue();
-    assert.equal(waiting.of('copilot').length, beforeStop);
+    assert.equal(waiting.of('copilot').length, 1);
     await watch(waiting.clock, 400, () => {
-      assert.equal(waiting.of('copilot').length, beforeStop);
+      assert.equal(waiting.of('copilot').length, 1);
     });
   });
 
@@ -388,15 +391,15 @@ test('stop() while the Copilot child waits to be started again, or while Copilot
     await watch(unserved.clock, MANY / 5, () => {
       assert.equal(unserved.of('copilot').length, 0);
     });
-    const beforeStop = unserved.of('copilot').length;
+    assert.equal(unserved.of('copilot').length, 0);
     await unserved.clock.finish(two.stop(), 'stop()', 0);
     await unserved.clock.runDue();
-    assert.equal(unserved.of('copilot').length, beforeStop);
+    assert.equal(unserved.of('copilot').length, 0);
     unserved.on();
     await unserved.clock.runDue();
-    assert.equal(unserved.of('copilot').length, beforeStop);
+    assert.equal(unserved.of('copilot').length, 0);
     await watch(unserved.clock, 400, () => {
-      assert.equal(unserved.of('copilot').length, beforeStop);
+      assert.equal(unserved.of('copilot').length, 0);
     });
   });
 });

@@ -12,8 +12,8 @@
 // and neither ps nor the app's github can be reached.
 //
 // Time (2027-01-01): a static --import preload clears execFile timeouts on the
-// fake gcloud and optionally holds the child's clock over IPC, so login retry
-// backoffs, the 4 s shutdown timeout, removal polling and worker intervals run
+// fake gcloud and holds the child's clock over IPC, so login retry backoffs,
+// the 4 s shutdown timeout, removal polling and worker intervals run
 // deterministically with zero real-time sleeps or wall-clock deadlines.
 // Per-test timeouts are only safety limits.
 
@@ -37,6 +37,18 @@ import { writeCopilotIdentity } from './copilot-helpers.js';
 const PROGRAM = path.join(pluginDir, 'bin', 'copilot.js');
 const T = { skip: process.platform === 'win32' ? 'the fake gcloud is a shell script' : false, timeout: 60_000 };
 
+// Real setImmediate kept before any test holds timers with heldClock (2027-01-01).
+const realSetImmediate = setImmediate;
+const yieldTurn = () => new Promise((resolve) => realSetImmediate(resolve));
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+};
+
 // Static shell wrapper and Node script for the fake gcloud (zero dynamic
 // interpolation; configured only via process.env, 2027-01-01).
 const GCLOUD_SH = '#!/bin/sh\nexec "$TEST_NODE" "${0}.mjs" "$@"\n';
@@ -44,6 +56,7 @@ const GCLOUD_JS = `import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.on('SIGTERM', () => process.exit(0));
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const part = path.join(dir, \`ran-\${process.pid}.part\`);
 const final = path.join(dir, \`ran-\${process.pid}\`);
@@ -59,8 +72,9 @@ if (process.env.TEST_GCLOUD_HANG === '1') {
 
 // Static --import preload for real copilot.js child processes (configured only
 // via process.env so no dynamic values are interpolated into code, 2027-01-01).
-// Clears positive execFile timeouts on gcloud and optionally holds the child's
-// Date/setTimeout/setInterval/performance.now clock under parent IPC control.
+// Clears positive execFile timeouts on gcloud, reports every launched gcloud
+// PID from spawn, and holds Date/setTimeout/setInterval/performance.now under
+// parent IPC control when TEST_CLOCK_IPC=1.
 const PRELOAD_JS = `import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -108,7 +122,6 @@ const wrappedExecFile = function execFile(file, args, options, callback) {
   if (!isGcloud(file)) return Reflect.apply(origExecFile, this, arguments);
   const norm = normalizeExecArgs(file, args, options, callback);
   gcloudActive += 1;
-  notify({ type: 'gcloud-start', active: gcloudActive });
   const done = () => {
     settle(4).then(() => {
       gcloudActive -= 1;
@@ -118,15 +131,18 @@ const wrappedExecFile = function execFile(file, args, options, callback) {
   };
   if (norm.callback !== undefined) {
     const userCb = norm.callback;
-    return origExecFile.call(this, norm.file, norm.args, norm.options, function onExecDone(...cbArgs) {
+    const child = origExecFile.call(this, norm.file, norm.args, norm.options, function onExecDone(...cbArgs) {
       try {
         return Reflect.apply(userCb, this, cbArgs);
       } finally {
         done();
       }
     });
+    notify({ type: 'gcloud-start', pid: child.pid, active: gcloudActive });
+    return child;
   }
   const child = origExecFile.call(this, norm.file, norm.args, norm.options);
+  notify({ type: 'gcloud-start', pid: child.pid, active: gcloudActive });
   child.once('close', done);
   return child;
 };
@@ -135,7 +151,6 @@ if (typeof origCustom === 'function') {
     if (!isGcloud(file)) return Reflect.apply(origCustom, this, arguments);
     const norm = normalizeExecArgs(file, args, options, undefined);
     gcloudActive += 1;
-    notify({ type: 'gcloud-start', active: gcloudActive });
     const { promise, resolve, reject } = Promise.withResolvers();
     const child = origExecFile.call(this, norm.file, norm.args, norm.options, (err, stdout, stderr) => {
       if (err !== null) {
@@ -151,6 +166,7 @@ if (typeof origCustom === 'function') {
         notify({ type: 'gcloud-done', count: gcloudDone, active: gcloudActive });
       });
     });
+    notify({ type: 'gcloud-start', pid: child.pid, active: gcloudActive });
     promise.child = child;
     return promise;
   };
@@ -172,6 +188,16 @@ if (process.env.TEST_CLOCK_IPC === '1') {
   mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startNow });
   syncBuiltinESMExports();
   mock.method(performance, 'now', () => Date.now());
+  const origResume = process.stdin.resume.bind(process.stdin);
+  let mainNotified = false;
+  process.stdin.resume = function watchedResume(...args) {
+    const out = origResume(...args);
+    if (!mainNotified) {
+      mainNotified = true;
+      notify({ type: 'main-started' });
+    }
+    return out;
+  };
   process.on('message', async (m) => {
     if (!m || typeof m !== 'object' || typeof m.cmd !== 'string') return;
     try {
@@ -237,6 +263,35 @@ async function withDbGuard(body) {
   }
 }
 
+// Resolves on the first of 'error', 'exit', or 'close' so a failed spawn
+// (ENOENT) never leaves callers hanging (2027-01-01).
+function makeEnded(child) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (how) => {
+      if (done) return;
+      done = true;
+      resolve(how);
+    };
+    child.once('error', (error) => finish({ error: String(error?.code ?? error?.message ?? error) }));
+    child.once('exit', (code, signal) => finish({ code, signal }));
+    child.once('close', (code, signal) => finish({ code, signal }));
+  });
+}
+
+function makeSettled(child) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    child.once('close', finish);
+    child.once('error', () => { if (!child.pid) finish(); });
+  });
+}
+
 // A home set up for Copilot with a fake gcloud and static preload.
 function setUp(t, { hang = false, identity = true } = {}) {
   const s = scratch(t, 'issue177-prog-');
@@ -263,21 +318,43 @@ function setUp(t, { hang = false, identity = true } = {}) {
       .filter((name) => /^ran-\d+$/.test(name))
       .map((name) => Number(name.slice(4)));
 
-  // A gcloud that hangs outlives the program that asked it: end it here,
-  // before the scratch folder goes away.
-  s.onCleanup(() => {
-    if (!hang || !fs.existsSync(gcloudDir)) return;
-    for (const pid of ranPids()) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // it ended
+  const allMarkerPids = () =>
+    fs.readdirSync(gcloudDir)
+      .map((name) => /^ran-(\d+)(?:\.part)?$/.exec(name))
+      .filter(Boolean)
+      .map((match) => Number(match[1]));
+
+  const trackedGcloudPids = new Set();
+  const trackGcloudPid = (pid) => {
+    if (Number.isInteger(pid) && pid > 0) trackedGcloudPids.add(pid);
+  };
+
+  let look = null;
+  // Registered first so it closes last in LIFO, right before scratch removal.
+  s.onCleanup(() => look?.close());
+
+  // Kill and await every fake gcloud helper (tracked from launch via IPC plus
+  // any marker files) across ALL tests before scratch removes the folder.
+  // Registered before child spawns so LIFO runs this after copilot.js children
+  // have already exited (2027-01-01).
+  s.onCleanup(async () => {
+    const pids = new Set(trackedGcloudPids);
+    if (fs.existsSync(gcloudDir)) {
+      for (const pid of allMarkerPids()) pids.add(pid);
+    }
+    for (const pid of pids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try { process.kill(pid, 'SIGKILL'); } catch {}
+    }
+    for (const pid of pids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      while (isAlive(pid)) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+        await yieldTurn();
       }
     }
   });
 
-  let look = null;
-  s.onCleanup(() => look?.close());
   const holder = () => {
     if (!look) {
       look = openStore(path.join(copilotDir(home), 'store.db'));
@@ -324,6 +401,7 @@ function setUp(t, { hang = false, identity = true } = {}) {
     gcloudDir,
     preloadUrl,
     holder,
+    trackGcloudPid,
     env: {
       HOME: home,
       PATH: empty,
@@ -337,15 +415,17 @@ function setUp(t, { hang = false, identity = true } = {}) {
 }
 
 // Attaches IPC clock/event helpers to a spawned copilot.js child process.
-function attachIpc(child, ended) {
+function attachIpc(child, ended, onGcloudStart = () => {}) {
   let rid = 0;
   let gone = null;
   let doneCount = 0;
   let activeCount = 0;
   let stderrWriteCount = 0;
+  let mainStarted = false;
   const replies = new Map();
   const idleWaiters = [];
   const stderrWriteWaiters = [];
+  const mainStartedWaiters = [];
 
   const checkIdle = () => {
     for (let i = idleWaiters.length - 1; i >= 0; i -= 1) {
@@ -363,6 +443,7 @@ function attachIpc(child, ended) {
       resolve(m);
     } else if (m.type === 'gcloud-start') {
       activeCount = m.active;
+      onGcloudStart(m.pid);
     } else if (m.type === 'gcloud-done') {
       doneCount = m.count;
       activeCount = m.active;
@@ -370,6 +451,9 @@ function attachIpc(child, ended) {
     } else if (m.type === 'stderr-write') {
       stderrWriteCount += 1;
       for (const resolve of stderrWriteWaiters.splice(0)) resolve(stderrWriteCount);
+    } else if (m.type === 'main-started') {
+      mainStarted = true;
+      for (const { resolve } of mainStartedWaiters.splice(0)) resolve();
     }
   });
 
@@ -378,6 +462,7 @@ function attachIpc(child, ended) {
     for (const { reject } of replies.values()) reject(gone);
     replies.clear();
     for (const { reject } of idleWaiters.splice(0)) reject(gone);
+    for (const { reject } of mainStartedWaiters.splice(0)) reject(gone);
     for (const resolve of stderrWriteWaiters.splice(0)) resolve(stderrWriteCount);
   });
 
@@ -386,12 +471,19 @@ function attachIpc(child, ended) {
     const id = (rid += 1);
     return new Promise((resolve, reject) => {
       replies.set(id, { resolve, reject });
-      child.send({ rid: id, cmd, ...args }, (err) => {
-        if (err && replies.has(id)) {
+      try {
+        child.send({ rid: id, cmd, ...args }, (err) => {
+          if (err && replies.has(id)) {
+            replies.delete(id);
+            reject(err);
+          }
+        });
+      } catch (err) {
+        if (replies.has(id)) {
           replies.delete(id);
           reject(err);
         }
-      });
+      }
     });
   };
 
@@ -413,12 +505,20 @@ function attachIpc(child, ended) {
       return r;
     },
     gcloudDone: () => doneCount,
+    gcloudActive: () => activeCount,
     stderrWrites: () => stderrWriteCount,
     waitGcloudIdle(minDone = 1) {
       if (doneCount >= minDone && activeCount === 0) return Promise.resolve(doneCount);
       if (gone) return Promise.reject(gone);
       return new Promise((resolve, reject) => {
         idleWaiters.push({ minDone, resolve, reject });
+      });
+    },
+    waitMainStarted() {
+      if (mainStarted) return Promise.resolve();
+      if (gone) return Promise.reject(gone);
+      return new Promise((resolve, reject) => {
+        mainStartedWaiters.push({ resolve, reject });
       });
     },
     waitStderrWrite() {
@@ -431,8 +531,65 @@ function attachIpc(child, ended) {
   };
 }
 
+// Drives an IPC-clocked copilot.js child through shutdown up to boundMs of
+// child clock. Races every IPC step against entry.ended; if the child still
+// answers ping after boundMs, fails fast by ERR_ASSERTION (2027-01-01).
+async function finishProgramShutdown(
+  entry,
+  { boundMs = 4000, what = 'program exit', waitMain = false, waitActiveGcloud = false } = {},
+) {
+  const ipc = entry.ipc ?? entry;
+  let hasEnded = false;
+  let endedHow = null;
+  const endedTag = entry.ended.then((how) => {
+    hasEnded = true;
+    endedHow = how;
+    return { kind: 'ended', how };
+  });
+
+  const ipcStep = async (fn) => {
+    if (hasEnded) return { kind: 'ended', how: endedHow };
+    const req = fn().then(
+      (reply) => ({ kind: 'reply', reply }),
+      () => endedTag,
+    );
+    return Promise.race([endedTag, req]);
+  };
+
+  if (waitMain) {
+    const started = await ipcStep(() => ipc.waitMainStarted());
+    if (started.kind === 'ended') return started.how;
+  }
+
+  let res = await ipcStep(() => ipc.request('runDue'));
+  if (res.kind === 'ended') return res.how;
+  res = await ipcStep(() => ipc.request('ping'));
+  if (res.kind === 'ended') return res.how;
+
+  if (waitActiveGcloud && ipc.gcloudActive() > 0) {
+    const idle = await ipcStep(() => ipc.waitGcloudIdle(0));
+    if (idle.kind === 'ended') return idle.how;
+    res = await ipcStep(() => ipc.request('runDue'));
+    if (res.kind === 'ended') return res.how;
+    res = await ipcStep(() => ipc.request('ping'));
+    if (res.kind === 'ended') return res.how;
+  }
+
+  let moved = 0;
+  while (moved < boundMs) {
+    const chunk = Math.min(100, boundMs - moved);
+    res = await ipcStep(() => ipc.request('tick', { ms: chunk, step: Math.min(50, chunk) }));
+    if (res.kind === 'ended') return res.how;
+    moved += chunk;
+  }
+
+  res = await ipcStep(() => ipc.request('ping'));
+  if (res.kind === 'ended') return res.how;
+  assert.fail(`${what}: program still running after ${boundMs} ms of child clock${entry.stderr ? `; stderr: ${entry.stderr}` : ''}`);
+}
+
 // The program, as the worker starts it; killed when the test ends.
-function run(w, { clockIpc = false, watchStderr = false } = {}) {
+function run(w, { clockIpc = true, watchStderr = false } = {}) {
   const stdio = clockIpc || watchStderr ? ['pipe', 'ignore', 'pipe', 'ipc'] : ['pipe', 'ignore', 'pipe'];
   const env = {
     ...w.env,
@@ -455,10 +612,8 @@ function run(w, { clockIpc = false, watchStderr = false } = {}) {
     }
   });
   child.stderr.on('error', () => {});
-  p.ended = new Promise((resolve) => {
-    child.once('error', (error) => resolve({ error }));
-    child.once('exit', (code, signal) => resolve({ code, signal }));
-  });
+  p.ended = makeEnded(child);
+  p.settled = makeSettled(child);
   p.early = p.ended.then((how) => {
     throw new Error(`the program ended early: ${JSON.stringify(how)}; stderr: ${p.stderr}`);
   });
@@ -470,10 +625,14 @@ function run(w, { clockIpc = false, watchStderr = false } = {}) {
       p.early,
     ]);
   };
-  if (clockIpc || watchStderr) Object.assign(p, attachIpc(child, p.ended));
+  if (clockIpc || watchStderr) Object.assign(p, attachIpc(child, p.ended, w.trackGcloudPid));
   w.s.onCleanup(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await p.ended;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    child.stdin?.destroy();
+    child.stderr?.destroy();
+    await Promise.allSettled([p.ended, p.settled]);
   });
   return p;
 }
@@ -496,7 +655,11 @@ test('the program takes the lease and asks the gcloud of gcloud-dir for a token;
     await p.waitStderrLine();
     assert.equal(p.child.exitCode, null, 'a failing gcloud does not end it');
     p.child.stdin.end();
-    assert.deepEqual(await p.ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
+    assert.deepEqual(
+      await finishProgramShutdown(p, { boundMs: 4000, what: 'the end of standard input' }),
+      { code: 0, signal: null },
+      `stderr: ${p.stderr}`,
+    );
     assert.equal(w.holder(), null, 'the lease is free after the end of standard input');
   });
 });
@@ -509,7 +672,11 @@ test('SIGTERM ends the program the same way', T, async (t) => {
     await p.waitGcloudIdle(1);
     assert.notEqual(w.holder(), null, 'the program holds the lease');
     p.child.kill('SIGTERM');
-    assert.deepEqual(await p.ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
+    assert.deepEqual(
+      await finishProgramShutdown(p, { boundMs: 4000, what: 'SIGTERM' }),
+      { code: 0, signal: null },
+      `stderr: ${p.stderr}`,
+    );
     assert.equal(w.holder(), null, 'the lease is free after SIGTERM');
   });
 });
@@ -546,9 +713,13 @@ test('a gcloud that hangs does not hold the program back', T, async (t) => {
 test('standard input that has ended before the program is up ends it too', T, async (t) => {
   await withDbGuard(async () => {
     const w = setUp(t);
-    const p = run(w);
+    const p = run(w, { clockIpc: true });
     p.child.stdin.end();
-    assert.deepEqual(await p.ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
+    assert.deepEqual(
+      await finishProgramShutdown(p, { boundMs: 4000, what: 'the exit', waitMain: true, waitActiveGcloud: true }),
+      { code: 0, signal: null },
+      `stderr: ${p.stderr}`,
+    );
     assert.equal(w.holder(), null, 'no lease is left');
   });
 });
@@ -573,7 +744,11 @@ test('the worker is gone, both pipes closed: a log line that nobody reads does n
     await p.ping();
     assert.equal(p.child.exitCode, null, 'it still runs');
     p.child.stdin.end();
-    assert.deepEqual(await p.ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
+    assert.deepEqual(
+      await finishProgramShutdown(p, { boundMs: 4000, what: 'the end of standard input' }),
+      { code: 0, signal: null },
+      `stderr: ${p.stderr}`,
+    );
     assert.equal(w.holder(), null, 'the lease is free after the end of standard input');
   });
 });
@@ -585,8 +760,12 @@ test('not set up (an empty home, or only one of the two files): it exits 0 at on
         const w = setUp(st, { identity: missing !== 'both' });
         if (missing !== 'both') fs.rmSync(path.join(copilotDir(w.home), missing));
         const before = treeOf(w.home);
-        const p = run(w);
-        assert.deepEqual(await p.ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
+        const p = run(w, { clockIpc: true });
+        assert.deepEqual(
+          await finishProgramShutdown(p, { boundMs: 4000, what: 'the exit', waitMain: true }),
+          { code: 0, signal: null },
+          `stderr: ${p.stderr}`,
+        );
         assert.deepEqual(treeOf(w.home), before, 'home unchanged');
         assert.equal(w.gcloudRan(), false);
       });
@@ -603,19 +782,7 @@ test('Copilot removed while the program runs: it exits 0 by itself, with standar
     assert.notEqual(w.holder(), null, 'the program holds the lease');
     fs.rmSync(path.join(copilotDir(w.home), 'config.json'));
     fs.rmSync(path.join(copilotDir(w.home), 'identity.json'));
-    let ended = null;
-    p.ended.then((how) => { ended = how; });
-    for (let ms = 0; ms < 5000 && !ended; ms += 100) {
-      const res = await Promise.race([
-        p.ended.then((how) => ({ kind: 'ended', how })),
-        p.request('tick', { ms: 100 }).then(() => ({ kind: 'ticked' }), () => p.ended.then((how) => ({ kind: 'ended', how }))),
-      ]);
-      if (res.kind === 'ended') {
-        ended = res.how;
-        break;
-      }
-    }
-    assert.ok(ended, `program did not exit within 5000 ms of child clock after removal; stderr: ${p.stderr}`);
+    const ended = await finishProgramShutdown(p, { boundMs: 5000, what: 'exit after removal' });
     assert.deepEqual(ended, { code: 0, signal: null }, `stderr: ${p.stderr}`);
     assert.equal(w.holder(), null, 'the lease is free');
     for (const file of ['config.json', 'identity.json']) assert.equal(fs.existsSync(path.join(copilotDir(w.home), file)), false, file);
@@ -647,17 +814,20 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
           stdio: [...options.stdio, 'ipc'],
           env: { ...w.env, TEST_CLOCK_IPC: '1', TEST_NOW: String(NOW) },
         });
-        const ended = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
+        const kills = [];
+        const origKill = child.kill.bind(child);
+        child.kill = (signal = 'SIGTERM') => {
+          kills.push(signal);
+          return origKill(signal);
+        };
+        const ended = makeEnded(child);
         const early = ended.then((how) => {
           throw new Error(`the program ended early: ${JSON.stringify(how)}; log: ${JSON.stringify(logs)}`);
         });
         early.catch(() => {});
-        const settled = new Promise((resolve) => {
-          child.once('close', resolve);
-          child.once('error', () => { if (!child.pid) resolve(); });
-        });
-        const ipc = attachIpc(child, ended);
-        started.push({ file, args, child, ended, early, settled, ipc });
+        const settled = makeSettled(child);
+        const ipc = attachIpc(child, ended, w.trackGcloudPid);
+        started.push({ file, args, child, kills, origKill, ended, early, settled, ipc });
         return child;
       },
       log: (line) => {
@@ -669,10 +839,14 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
     });
     let workerStopped = false;
     w.s.onCleanup(async () => {
-      for (const { child } of started) {
-        if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      for (const { child, origKill } of started) {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          try { origKill('SIGKILL'); } catch {}
+        }
+        child.stdin?.destroy();
+        child.stderr?.destroy();
       }
-      await Promise.allSettled(started.map(({ settled }) => settled));
+      await Promise.allSettled(started.flatMap(({ ended, settled }) => [ended, settled]));
       if (!workerStopped) {
         try {
           await clock.finish(worker.stop(), 'cleanup worker.stop()', 0);
@@ -694,7 +868,9 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
     await waitLog(isChildLine);
     const beforeStop = started.length;
     const stopPromise = worker.stop();
-    const exit = await started[0].ended;
+    await clock.runDue();
+    assert.deepEqual(started[0].kills, ['SIGTERM'], 'worker.stop() signals the child');
+    const exit = await finishProgramShutdown(started[0], { boundMs: 4000, what: 'worker.stop() child exit' });
     await clock.finish(stopPromise, 'worker.stop()', 0);
     workerStopped = true;
     await clock.runDue();
@@ -747,28 +923,34 @@ test('another set-up under the running program: the old store\'s lease is given 
               stdio: [...options.stdio, 'ipc'],
               env: { ...w.env, TEST_CLOCK_IPC: '1', TEST_NOW: String(NOW) },
             });
-            const ended = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+            const kills = [];
+            const origKill = child.kill.bind(child);
+            child.kill = (signal = 'SIGTERM') => {
+              kills.push(signal);
+              return origKill(signal);
+            };
+            const ended = makeEnded(child);
             const early = ended.then((how) => {
               throw new Error(`the program ended early: ${JSON.stringify(how)}`);
             });
             early.catch(() => {});
-            const settled = new Promise((resolve) => {
-              child.once('exit', resolve);
-              child.once('close', resolve);
-              child.once('error', () => { if (!child.pid) resolve(); });
-            });
-            const ipc = attachIpc(child, ended);
-            started.push({ child, ended, early, settled, ipc });
+            const settled = makeSettled(child);
+            const ipc = attachIpc(child, ended, w.trackGcloudPid);
+            started.push({ child, kills, origKill, ended, early, settled, ipc });
             return child;
           },
           log: () => {},
         });
         let workerStopped = false;
         w.s.onCleanup(async () => {
-          for (const { child } of started) {
-            if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          for (const { child, origKill } of started) {
+            if (child.pid && child.exitCode === null && child.signalCode === null) {
+              try { origKill('SIGKILL'); } catch {}
+            }
+            child.stdin?.destroy();
+            child.stderr?.destroy();
           }
-          await Promise.allSettled(started.map(({ settled }) => settled));
+          await Promise.allSettled(started.flatMap(({ ended, settled }) => [ended, settled]));
           if (!workerStopped) {
             try {
               await clock.finish(worker.stop(), 'cleanup worker.stop()', 0);
@@ -793,7 +975,11 @@ test('another set-up under the running program: the old store\'s lease is given 
 
         const oldStore = replaceSetUp(w, dir);
         await clock.advance(40);
-        assert.deepEqual(await started[0].ended, { code: 0, signal: null });
+        assert.deepEqual(started[0].kills, ['SIGTERM'], 'worker signals old program on set-up change');
+        assert.deepEqual(
+          await finishProgramShutdown(started[0], { boundMs: 4000, what: 'the end of the first program' }),
+          { code: 0, signal: null },
+        );
         if (oldStore) assert.equal(holderOf(oldStore), null, 'the old store\'s lease is given back');
         await clock.runDue();
         const beforeRestartGcloud = w.ranPids().length;
@@ -815,7 +1001,12 @@ test('another set-up under the running program: the old store\'s lease is given 
         assert.equal(holderOf(file), second, 'which keeps the lease');
         const beforeStop = started.length;
         const stopPromise = worker.stop();
-        await Promise.all(started.map((x) => x.ended));
+        await clock.runDue();
+        assert.deepEqual(started[1].kills, ['SIGTERM'], 'worker.stop() signals the second child');
+        assert.deepEqual(
+          await finishProgramShutdown(started[1], { boundMs: 4000, what: 'worker.stop() second child exit' }),
+          { code: 0, signal: null },
+        );
         await clock.finish(stopPromise, 'worker.stop()', 0);
         workerStopped = true;
         await clock.runDue();
