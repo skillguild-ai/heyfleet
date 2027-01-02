@@ -293,12 +293,13 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0 } = {}) {
 
 // The one command line that reaches openTerminal: the send line that
 // deliverMail (plugins/orca/lib/deliver.js) builds, whole. Each path is
-// absolute, in single quotes, of Unicode letters/digits and `_ ./@+,:~()-`
-// only; the bot and chat ids are lowercase UUIDs; the standard output,
-// standard error and exit code files are mail.out, mail.err and mail.exit
-// (through mail.exit.tmp) in the folder of the body file mail.body
-// (2027-01-02).
-const SEND_LINE = /^'(\/[\p{L}\p{N}_ .\/@+,:~()-]*)' orchestration send --to bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: --chat ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))? --from 'Heyfleet' --type handoff --subject 'Heyfleet notice' --body-file '(\/[\p{L}\p{N}_ .\/@+,:~()-]*)\/mail\.body' --json > '\4\/mail\.out' 2> '\4\/mail\.err'; echo \$\? > '\4\/mail\.exit\.tmp'; mv '\4\/mail\.exit\.tmp' '\4\/mail\.exit'$/u;
+// absolute, in single quotes, of Unicode letters, combining marks, digits and
+// `_ ./@+,:~()-` only (so decomposed macOS paths and combining-mark scripts
+// match with their original bytes preserved); the bot and chat ids are
+// lowercase UUIDs; the standard output, standard error and exit code files are
+// mail.out, mail.err and mail.exit (through mail.exit.tmp) in the folder of
+// the body file mail.body (2027-01-02).
+const SEND_LINE = /^'(\/[\p{L}\p{M}\p{N}_ .\/@+,:~()-]*)' orchestration send --to bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: --chat ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))? --from 'Heyfleet' --type handoff --subject 'Heyfleet notice' --body-file '(\/[\p{L}\p{M}\p{N}_ .\/@+,:~()-]*)\/mail\.body' --json > '\4\/mail\.out' 2> '\4\/mail\.err'; echo \$\? > '\4\/mail\.exit\.tmp'; mv '\4\/mail\.exit\.tmp' '\4\/mail\.exit'$/u;
 
 // That line, run with the values of the line as positional parameters: $1 the
 // orca executable, $2 the bot id, $3 the chat id or nothing, $4 the folder of

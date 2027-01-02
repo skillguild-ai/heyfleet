@@ -141,9 +141,11 @@ function runSendLineArgs(command, cwd) {
   });
 }
 
-test('terminals and sendLineArgs accept paths with non-ASCII Unicode letters and parentheses', posixOnly, async (t) => {
+test('terminals and sendLineArgs accept paths with non-ASCII Unicode letters, combining marks and parentheses', posixOnly, async (t) => {
   const prefixes = [
     ['non-ASCII Unicode folder', '项目'],
+    ['decomposed accented folder (NFD)', 'Cafe\u0301'],
+    ['Devanagari combining vowel signs folder', 'परियोजना'],
     ['parentheses and space folder', 'workspace (1)'],
     ['Unicode and parentheses folders', path.join('项目', 'workspace (1)')],
   ];
@@ -168,7 +170,8 @@ test('terminals and sendLineArgs accept paths with non-ASCII Unicode letters and
       const termCmd = sendLine({ orca: termFake.bin, chat: HOME_S, run: termRun });
       assert.deepEqual(await term.openTerminal({ path: where, title: 'Heyfleet', command: termCmd }), { terminalId: 'term-1' });
       assert.equal(await term.exited('term-1'), 0, `${label}: terminals shell exited 0`);
-      assert.deepEqual(termFake.argv(), ARGV(termRun, ['--chat', HOME_S]));
+      const termArgv = termFake.argv();
+      assert.deepEqual(termArgv, ARGV(termRun, ['--chat', HOME_S]));
       assert.equal(termFake.body(), 'body via terminals');
       assert.equal(fs.readFileSync(path.join(termRun, 'mail.out'), 'utf8'), '{"ok":true,"result":{"messageId":"mail-term"}}\n');
       assert.equal(fs.readFileSync(path.join(termRun, 'mail.err'), 'utf8'), 'term stderr\n');
@@ -185,23 +188,46 @@ test('terminals and sendLineArgs accept paths with non-ASCII Unicode letters and
         code: 4,
       });
       const argsCmd = sendLine({ orca: argsFake.bin, run: argsRun });
+      const parsedArgs = sendLineArgs(argsCmd);
+      assert.equal(parsedArgs[3], argsFake.bin, `${label}: sendLineArgs preserves exact orca path`);
+      assert.equal(parsedArgs[6], argsRun, `${label}: sendLineArgs preserves exact run path`);
+      assert.deepEqual(Buffer.from(parsedArgs[3], 'utf8'), Buffer.from(argsFake.bin, 'utf8'), `${label}: orca path UTF-8 bytes preserved`);
+      assert.deepEqual(Buffer.from(parsedArgs[6], 'utf8'), Buffer.from(argsRun, 'utf8'), `${label}: run path UTF-8 bytes preserved`);
       const res = await runSendLineArgs(argsCmd, where);
       assert.deepEqual(res, { code: 0, signal: null }, `${label}: sendLineArgs shell exited 0`);
-      assert.deepEqual(argsFake.argv(), ARGV(argsRun));
+      const argsArgv = argsFake.argv();
+      assert.deepEqual(argsArgv, ARGV(argsRun));
       assert.equal(argsFake.body(), 'body via sendLineArgs');
       assert.equal(fs.readFileSync(path.join(argsRun, 'mail.out'), 'utf8'), '{"ok":false}\n');
       assert.equal(fs.readFileSync(path.join(argsRun, 'mail.err'), 'utf8'), 'args stderr\n');
       assert.equal(fs.readFileSync(path.join(argsRun, 'mail.exit'), 'utf8'), '4\n');
       assert.equal(fs.existsSync(path.join(argsRun, 'mail.exit.tmp')), false);
+
+      if (prefix === 'Cafe\u0301') {
+        // Verify exact NFD code points (U+0065 U+0301) are preserved without NFC normalization.
+        const termBodyFile = termArgv[termArgv.indexOf('--body-file') + 1];
+        const argsBodyFile = argsArgv[argsArgv.indexOf('--body-file') + 1];
+        for (const [whereLabel, value] of [
+          ['terminals --body-file argv', termBodyFile],
+          ['sendLineArgs orca positional arg', parsedArgs[3]],
+          ['sendLineArgs run positional arg', parsedArgs[6]],
+          ['sendLineArgs --body-file argv', argsBodyFile],
+        ]) {
+          assert.equal(value.includes('Cafe\u0301'), true, `${whereLabel} preserves decomposed Cafe\\u0301`);
+          assert.equal(value.includes('Caf\u00e9'), false, `${whereLabel} is not normalized to composed Caf\\u00e9`);
+        }
+      }
     });
   }
 });
 
-test('sendLineArgs refuses malformed or injected command lines with ERR_ASSERTION, including under Unicode and parentheses prefixes', posixOnly, (t) => {
+test('sendLineArgs refuses malformed or injected command lines with ERR_ASSERTION, including under Unicode, combining-mark and parentheses prefixes', posixOnly, (t) => {
   const s = scratch(t, 'orca-sendlineargs-');
   const prefixes = [
     ['plain scratch prefix', ''],
     ['Unicode and parentheses prefix', path.join('项目', 'workspace (1)')],
+    ['decomposed NFD combining-mark prefix', 'Cafe\u0301'],
+    ['Devanagari combining-mark prefix', 'परियोजना'],
   ];
 
   for (const [label, prefix] of prefixes) {
@@ -214,11 +240,19 @@ test('sendLineArgs refuses malformed or injected command lines with ERR_ASSERTIO
     const bare = `touch ${marker}`;
     const good = sendLine({ orca, chat: HOME_S, run });
 
-    // Contrast: the valid send line is accepted.
+    // Contrast: the valid send line is accepted with exact bytes preserved.
     const validArgs = sendLineArgs(good);
     assert.equal(validArgs[0], '-c', `${label}: valid send line accepted`);
     assert.equal(validArgs[3], orca, `${label}: orca passed as positional arg`);
     assert.equal(validArgs[6], run, `${label}: run passed as positional arg`);
+    assert.deepEqual(Buffer.from(validArgs[3], 'utf8'), Buffer.from(orca, 'utf8'), `${label}: orca UTF-8 bytes preserved`);
+    assert.deepEqual(Buffer.from(validArgs[6], 'utf8'), Buffer.from(run, 'utf8'), `${label}: run UTF-8 bytes preserved`);
+    if (prefix === 'Cafe\u0301') {
+      assert.equal(validArgs[3].includes('Cafe\u0301'), true, `${label}: orca preserves NFD Cafe\\u0301`);
+      assert.equal(validArgs[3].includes('Caf\u00e9'), false, `${label}: orca is not normalized to NFC`);
+      assert.equal(validArgs[6].includes('Cafe\u0301'), true, `${label}: run preserves NFD Cafe\\u0301`);
+      assert.equal(validArgs[6].includes('Caf\u00e9'), false, `${label}: run is not normalized to NFC`);
+    }
 
     const badLines = [
       ['command substitution inside quoted run path', sendLine({ orca, chat: HOME_S, run: path.join(run, `$(${bare})`) })],
