@@ -331,24 +331,44 @@ const STUBBORN = "process.on('SIGTERM', () => {}); new (require('node:worker_thr
 
 function stubbornRun(t) {
   const children = [];
+  const rawKills = [];
   const exits = [];
+  const killCalls = [];
   t.after(async () => {
     for (let i = 0; i < children.length; i += 1) {
       const child = children[i];
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) rawKills[i]('SIGKILL');
       await exits[i];
     }
   });
   const up = Promise.withResolvers();
+  up.promise.catch(() => {});
+  let ready = false;
   const run = (file, args, options) => {
     if (children.length > 0) return Promise.resolve({ stdout: usual(file, args), stderr: '' });
     const pending = realExecFile(process.execPath, ['-e', STUBBORN], options);
-    children.push(pending.child);
-    exits.push(new Promise((resolve) => pending.child.once('exit', (code, signal) => resolve({ code, signal }))));
-    pending.child.stdout.once('data', () => up.resolve());
+    const { child } = pending;
+    const rawKill = child.kill.bind(child);
+    child.kill = function kill(signal, ...rest) {
+      killCalls.push(signal);
+      return Reflect.apply(rawKill, this, [signal, ...rest]);
+    };
+    children.push(child);
+    rawKills.push(rawKill);
+    exits.push(new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal }))));
+    child.once('exit', (code, signal) => {
+      if (!ready) up.reject(new Error(`child exited before ready (code=${code}, signal=${signal})`));
+    });
+    child.once('error', (error) => {
+      if (!ready) up.reject(error);
+    });
+    child.stdout.once('data', () => {
+      ready = true;
+      up.resolve();
+    });
     return pending;
   };
-  return { children, run, up: up.promise };
+  return { children, killCalls, run, up: up.promise };
 }
 
 test('a real child that ignores SIGTERM is ended by the time limit, and by the abort', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
@@ -364,14 +384,17 @@ test('a real child that ignores SIGTERM is ended by the time limit, and by the a
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });
     await t.test(`${what}: the abort`, async (st) => {
-      // Bounded only by the test's own 60 s safety timeout (no tight race).
+      // timeoutMs: 0 disables the competing execFile deadline so only the
+      // abort can kill the child; bounded only by the 60 s safety timeout.
       const real = stubbornRun(st);
       const { clock, sleep } = heldTime();
-      const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 50_000 });
+      const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 0 });
       const controller = new AbortController();
       const pending = call(opener, { signal: controller.signal });
       await real.up;
+      assert.deepEqual(real.killCalls, [], 'no kill before abort');
       controller.abort();
+      assert.ok(real.killCalls.includes('SIGKILL'), 'abort requested SIGKILL');
       assert.equal(await pending, no);
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });

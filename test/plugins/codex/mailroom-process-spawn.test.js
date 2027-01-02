@@ -175,10 +175,10 @@ function answerIfAsked(c, answer) {
 //   token's receipt to the release a referenced MessageChannel keeps the
 //   process up, also once the tool server has gone; both ports are closed at
 //   the release.
-// - With OBSERVE_WATCH_PINGS=1, each successful process.kill(pid, 0) (the
-//   watch loop's check that the app-server still runs) is counted in
-//   <dir>/<pid>.pings.json, so a test can wait for a real watch check after
-//   the tool server has exited without sleeping.
+// - With OBSERVE_WATCH_PINGS=1, each signal-0 check and each completed watch
+//   callback (as well as watch cancellation, thrown errors, and cleared
+//   intervals) is recorded in <dir>/<pid>.pings.json, so a test can verify a
+//   watch finished cleanly after the tool server exited without sleeping.
 // - With OBSERVE_FAIL_PS_AT_RELEASE=1 too, every child_process.spawnSync of
 //   /bin/ps fails (status 1, no output) from that release on: the checks
 //   before the ask still see the real ps.
@@ -219,14 +219,77 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
   }
   if (process.env.OBSERVE_WATCH_PINGS === '1') {
     let pings = 0;
+    let completedWatches = 0;
+    let watchCancelled = false;
+    let threw = false;
+    let clearedIntervals = 0;
+    let currentTimer = null;
+    let pingInCurrent = false;
+    let lastTarget = null;
+    const watchTimers = new Set();
+    const cancelledTimers = new Set();
+    const save = () => record(process.pid + '.pings.json', {
+      pid: process.pid,
+      target: lastTarget,
+      pings,
+      completedWatches,
+      watchCancelled,
+      threw,
+      clearedIntervals,
+    });
     const realKill = process.kill.bind(process);
     process.kill = function (target, signal) {
       const ok = realKill(target, signal);
       if (signal === 0) {
         pings += 1;
-        record(process.pid + '.pings.json', { pid: process.pid, target, pings });
+        lastTarget = target;
+        if (currentTimer !== null) {
+          pingInCurrent = true;
+          watchTimers.add(currentTimer);
+        }
+        save();
       }
       return ok;
+    };
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    globalThis.setInterval = function (fn, ms, ...args) {
+      if (typeof fn !== 'function') return realSetInterval(fn, ms, ...args);
+      let timer = null;
+      timer = realSetInterval(function (...cbArgs) {
+        const prevTimer = currentTimer;
+        const prevPing = pingInCurrent;
+        currentTimer = timer;
+        pingInCurrent = false;
+        try {
+          return fn.apply(this, cbArgs);
+        } catch (error) {
+          if (pingInCurrent || watchTimers.has(timer)) {
+            threw = true;
+            save();
+          }
+          throw error;
+        } finally {
+          const ranWatch = pingInCurrent || watchTimers.has(timer);
+          const cancelled = cancelledTimers.has(timer);
+          currentTimer = prevTimer;
+          pingInCurrent = prevPing;
+          if (ranWatch && !cancelled && !threw) {
+            completedWatches += 1;
+            save();
+          }
+        }
+      }, ms, ...args);
+      return timer;
+    };
+    globalThis.clearInterval = function (timer) {
+      if (timer != null) {
+        clearedIntervals += 1;
+        cancelledTimers.add(timer);
+        if (watchTimers.has(timer)) watchCancelled = true;
+        save();
+      }
+      return realClearInterval(timer);
     };
   }
   let failPs = false;
@@ -448,9 +511,12 @@ async function world(t) {
     const file = path.join(observeDir, `server-${server.pid}.json`);
     return server.pid !== null && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
-  const watchPings = (pid) => {
+  const watchState = (pid) => {
     const file = path.join(observeDir, `${pid}.pings.json`);
-    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).pings : 0;
+    if (!fs.existsSync(file)) {
+      return { pings: 0, completedWatches: 0, watchCancelled: false, threw: false, clearedIntervals: 0 };
+    }
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   };
   const held = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.held')).map((name) => {
     const pid = Number(name.slice(0, -'.held'.length));
@@ -476,7 +542,7 @@ async function world(t) {
     return ctx;
   };
   return {
-    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, serverExit, watchPings, endedNormally, emptyPath, setUp, storeOf,
+    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, serverExit, watchState, endedNormally, emptyPath, setUp, storeOf,
   };
 }
 
@@ -830,9 +896,20 @@ test('scenario "The app quits or its app-server ends": the running script ends w
   const pid = await w.running(ctx.store, server);
   await w.endServer(server);
   await waitFor(() => w.serverExit(server) !== null, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the tool server to exit' });
-  const pingsAfterServerExit = w.watchPings(pid);
-  await waitFor(() => w.watchPings(pid) > pingsAfterServerExit, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the watch loop to check the app-server after the tool server exited' });
+  const afterServerExit = w.watchState(pid);
+  await waitFor(() => {
+    const state = w.watchState(pid);
+    assert.equal(w.ours(pid), true, 'the script ended before completing a watch after the tool server exited');
+    assert.equal(w.observed(pid), null, 'the script wrote an exit record before completing a watch after the tool server exited');
+    assert.equal(state.watchCancelled, false, 'the watch timer was cancelled after the tool server exited');
+    assert.equal(state.threw, false, 'the watch callback threw after the tool server exited');
+    assert.equal(state.clearedIntervals, afterServerExit.clearedIntervals, 'an interval was cancelled after the tool server exited');
+    return state.completedWatches > afterServerExit.completedWatches;
+  }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the watch loop to complete a check of the app-server after the tool server exited' });
+  const settled = w.watchState(pid);
+  assert.equal(settled.watchCancelled, false, 'the watch timer stayed active after the completed check');
   assert.equal(w.ours(pid), true, 'it keeps running while the app-server runs, also with no tool server');
+  assert.equal(w.observed(pid), null, 'it did not exit while the app-server runs');
 
   w.app.proc.kill('SIGKILL');
   await w.app.exited;

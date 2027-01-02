@@ -83,8 +83,8 @@ function looks(answers = [], rest = APP_LOOK) {
   return { calls, lookUp };
 }
 
-// Best-effort SQLite handle cleanup so scratch folder removal never hits an
-// open handle even if a stop() or closed promise hangs or rejects.
+// Best-effort SQLite handle cleanup reserved for failed, hung, or unsettled
+// shutdowns so scratch removal never hits an open handle.
 function closeLeaseQuietly(lease) {
   if (!lease) return;
   try {
@@ -97,6 +97,23 @@ function closeLeaseQuietly(lease) {
   } catch {
     // already closed
   }
+}
+
+// Tracks a handle or server lease across shutdown: clean shutdowns assert the
+// store closed without silently closing it; failed or unsettled shutdowns run
+// rescue cleanup so no handle survives teardown.
+function trackShutdown(s, lease, label) {
+  const entry = { lease, settled: false, failed: false, label };
+  if (lease) {
+    s.onCleanup(() => {
+      if (entry.settled && !entry.failed) {
+        assert.equal(entry.lease.store?.db?.isOpen ?? false, false, `${entry.label}: store closed cleanly after shutdown`);
+      } else {
+        closeLeaseQuietly(entry.lease);
+      }
+    });
+  }
+  return entry;
 }
 
 // Tracks settlement of a promise without setting any real timer.
@@ -134,10 +151,7 @@ async function world(t, { chats = [], notices = [] } = {}) {
   const seeded = notices.length > 0 ? await ctx.seed(notices, { now: base + 1000 }) : [];
   ctx.lease.release(); // the process's mailroom can take the lease at once
   const handles = [];
-  const openLeases = [];
-  s.onCleanup(() => {
-    for (const lease of openLeases) closeLeaseQuietly(lease);
-  });
+  const trackLease = (lease, label) => trackShutdown(s, lease, label);
   const start = async (options = {}) => {
     const token = 'token' in options ? options.token : claimMailroomProcess(ctx.store);
     const handle = await startCodexMailroom({
@@ -160,12 +174,35 @@ async function world(t, { chats = [], notices = [] } = {}) {
       ...options,
       token,
     });
-    handles.push(handle);
-    if (handle.mailroom?.lease) openLeases.push(handle.mailroom.lease);
+    const entry = trackLease(handle.mailroom?.lease, 'mailroom');
+    handle.ended.then(() => {
+      entry.settled = true;
+    }, () => {
+      entry.failed = true;
+    });
+    handles.push({ handle, entry });
     return handle;
   };
-  const stopAll = () => clock.finish(Promise.all(handles.map((h) => h.stop())), 'all handles to stop', stopLimitMs());
-  return { s, clock, b, google, ctx, seeded, start, stopAll, handles, openLeases, stopLimitMs };
+  const stopAll = async () => {
+    const settledNow = new Set();
+    try {
+      await clock.finish(
+        Promise.all(handles.map(async ({ handle, entry }) => {
+          await handle.stop();
+          settledNow.add(entry);
+        })),
+        'all handles to stop',
+        stopLimitMs(),
+      );
+      for (const entry of settledNow) entry.settled = true;
+    } catch (error) {
+      for (const { entry } of handles) {
+        if (!settledNow.has(entry)) entry.failed = true;
+      }
+      throw error;
+    }
+  };
+  return { s, clock, b, google, ctx, seeded, start, stopAll, handles, trackLease, stopLimitMs };
 }
 
 // A Codex tool server on the world's home, initialized; end() closes it (once).
@@ -187,16 +224,35 @@ async function toolServer(w, options = {}) {
     mailroom: FAST,
     ...options,
   });
-  if (server.mailroom?.lease) w.openLeases.push(server.mailroom.lease);
+  const entry = w.trackLease(server.mailroom?.lease, 'tool server');
   let ended = null;
   const end = () => {
     if (!ended) {
       client.end();
-      ended = w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs());
+      ended = w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs()).then(
+        () => {
+          entry.settled = true;
+        },
+        (error) => {
+          entry.failed = true;
+          throw error;
+        },
+      );
     }
     return ended;
   };
-  await client.initialize();
+  try {
+    await w.clock.finish(client.initialize(), 'tool server initialize', 200);
+  } catch (error) {
+    client.end();
+    try {
+      await w.clock.finish(server.closed, 'tool server close after failed initialize', w.stopLimitMs());
+      entry.settled = true;
+    } catch {
+      entry.failed = true;
+    }
+    throw error;
+  }
   return { client, server, end };
 }
 
@@ -453,7 +509,7 @@ test('the gate off: an Orca variable, no app-server pid, no token, a failed look
       home: set.home, env, appServerPid, token, lookUp: l.lookUp, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
       pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
     });
-    s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
+    const entry = trackShutdown(s, handle.mailroom?.lease, name);
     try {
       assert.equal(handle.on, false, `${name}: on`);
       assert.equal(handle.running, false, `${name}: running`);
@@ -465,7 +521,13 @@ test('the gate off: an Orca variable, no app-server pid, no token, a failed look
         assert.deepEqual(q.calls, [], `${name}: no wake`);
       });
     } finally {
-      await clock.finish(handle.stop(), `${name}: stop`, stopLimitMs());
+      try {
+        await clock.finish(handle.stop(), `${name}: stop`, stopLimitMs());
+        entry.settled = true;
+      } catch (error) {
+        entry.failed = true;
+        throw error;
+      }
     }
     if (notAsked) assert.deepEqual(l.calls, [], `${name}: lookUp not asked`);
     assert.deepEqual(listTree(set.home), before, `${name}: nothing created under home (no store)`);
@@ -483,12 +545,18 @@ test('the gate off: an Orca variable, no app-server pid, no token, a failed look
     appServerPid: APP_PID, token, lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub: google.client('on'), tokens: TOKENS, certs, queue: queueRecorder(true).queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
-  s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
+  const entry = trackShutdown(s, handle.mailroom?.lease, 'computer-use contrast');
   try {
     assert.equal(handle.on, true, 'computer-use launch variables: on');
     assert.equal(handle.running, true, 'and running');
   } finally {
-    await clock.finish(handle.stop(), 'stop', stopLimitMs());
+    try {
+      await clock.finish(handle.stop(), 'stop', stopLimitMs());
+      entry.settled = true;
+    } catch (error) {
+      entry.failed = true;
+      throw error;
+    }
   }
 });
 
@@ -503,7 +571,7 @@ test('not set up: on, not running, reason not-set-up, nothing created, ended at 
     home, env: {}, appServerPid: APP_PID, token: 'ab12', lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
-  s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
+  const entry = trackShutdown(s, handle.mailroom?.lease, 'not set up');
   try {
     assert.equal(handle.on, true);
     assert.equal(handle.running, false);
@@ -511,7 +579,13 @@ test('not set up: on, not running, reason not-set-up, nothing created, ended at 
     assert.ok(!handle.mailroom, 'no mailroom');
     assert.equal(await clock.finish(handle.ended, 'ended', 200), 'not-set-up');
   } finally {
-    await clock.finish(handle.stop(), 'stop', 200);
+    try {
+      await clock.finish(handle.stop(), 'stop', 200);
+      entry.settled = true;
+    } catch (error) {
+      entry.failed = true;
+      throw error;
+    }
   }
   assert.deepEqual(listTree(home), [], 'nothing created under home');
   assert.equal(pubsub.calls.length, 0, 'no Google call');
@@ -970,7 +1044,7 @@ test('scenario "The first tool server of a run": it claims the row, starts the p
       assert.equal(tsClient.calls.length, 0, 'the tool server never called Google');
       assert.equal(bg.calls.length, 1, 'one process only');
     });
-    assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the tools are served');
+    assert.ok((await w.clock.finish(ts.client.request('tools/list'), 'tools/list', 200)).result.tools.length > 0, 'the tools are served');
   } finally {
     await ts?.end();
     await w.stopAll();
@@ -1109,7 +1183,7 @@ test('a startMailroomProcess that gives null or throws has the row released at o
         assert.equal(JSON.parse(s.calls[0].row).token, s.calls[0].args[0], 'claimed before the start');
         assert.equal(rawRow(w.ctx.store), null, 'the row released at once');
         await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take the lease', SOON);
-        assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
+        assert.ok((await w.clock.finish(ts.client.request('tools/list'), 'tools/list', 200)).result.tools.length > 0, 'the server still answers');
       } finally {
         await ts.end();
       }
@@ -1188,7 +1262,7 @@ test('the tool server tries again every mailroomProcessEveryMs while no process 
   try {
     await w.clock.until(() => s.calls.length >= 3, 'three calls', SOON);
     assert.equal(new Set(s.calls.map((c) => c.args[0])).size, s.calls.length, 'a new token each time');
-    assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
+    assert.ok((await w.clock.finish(ts.client.request('tools/list'), 'tools/list', 200)).result.tools.length > 0, 'the server still answers');
   } finally {
     await ts.end();
   }
@@ -1281,7 +1355,10 @@ function heldPublishes(inner) {
 test('the tool server starts no process after its input ended, while a card publish still holds its close open', TIMEOUT, async (t) => {
   const w = await world(t);
   const held = heldPublishes(w.google.client('tool-server'));
-  w.s.onCleanup(() => held.release());
+  let heldReleased = false;
+  w.s.onCleanup(() => {
+    if (!heldReleased) held.release();
+  });
   const s = starter(w, () => null); // no process runs, so the row is released each time
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: null });
@@ -1290,24 +1367,35 @@ test('the tool server starts no process after its input ended, while a card publ
     queue: queueRecorder(true).queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
     startMailroomProcess: s.start, mailroomProcessEveryMs: 50,
   });
-  if (server.mailroom?.lease) w.openLeases.push(server.mailroom.lease);
+  const entry = w.trackLease(server.mailroom?.lease, 'tool server');
   const closed = trackSettled(server.closed);
+  let primaryError = null;
   try {
-    await client.initialize();
+    await w.clock.finish(client.initialize(), 'tool server initialize', 200);
     await w.clock.until(() => server.mailroom.state === 'active', 'the tool server to hold the lease', SOON);
     await w.clock.until(() => held.started.length >= 1, 'a publish to be held open', SOON);
     await w.clock.until(() => s.calls.length >= 1, 'a call while open', SOON);
     // Snapshot before ending input so a sync, setImmediate, or 0 ms late call fails.
     const n = s.calls.length;
     client.end();
-    await watch(w.clock, 400, () => {
+    await watch(w.clock, 420, () => {
       assert.equal(closed(), false, 'set-up: the close still waits for the publish');
       assert.equal(s.calls.length, n, 'no call after the input ended');
     });
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
     held.release();
+    heldReleased = true;
     client.end();
-    await w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs());
+    try {
+      await w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs());
+      entry.settled = true;
+    } catch (closeError) {
+      entry.failed = true;
+      if (!primaryError) throw closeError;
+    }
   }
 });
 
