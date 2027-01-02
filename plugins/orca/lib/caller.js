@@ -16,6 +16,24 @@ import { orcaBots } from './bots.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const none = (chatId = null) => ({ kind: 'none', chatId, bot: null });
 
+// The agent that runs the calling chat, as Orca lists it: the agentType of
+// the one row of ORCA_AGENT_SESSION_ID in `orca worktree ps`, in any workspace
+// (claude, codex and antigravity seen in Orca 1.4.330, 2027-01-02). null when
+// Orca gives no clear answer. It asks nothing else and writes nothing.
+export async function agentTypeOf({ env = process.env, orca } = {}) {
+  const chatId = env?.ORCA_AGENT_SESSION_ID;
+  if (typeof chatId !== 'string' || !UUID.test(chatId)) return null;
+  try {
+    const ps = await orca(['worktree', 'ps']);
+    if (ps?.ok !== true || !Array.isArray(ps.result?.worktrees)) return null;
+    const found = ps.result.worktrees.flatMap((row) => (Array.isArray(row?.agents) ? row.agents : [])).filter((agent) => agent?.orcaSessionId === chatId);
+    const type = found.length === 1 ? found[0].agentType : null;
+    return typeof type === 'string' && type !== '' ? type : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveCaller({ env = process.env, home, orca } = {}) {
   const chatId = env?.ORCA_AGENT_SESSION_ID;
   if (typeof chatId !== 'string' || !UUID.test(chatId)) return none();

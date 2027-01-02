@@ -33,7 +33,7 @@ import { choiceOn } from '../core/views.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
-import { resolveCaller } from '../lib/caller.js';
+import { agentTypeOf, resolveCaller } from '../lib/caller.js';
 import { ensureHome, homeKey, isHomeKey, orcaBots } from '../lib/bots.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
@@ -58,6 +58,20 @@ const WHOAMI_IN_ORCA = {
 };
 
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
+
+// The agents in whose chats Orca draws the page of a plugin and passes the
+// page's calls on (Orca 1.4.330, read in its code 2027-01-02). In a chat of
+// another agent, such as Antigravity, no page is drawn, yet that agent may
+// offer the page-only tools to the model (seen 2027-01-02): there a call can
+// only come from the model, so they refuse. When Orca's list gives no clear
+// answer, they work as before (docs/design.md "Which tools each app offers
+// the model").
+const PAGE_AGENTS = new Set(['claude', 'codex']);
+const PAGE_ONLY = new Set(['choice_state', 'choice_press']);
+const NO_PAGE = refused(
+  'this tool is for the page of the choice only, and Orca draws that page only in a chat that runs Claude Code or Codex. ' +
+    'Ask your user in words whether to start the job, and record a start with inbox and start',
+);
 
 // The mailboxes of Orca (design.md of the change, decision 43): the home of
 // each Orca bot is held under its key orca-home:<bot>, which is never shown;
@@ -181,6 +195,10 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       if (!tools) return { text: notSetUpText(HARNESS), isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
+      if (PAGE_ONLY.has(definition.name)) {
+        const agent = await agentTypeOf({ env, orca: run });
+        if (agent !== null && !PAGE_AGENTS.has(agent)) return mcpAnswer(definition.name, NO_PAGE);
+      }
       // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
       // friends mailboxes and friends free work on what the app holds, as
       // Orca's sidebar does: no caller is looked up, so nothing is written
