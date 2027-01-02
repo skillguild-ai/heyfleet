@@ -157,7 +157,7 @@ const PROGRAMS = {
       const kq = makeBotFolder(w.home, 'kq', KQ_ID);
       const { orca } = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
       const { bin } = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: `${JSON.stringify({ ok: true, result: { messageId: 'mail-1' } })}\n` });
-      const { opened, openTerminal, closeTerminal } = terminals(s);
+      const { opened, closed, openTerminal, closeTerminal } = terminals(s);
       const waitedOpenTerminal = async (args) => {
         w.clock.wire += 1;
         try {
@@ -172,7 +172,19 @@ const PROGRAMS = {
           w.clock.wire -= 1;
         }
       };
-      return { options: { orca, orcaBin: bin, openTerminal: waitedOpenTerminal, closeTerminal }, woken: () => opened.length };
+      const waitedCloseTerminal = async (id) => {
+        w.clock.wire += 1;
+        try {
+          return await closeTerminal(id);
+        } finally {
+          w.clock.wire -= 1;
+        }
+      };
+      return {
+        options: { orca, orcaBin: bin, openTerminal: waitedOpenTerminal, closeTerminal: waitedCloseTerminal },
+        opened: () => opened.length,
+        woken: () => closed.length,
+      };
     },
   },
   'Copilot in the Orca plugin': {
@@ -246,17 +258,26 @@ async function run(program, w, options, body) {
     bodyError = error;
     throw error;
   } finally {
+    let settleError = null;
+    if (!bodyError) {
+      try {
+        await w.clock.settle();
+      } catch (error) {
+        settleError = error;
+      }
+    }
     const asksAtStop = asks;
     try {
       await w.clock.finish(running.stop(), 'mailroom stop', Math.max(outMs(), CLOSE_LIMIT_MS));
-      if (!bodyError) {
+      if (!bodyError && !settleError) {
         await watch(w.clock, 100, () => {
           assert.equal(asks, asksAtStop, 'no Google call after stop');
         });
       }
     } catch (stopError) {
-      if (!bodyError) throw stopError;
+      if (!bodyError && !settleError) throw stopError;
     }
+    if (!bodyError && settleError) throw settleError;
   }
   for (const line of lines) {
     assert.equal(typeof line, 'string');
@@ -417,14 +438,16 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       const w = world(t, program);
       await w.chatWithNotice(program.chat, 1);
       w.breakWrites('attempts');
-      const { options, woken } = program.waking(t, w.s, w);
+      const { options, woken, opened = woken } = program.waking(t, w.s, w);
       await run(program, w, options, async ({ mailroom, lines }) => {
         const failed = countBrokenCommits(mailroom.lease);
         await w.clock.until(() => failed() >= 10, 'ten failed rounds', 5000);
+        assert.equal(opened(), 0, 'set-up: no wake went out');
         assert.equal(woken(), 0, 'set-up: no wake went out');
         assertProblemLines(lines, program, [[BROKEN_WRITE, 'waking chats failed']]);
         w.repairWrites('attempts');
         await w.clock.until(() => woken() === 1, 'the wake after the repair', 5000);
+        await w.clock.settle();
         assert.equal(lines.length, 1, lines.join('\n'));
       });
     });
