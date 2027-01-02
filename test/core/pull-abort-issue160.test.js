@@ -11,6 +11,8 @@
 // once" means with that clock not moved at all, so that a delay of 1 ms fails.
 // "No further request" is checked while the clock goes on in small steps. A
 // pause is shown by the request that does not come before the pause is over.
+// A request count to hold against after a shutdown is read before the call
+// that starts it, so that a request begun during the shutdown shows (2027-01-01).
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1012,6 +1014,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       const dirReq = g.openPullFor(DIR_A);
       const pulls = openPullCalls(h);
 
+      const atStop = h.calls.length;
       const stopping = room.m.stop();
       assert.deepEqual(abortedFlags(pulls), [true, true], 'stop() reaches both pulls at once');
       await h.result(stopping, 'mailroom.stop() with both pulls held open');
@@ -1024,7 +1027,6 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       await h.settle();
       assert.equal(inboxReq.abortedByClient && dirReq.abortedByClient, true, 'both held HTTP pulls aborted on server');
       assert.deepEqual(room.errors, [], 'zero onError calls');
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after stop()');
       assert.deepEqual(room.errors, []);
@@ -1192,6 +1194,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       const dirReq = g.openPullFor(DIR_A);
       const pulls = openPullCalls(h);
 
+      const atStop = h.calls.length;
       const stopping = room.m.stop();
       assert.deepEqual(abortedFlags(pulls), [true, true], 'stop() reaches both pulls at once');
       await h.result(stopping, 'stop() after message stored and acked');
@@ -1201,7 +1204,6 @@ describe('3. core/mailroom.js (startMailroom)', () => {
 
       await h.settle();
       assert.equal(inboxReq.abortedByClient && dirReq.abortedByClient, true, 'subsequent held pulls aborted on server');
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after stop()');
       const unread = listUnread(check, { chat: 'chat-kq', now: NOW });
@@ -1339,6 +1341,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       await h.settle();
       const pubCall = h.calls.find((c) => c.op === 'publish' && c.topic === 'messages');
 
+      const atStop = h.calls.length;
       const stopping = room.m.stop();
       assert.deepEqual(abortedFlags(pulls), [true, true], 'stop() reaches both pulls at once');
       assert.equal(pubCall.signal.aborted, false, 'stop() does not reach the publish');
@@ -1358,7 +1361,6 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       assert.equal(room.m.state, 'stopped');
       assert.equal(leaseHolder(check), null);
       assert.deepEqual(room.errors, []);
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after stop()');
     } finally {
@@ -1395,13 +1397,13 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       // Its pull ignores the signal, so stop() waits for the pulls in flight:
       // the fake Google answers an empty one after EMPTY_WAIT_MS, and no later
       // pause of the mailroom may add to that.
+      const atStop = base.calls.length;
       const stopped = follow(room.m.stop());
       await h.within(EMPTY_WAIT_MS, () => stopped.settled, 'stop() with older pubsub');
       assert.equal(stopped.ok, true);
       assert.equal(room.m.state, 'stopped');
       assert.equal(leaseHolder(check), null);
       assert.deepEqual(room.errors, []);
-      const atStop = base.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(base.calls.length, atStop, 'no call after stop()');
     } finally {
@@ -1459,6 +1461,7 @@ describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP 
       const dirReq = g.openPullFor(dirSub);
       const pulls = openPullCalls(h);
 
+      const atStop = h.calls.length;
       client.end();
       await h.result(server.closed, 'startToolServer.closed on stdin EOF');
 
@@ -1466,7 +1469,6 @@ describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP 
       assert.equal(leaseHolder(check), null, 'lease released');
       await h.settle();
       assert.equal(inboxReq.abortedByClient && dirReq.abortedByClient, true, 'both tool-server HTTP pulls aborted');
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after the server closed');
       assert.deepEqual(errCap.lines, [], `zero errors logged to stderr, got: ${errCap.text}`);
@@ -1521,6 +1523,7 @@ describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP 
       const dirReq = g.openPullFor(dirSub);
       const pulls = openPullCalls(h);
 
+      const atStop = h.calls.length;
       client.end();
       await h.result(running, 'core/tool-server.js main() on stdin EOF');
 
@@ -1528,7 +1531,6 @@ describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP 
       assert.equal(leaseHolder(check), null, 'lease released');
       await h.settle();
       assert.equal(inboxReq.abortedByClient && dirReq.abortedByClient, true, 'both main() HTTP pulls aborted');
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after main() ended');
       assert.deepEqual(errCap.lines, [], `zero errors logged to stderr, got: ${errCap.text}`);

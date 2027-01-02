@@ -16,6 +16,8 @@
 // once" means with that clock not moved at all, so that a delay of 1 ms fails.
 // "Stays open" and "no further request" are checked while the clock goes on in
 // small steps.
+// A request count to hold against after a shutdown is read before the call
+// that starts it, so that a request begun during the shutdown shows (2027-01-01).
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -347,6 +349,7 @@ describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
       // Kick during the running card publish.
       room.m.kick();
 
+      const atStop = h.calls.length;
       const stopping = room.m.stop();
       const seen = follow(stopping);
 
@@ -375,7 +378,6 @@ describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
       assert.equal(leaseHolder(check), null);
       assert.deepEqual(room.errors, [], 'zero onError calls');
 
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after stop()');
       assert.equal(g.publishesFor(DIRECTORY_TOPIC).length, 1, 'no second card publish started after stop()');
@@ -432,6 +434,7 @@ describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
       assert.equal(cardReq.abortedByClient, false);
 
       // Now call stop() shortly after the lost lease.
+      const atStop = h.calls.length;
       const stopping = room.m.stop();
       const seen = follow(stopping);
       await h.advance(AFTER_MS);
@@ -446,7 +449,6 @@ describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
       assert.equal(cardReq.abortedByClient, false);
       assert.equal(room.m.state, 'stopped');
       assert.deepEqual(room.errors, [], 'zero onError calls');
-      const atStop = h.calls.length;
       await h.advance(AFTER_MS);
       assert.equal(h.calls.length, atStop, 'no request after stop()');
     } finally {
