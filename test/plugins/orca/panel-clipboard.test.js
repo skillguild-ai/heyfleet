@@ -10,16 +10,22 @@
 // command that exits before it read its input never gives an unhandled error.
 //
 // The commands are stub shell scripts in a temporary folder, the only folder
-// on PATH; they call /bin/cat and /bin/sleep by their full paths.
+// on PATH; they read paths from env and call /bin/cat by its full path. No real
+// timer decides a verdict: heldClock holds setTimeout/Date, and controlled
+// spawn exposes OS exit/close events, kill calls, and extra pipe fds for
+// readiness/gating (2027-01-01).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import cp from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 
 const T = { timeout: 30_000, skip: process.platform === 'win32' ? 'the stub commands are shell scripts' : false };
+const BASE_NOW = 1_700_000_000_000;
 
 async function systemCopyOf() {
   const panel = await import('../../../plugins/orca/lib/panel.js');
@@ -27,16 +33,17 @@ async function systemCopyOf() {
   return panel.systemCopy;
 }
 
-// A folder with one stub command `name` whose body is `lines`.
-function stubs(t, name, lines) {
+// A folder with one static stub command `name` whose body is `lines`, with
+// dynamic paths passed via env (never interpolated into the script body).
+function stubs(t, name, lines, { extraEnv = {} } = {}) {
   const s = scratch(t, 'orca-clip-');
+  const clock = heldClock(t, BASE_NOW);
   const bin = path.join(s.dir, 'bin');
   fs.mkdirSync(bin);
   const file = (n) => path.join(s.dir, n);
-  const script = typeof lines === 'function' ? lines(file) : lines;
-  fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...script, ''].join('\n'));
+  fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...lines, ''].join('\n'));
   fs.chmodSync(path.join(bin, name), 0o755);
-  return { s, bin, file, env: { PATH: bin } };
+  return { s, clock, bin, file, env: { PATH: bin, ...extraEnv } };
 }
 
 const alive = (pid) => {
@@ -54,40 +61,161 @@ const killQuietly = (pid) => {
     // already gone
   }
 };
-const readPid = (file) => Number(fs.readFileSync(file, 'utf8').trim());
+
+function readLine(stream, label) {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    const onData = (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf('\n');
+      if (idx >= 0) {
+        cleanup();
+        resolve(buf.slice(0, idx));
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      reject(new Error(`ended before ${label} line`));
+    };
+    const onError = (err) => {
+      cleanup();
+      reject(err);
+    };
+    const cleanup = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', onError);
+    };
+    stream.on('data', onData);
+    stream.once('end', onEnd);
+    stream.once('error', onError);
+  });
+}
+
+// Patches child_process.spawn (and syncs ESM bindings) to record requested
+// stdio, kill calls, and real OS exit/close events. With extraFds: true,
+// appends fd 3 (ready) and fd 4 (gate) pipes while preserving fds 0, 1, and 2.
+function controlSpawn(t, { extraFds = false } = {}) {
+  const origSpawn = cp.spawn;
+  const spawned = [];
+  cp.spawn = function controlledSpawn(command, args, options) {
+    const requestedOptions = { ...(options ?? {}) };
+    const spawnOptions = extraFds
+      ? {
+          ...requestedOptions,
+          stdio: [
+            requestedOptions.stdio?.[0] ?? 'pipe',
+            requestedOptions.stdio?.[1] ?? 'ignore',
+            requestedOptions.stdio?.[2] ?? 'ignore',
+            'pipe',
+            'pipe',
+          ],
+        }
+      : requestedOptions;
+    const child = origSpawn.call(this, command, args, spawnOptions);
+    const kills = [];
+    const origKill = child.kill.bind(child);
+    child.kill = (sig) => {
+      kills.push(sig ?? 'SIGTERM');
+      return origKill(sig);
+    };
+    const exited = new Promise((resolve) => {
+      child.once('exit', (code, signal) => resolve({ code, signal }));
+      child.once('error', () => resolve({ code: null, signal: null }));
+    });
+    const closed = new Promise((resolve) => {
+      child.once('close', (code, signal) => resolve({ code, signal }));
+      child.once('error', () => resolve({ code: null, signal: null }));
+    });
+    const entry = { command, args: [...(args ?? [])], requestedOptions, child, kills, exited, closed };
+    spawned.push(entry);
+    return child;
+  };
+  syncBuiltinESMExports();
+  t.after(async () => {
+    cp.spawn = origSpawn;
+    syncBuiltinESMExports();
+    for (const entry of spawned) {
+      if (entry.child.exitCode === null && entry.child.signalCode === null) {
+        try {
+          entry.child.kill('SIGKILL');
+        } catch {
+          // already gone
+        }
+        await entry.exited;
+      }
+      entry.child.stdio?.[3]?.destroy();
+      entry.child.stdio?.[4]?.destroy();
+    }
+  });
+  return spawned;
+}
 
 test('linux: xclip -selection clipboard gets the value on its standard input, and the promise resolves', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { file, env } = stubs(t, 'xclip', (f) => [`printf '%s\\n' "$@" > '${f('args')}'`, `/bin/cat > '${f('out')}'`]);
+  const { file, env } = stubs(t, 'xclip', [
+    'printf \'%s\\n\' "$@" > "$TEST_ARGS_FILE"',
+    '/bin/cat > "$TEST_OUT_FILE"',
+  ]);
   const value = 'OWNCODEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-  await systemCopy(value, { platform: 'linux', env });
+  await systemCopy(value, { platform: 'linux', env: { ...env, TEST_ARGS_FILE: file('args'), TEST_OUT_FILE: file('out') } });
   assert.equal(fs.readFileSync(file('out'), 'utf8'), value);
   assert.deepEqual(fs.readFileSync(file('args'), 'utf8').split('\n').filter(Boolean), ['-selection', 'clipboard']);
 });
 
 test('darwin: pbcopy gets the value on its standard input, and the promise resolves', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { file, env } = stubs(t, 'pbcopy', (f) => [`/bin/cat > '${f('out')}'`]);
-  await systemCopy('a friend code', { platform: 'darwin', env });
+  const { file, env } = stubs(t, 'pbcopy', ['/bin/cat > "$TEST_OUT_FILE"']);
+  await systemCopy('a friend code', { platform: 'darwin', env: { ...env, TEST_OUT_FILE: file('out') } });
   assert.equal(fs.readFileSync(file('out'), 'utf8'), 'a friend code');
 });
 
 test('a helper that the command leaves behind, holding standard output and error open, is not waited for', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { s, file, env } = stubs(t, 'xclip', (f) => [
-    `/bin/cat > '${f('out')}'`,
-    '/bin/sleep 10 &',
-    `echo $! > '${f('pid')}'`,
+  const { s, clock, file, env } = stubs(t, 'xclip', [
+    '/bin/cat > "$TEST_OUT_FILE"',
+    '/bin/cat <&4 >/dev/null &',
+    'printf \'%s\\n\' "$!" >&3',
     'exit 0',
   ]);
+  const spawned = controlSpawn(t, { extraFds: true });
+  let helperPid = null;
   s.onCleanup(() => {
-    if (fs.existsSync(file('pid'))) killQuietly(readPid(file('pid')));
+    if (helperPid) killQuietly(helperPid);
   });
-  const started = Date.now();
-  await systemCopy('the code', { platform: 'linux', env, timeoutMs: 5000 });
-  const took = Date.now() - started;
-  assert.ok(took < 2000, `resolved in ${took} ms, not after the helper`);
+
+  let settled = false;
+  let resolved = false;
+  const copy = systemCopy('the code', {
+    platform: 'linux',
+    env: { ...env, TEST_OUT_FILE: file('out') },
+    timeoutMs: 5000,
+  }).then(
+    () => {
+      settled = true;
+      resolved = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+
+  assert.equal(spawned.length, 1, 'spawn was called once');
+  const entry = spawned[0];
+  assert.equal(entry.requestedOptions.stdio[1], 'ignore', 'stdout is ignored so helper cannot hold it');
+  assert.equal(entry.requestedOptions.stdio[2], 'ignore', 'stderr is ignored so helper cannot hold it');
+
+  helperPid = Number((await readLine(entry.child.stdio[3], 'helper pid')).trim());
+  assert.ok(helperPid > 0, 'set-up: background helper started');
+  await entry.exited;
+  await clock.runDue();
+
+  assert.equal(settled, true, 'settled right after command exited without waiting for the helper');
+  assert.equal(resolved, true, 'resolved successfully');
+  assert.equal(alive(helperPid), true, 'set-up: helper is still running when systemCopy settled');
+  await copy;
   assert.equal(fs.readFileSync(file('out'), 'utf8'), 'the code');
+  killQuietly(helperPid);
 });
 
 test('a command that exits 1 rejects', T, async (t) => {
@@ -98,7 +226,8 @@ test('a command that exits 1 rejects', T, async (t) => {
 
 test('a command that exits 0 before it read a large value settles, with no unhandled error', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { env } = stubs(t, 'xclip', ['exit 0']);
+  const { clock, env } = stubs(t, 'xclip', ['exit 0']);
+  const spawned = controlSpawn(t);
   const unhandled = [];
   const onError = (error) => unhandled.push(error);
   process.on('uncaughtException', onError);
@@ -114,7 +243,10 @@ test('a command that exits 0 before it read a large value settles, with no unhan
     () => { settled = true; },
   );
   assert.equal(settled, true, 'the promise settled');
-  await delay(300); // a late error of the standard input stream would show here
+  assert.equal(spawned.length, 1);
+  await spawned[0].closed;
+  await clock.runDue();
+  await clock.advance(300); // full original window for any late stdin stream error
   assert.deepEqual(unhandled.map(String), []);
 });
 
@@ -127,19 +259,43 @@ test('no such command on PATH rejects', T, async (t) => {
 
 test('a command that has not exited within timeoutMs rejects soon after, and is killed', T, async (t) => {
   const systemCopy = await systemCopyOf();
-  const { s, file, env } = stubs(t, 'xclip', (f) => [`echo $$ > '${f('pid')}'`, 'exec /bin/sleep 10']);
+  const { s, clock, env } = stubs(t, 'xclip', [
+    'printf \'%s\\n\' "$$" >&3',
+    'exec /bin/cat <&4 >/dev/null',
+  ]);
+  const spawned = controlSpawn(t, { extraFds: true });
+  let pid = null;
   s.onCleanup(() => {
-    if (fs.existsSync(file('pid'))) killQuietly(readPid(file('pid')));
+    if (pid) killQuietly(pid);
   });
-  const started = Date.now();
-  await assert.rejects(systemCopy('the code', { platform: 'linux', env, timeoutMs: 300 }));
-  const took = Date.now() - started;
-  assert.ok(took < 1500, `rejected in ${took} ms`);
-  const pid = readPid(file('pid'));
-  let gone = false;
-  for (let i = 0; i < 20 && !gone; i += 1) {
-    gone = !alive(pid);
-    if (!gone) await delay(50);
-  }
-  assert.equal(gone, true, 'the command was killed');
+
+  let settled = false;
+  let rejected = false;
+  const copy = systemCopy('the code', { platform: 'linux', env, timeoutMs: 300 }).then(
+    () => { settled = true; },
+    () => {
+      settled = true;
+      rejected = true;
+    },
+  );
+
+  assert.equal(spawned.length, 1, 'spawn was called once');
+  const entry = spawned[0];
+  pid = Number((await readLine(entry.child.stdio[3], 'child pid')).trim());
+  assert.ok(pid > 0, 'set-up: command started');
+  assert.equal(alive(pid), true, 'set-up: command is alive before timeout');
+  assert.equal(settled, false, 'pending at t = 0');
+
+  await clock.advance(299);
+  assert.equal(settled, false, 'still pending at timeoutMs - 1 (299 ms)');
+  assert.equal(alive(pid), true, 'still alive at timeoutMs - 1 (299 ms)');
+
+  await clock.advance(1);
+  assert.equal(settled, true, 'settled right at timeoutMs (300 ms)');
+  assert.equal(rejected, true, 'rejected at timeoutMs');
+  assert.deepEqual(entry.kills, ['SIGKILL'], 'command was killed with SIGKILL');
+  const exit = await entry.exited;
+  assert.equal(exit.signal, 'SIGKILL', 'kernel reported SIGKILL exit');
+  assert.equal(alive(pid), false, 'the command was killed');
+  await copy;
 });

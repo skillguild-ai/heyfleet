@@ -38,7 +38,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KQ_ID, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+import { KQ_ID, OWN_S, fakeOrcaBin, listTree } from './helpers.js';
 
 const TEST_LIMIT_MS = 30_000;
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: TEST_LIMIT_MS };
@@ -51,20 +51,139 @@ const REFUSED = (code = 'runtime_error') => JSON.stringify({ ok: false, error: {
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
 
+// Runs the real /bin/sh -c command like helpers terminals, and exposes the
+// child's exit event so eventClock wakes deliverMail on shell completion
+// rather than elapsed real time (2027-01-01).
+function eventTerminals(t, { noId = false } = {}) {
+  const opened = [];
+  const closed = [];
+  const procs = new Map();
+  let latestExit = null;
+  let n = 0;
+  const killGroup = async (proc) => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+      await proc.exited;
+    }
+  };
+  const cleanup = async () => {
+    for (const proc of procs.values()) await killGroup(proc);
+  };
+  if (typeof t.onCleanup === 'function') t.onCleanup(cleanup);
+  else t.after(cleanup);
+  return {
+    opened,
+    closed,
+    latestExit: () => latestExit,
+    async openTerminal({ path: cwd, title, command } = {}) {
+      n += 1;
+      const terminalId = `term-${n}`;
+      opened.push({ terminalId, path: cwd, title, command });
+      const proc = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        env: { PATH: '/usr/bin:/bin', HOME: cwd },
+        detached: true,
+        stdio: 'ignore',
+      });
+      const exit = { done: false, woke: false, promise: null };
+      exit.promise = new Promise((resolve) => {
+        const finish = () => {
+          exit.done = true;
+          resolve();
+        };
+        proc.once('exit', finish);
+        proc.once('error', finish);
+      });
+      proc.exited = exit.promise;
+      latestExit = exit;
+      procs.set(terminalId, proc);
+      if (noId === 'missing') return {};
+      if (noId) return { terminalId: null };
+      return { terminalId };
+    },
+    async closeTerminal(terminalId) {
+      closed.push(terminalId);
+      const proc = procs.get(terminalId);
+      if (proc) await killGroup(proc);
+    },
+  };
+}
+
+// Event-driven clock for tests that run the real shell command without testing
+// a deadline: now() never reads Date.now(), deadline races (ref: false) wait
+// only for signal abort, and poll sleeps wake on child exit (2027-01-01).
+function eventClock(waitForExit) {
+  let time = 0;
+  const abortError = (signal) =>
+    signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  const sleep = (ms, { signal, ref } = {}) =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortError(signal));
+        return;
+      }
+      if (!(ms > 0)) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(abortError(signal));
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (ref === false) return;
+      const exit = waitForExit();
+      if (!exit) {
+        setImmediate(() => {
+          time += ms;
+          done();
+        });
+        return;
+      }
+      if (!exit.done) {
+        exit.promise.then(() => {
+          exit.woke = true;
+          done();
+        });
+        return;
+      }
+      setImmediate(() => {
+        if (exit.woke) time += ms;
+        exit.woke = true;
+        done();
+      });
+    });
+  return { now: () => time, sleep };
+}
+
 function world(t, orcaOptions = {}, termOptions = {}) {
   // Before scratch: clean-ups run in this order, and a fake orca that still
   // starts (no terminal id) writes in the folder that scratch removes.
-  const term = terminals(t, termOptions);
+  const term = eventTerminals(t, termOptions);
   const s = scratch(t, 'orca-deliver2-');
   const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
+  const clock = eventClock(term.latestExit);
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin, botId: KQ_ID, chatId: null, text: TEXT, path: botFolder, dir,
-      openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: NO_DEADLINE_MS, pollMs: 20, ...opts,
+      openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: NO_DEADLINE_MS, pollMs: 20,
+      now: clock.now, sleep: clock.sleep, ...opts,
     });
   return { s, botFolder, dir, fake, term, send };
 }
