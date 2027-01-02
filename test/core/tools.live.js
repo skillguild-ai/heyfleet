@@ -30,6 +30,8 @@
 // openspec/specs/secure-messages/spec.md "The sending Google account is logged"
 // (robot account: verified by Google). Empty pulls prove nothing, so each step waits
 // for the thing itself.
+// Real-time waits here are intentional (2027-01-02): this live test exercises
+// real Google Pub/Sub and network round trips under `npm run test:live`.
 //
 // Chat identities. Spec identity-and-friends "A chat's
 // identity, set once with whoami" ("Persistent chat sets its identity");

@@ -13,6 +13,8 @@
 // cards"; docs/design.md: the directory topic keeps 31 days, a newcomer's
 // subscription seeks back 31 days, and empty pulls prove nothing, so the test
 // waits for the expected card itself.
+// Real-time waits here are intentional (2027-01-02): this live test exercises
+// real Google Pub/Sub and network round trips under `npm run test:live`.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';

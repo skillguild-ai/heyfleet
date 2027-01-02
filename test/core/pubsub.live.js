@@ -9,6 +9,8 @@
 // message. Assertions near a token, a message body or a batch use assert.ok
 // with fixed text, as account-proof.live.js does, so a failure prints no body.
 // Measurements are reported with t.diagnostic, numbers only.
+// Real-time waits here are intentional (2027-01-02): this live test exercises
+// real Google Pub/Sub and network round trips under `npm run test:live`.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';

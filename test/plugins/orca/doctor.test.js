@@ -7,17 +7,82 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import util from 'node:util';
 import { setup, doctor } from '../../../core/setup.js';
 import { SKIP, world } from '../../core/helpers/setup-fakes.js';
 import { assertNoCliOrder, PLAIN_SETUP_RETRY } from '../../core/helpers/cli-diagnostics.js';
 
 const check = (h, name) => h.checks.find((c) => c.name === name);
 
+// Wraps world(t) so `<fakeNode> --version` answers in this process with no
+// child, so no deadline decides the result (2027-01-02). Reuses one wrapper
+// and version map per test `t` so repeated calls on the same `t` restore
+// childProcess.execFile (with its promisify.custom) cleanly on t.after.
+const fakeNodeVersionsByTest = new WeakMap();
+
+function fakeNodeWorld(t) {
+  const w = world(t);
+  let versions = fakeNodeVersionsByTest.get(t);
+  if (!versions) {
+    versions = new Map();
+    fakeNodeVersionsByTest.set(t, versions);
+    const realExecFile = childProcess.execFile;
+    const realCustom = realExecFile[util.promisify.custom];
+    const lookup = (file, args, options) => {
+      if (typeof file !== 'string' || !Array.isArray(args) || args.length !== 1 || args[0] !== '--version') return undefined;
+      const base = options && typeof options === 'object' && typeof options.cwd === 'string' ? options.cwd : process.cwd();
+      return versions.get(path.resolve(base, file));
+    };
+    function wrappedExecFile(file, args, options, callback) {
+      if (typeof args === 'function') return realExecFile.call(this, file, args);
+      const cb = typeof options === 'function' ? options : callback;
+      const opts = typeof options === 'function' ? undefined : options;
+      const version = lookup(file, args, opts);
+      if (version !== undefined && typeof cb === 'function') {
+        process.nextTick(cb, null, `${version}\n`, '');
+        return undefined;
+      }
+      return typeof options === 'function'
+        ? realExecFile.call(this, file, args, options)
+        : realExecFile.call(this, file, args, options, callback);
+    }
+    if (typeof realCustom === 'function') {
+      wrappedExecFile[util.promisify.custom] = function (file, args, options) {
+        const version = lookup(file, args, options);
+        if (version !== undefined) {
+          return new Promise((resolve) => {
+            process.nextTick(resolve, { stdout: `${version}\n`, stderr: '' });
+          });
+        }
+        return realCustom.call(this, file, args, options);
+      };
+    }
+    childProcess.execFile = wrappedExecFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      versions.clear();
+      fakeNodeVersionsByTest.delete(t);
+      childProcess.execFile = realExecFile;
+      syncBuiltinESMExports();
+    });
+  }
+  return {
+    ...w,
+    fakeNode(name, version) {
+      const folder = w.fakeNode(name, version);
+      versions.set(path.resolve(folder, 'node'), version);
+      return folder;
+    },
+  };
+}
+
 // A healthy orca setup; `change` then alters it before doctor runs.
 async function orcaDoctor(t, change = () => {}) {
-  const w = world(t);
+  const w = fakeNodeWorld(t);
   const n26 = w.fakeNode('node26', 'v26.1.0');
   const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
   const r = await setup({ harness: 'orca', ...w.deps({ env }) });

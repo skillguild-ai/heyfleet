@@ -54,12 +54,13 @@
 // that only the test moves (fixtures/held-clock.js), and the setup cases run
 // their commands with no deadline.
 
-import { test, describe, before, after, mock } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import util from 'node:util';
 import { topicsReader, MESSAGES_TOPIC, DIRECTORY_TOPIC } from '../../core/pubsub.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { createTools } from '../../core/tools.js';
@@ -869,18 +870,69 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
   // A child that hangs is then stopped by its case's safety bound (T), and killed
   // when the cases are done, or it would keep the run from ending.
   const children = new Set();
-  before(() => {
-    const { execFile } = childProcess;
-    mock.method(childProcess, 'execFile', (file, args, options, callback) => {
-      const child = execFile(file, args, { ...options, timeout: 0 }, callback);
+  const nodeVersions = new Map();
+  let realExecFile = null;
+  const track = (child) => {
+    if (child && typeof child.once === 'function') {
       children.add(child);
       child.once('exit', () => children.delete(child));
-      return child;
-    });
+    }
+    return child;
+  };
+  const trackPromise = (promise) => {
+    track(promise?.child);
+    return promise;
+  };
+  const lookupNodeVersion = (file, args, options) => {
+    if (typeof file !== 'string' || !Array.isArray(args) || args.length !== 1 || args[0] !== '--version') return undefined;
+    const base = options && typeof options === 'object' && typeof options.cwd === 'string' ? options.cwd : process.cwd();
+    return nodeVersions.get(path.resolve(base, file));
+  };
+  before(() => {
+    realExecFile = childProcess.execFile;
+    const realCustom = realExecFile[util.promisify.custom];
+    function wrappedExecFile(file, args, options, callback) {
+      if (typeof args === 'function') {
+        return track(realExecFile.call(this, file, [], { timeout: 0 }, args));
+      }
+      if (typeof options === 'function') {
+        if (Array.isArray(args)) {
+          const version = lookupNodeVersion(file, args, undefined);
+          if (version !== undefined) {
+            process.nextTick(options, null, `${version}\n`, '');
+            return undefined;
+          }
+          return track(realExecFile.call(this, file, args, { timeout: 0 }, options));
+        }
+        return track(realExecFile.call(this, file, [], { ...args, timeout: 0 }, options));
+      }
+      const version = lookupNodeVersion(file, args, options);
+      if (version !== undefined && typeof callback === 'function') {
+        process.nextTick(callback, null, `${version}\n`, '');
+        return undefined;
+      }
+      return track(realExecFile.call(this, file, args, { ...options, timeout: 0 }, callback));
+    }
+    if (typeof realCustom === 'function') {
+      wrappedExecFile[util.promisify.custom] = function (file, args, options) {
+        if (Array.isArray(args)) {
+          const version = lookupNodeVersion(file, args, options);
+          if (version !== undefined) {
+            return new Promise((resolve) => {
+              process.nextTick(resolve, { stdout: `${version}\n`, stderr: '' });
+            });
+          }
+          return trackPromise(realCustom.call(this, file, args, { ...options, timeout: 0 }));
+        }
+        return trackPromise(realCustom.call(this, file, [], { ...args, timeout: 0 }));
+      };
+    }
+    childProcess.execFile = wrappedExecFile;
     syncBuiltinESMExports();
   });
   after(() => {
-    mock.restoreAll();
+    if (realExecFile) childProcess.execFile = realExecFile;
+    nodeVersions.clear();
     syncBuiltinESMExports();
     for (const child of children) child.kill('SIGKILL');
   });
@@ -956,6 +1008,9 @@ describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
       await t.test(`app name for harness=${harness} (${app})`, T, async (st) => {
         const w = world(st);
         const node26 = w.fakeNode('node26', 'v26.11.1');
+        const node26File = path.resolve(node26, 'node');
+        nodeVersions.set(node26File, 'v26.11.1');
+        st.after(() => nodeVersions.delete(node26File));
         const envWithNode = { ...w.env, PATH: `${w.bin}:${node26}` };
         const first = await setup({ harness, ...w.deps({ env: envWithNode }) });
         assert.equal(first.ok, true, JSON.stringify(first.problems));
