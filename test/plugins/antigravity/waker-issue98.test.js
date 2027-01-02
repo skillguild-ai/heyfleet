@@ -22,11 +22,20 @@
 // timeout or killSignal fails on an assertion, not by hanging. On the default
 // run, the test gives the sender an execFile whose promisify.custom records the
 // options and starts the real child through Node's promisified execFile; one
-// case gives nothing at all, so Node's own execFile still runs. In every
+// case gives nothing at all, so Node's own execFile still runs, and the test
+// sees its child on Node's 'child_process' diagnostics channel. In every
 // real-child case, setTimeout and setInterval are held on a mocked clock (it
-// does not reach execFile's own timeout timer), and the sender must have
-// settled one setImmediate turn after the child's 'close' event: a delay added
-// after the child finished never ends, and fails that assertion.
+// does not reach execFile's own timeout timer), the sender must start its
+// child within a few event-loop turns, and it must have settled one
+// setImmediate turn after the child's 'close' event: a delay added before the
+// child starts or after it finished never ends, and fails an assertion.
+//
+// Every other case holds setTimeout and setInterval too, before any lease
+// exists, and what it gives the waker ends in promise steps alone (stand-ins
+// and the synchronous store): each round and answer must settle within a few
+// event-loop turns with no tick, and a send that the test holds must be
+// reached within a few turns. One that does not is an assertion, not a hang
+// (2027-01-01).
 //
 // The intruder Lease reads its clock from the stored heartbeat
 // (heartbeat + 1), so it takes over on its first try with no wait for the
@@ -42,6 +51,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import dc from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -173,26 +183,74 @@ function killLeft(children) {
   }
 }
 
+// The children that Node's own execFile makes from now on, seen on the
+// 'child_process' diagnostics channel, on which Node publishes each new child
+// process. A run with no injection at all then still gives the test its child
+// and the child's 'close' (2027-01-01).
+function childrenOfExecFile(t) {
+  const rec = childRecord();
+  const onChild = ({ process: child }) => {
+    rec.children.push(child);
+    child.once('close', () => rec.markClosed());
+  };
+  dc.subscribe('child_process', onChild);
+  t.after(() => {
+    dc.unsubscribe('child_process', onChild);
+    killLeft(rec.children);
+  });
+  return rec;
+}
+
 // setTimeout and setInterval on a clock that never moves; setImmediate stays real.
-// A delay that the sender adds after the child has finished then never ends.
+// A delay that the sender or a round adds then never ends. A case holds them
+// before anything takes a lease: a Lease starts its renewal timer when it is
+// taken, and that timer must be made and cleared on the same clock, or a real
+// one outlives the case (2027-01-01).
 const holdTimers = (t) => t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
 
+// The real setImmediate, kept before any test holds the timers.
+const realSetImmediate = setImmediate;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+const TURNS = 10;
+
+// Waits for done() over at most `turns` event-loop turns, with no tick of the
+// held clock. One that does not come is an assertion, not a hang (2027-01-01).
+async function turnsUntil(done, what, turns = TURNS) {
+  for (let i = 0; i < turns && !done(); i += 1) await turn();
+  assert.ok(done(), `${what}: not within ${turns} event-loop turns, with the clock held`);
+}
+
+// The result of `promise` (a wakeDue round or an answer), which must settle
+// within a few event-loop turns with no tick of the held clock (2027-01-01).
+async function settles(promise, what, turns = TURNS) {
+  let settled = false;
+  const mark = () => { settled = true; };
+  const result = Promise.resolve(promise);
+  result.then(mark, mark);
+  await turnsUntil(() => settled, `${what} settles`, turns);
+  return result;
+}
+
 // Asserts that `promise` (the sender's answer, or a wakeDue round) has settled
-// one setImmediate turn after the child's 'close' event. The sender's own steps
-// after that event are promise steps only (execFile's close handler resolves
+// one setImmediate turn after the child's 'close' event. The child starts in
+// the sender's first step, so a sender that puts it off on the held clock never
+// starts it: an assertion after a few turns, not a hang. The sender's own steps
+// after the 'close' are promise steps only (execFile's close handler resolves
 // its promise, the sender maps the result), and all promise steps run before
 // the next setImmediate turn. A delay on the held clock does not.
 async function assertSettlesOnClose(rec, promise, what) {
   let settled = false;
   const mark = () => { settled = true; };
   promise.then(mark, mark);
+  await turnsUntil(() => rec.children.length > 0 || rec.error !== null || settled, `${what} starts its child`);
   await Promise.race([rec.closed, promise.catch(() => {})]);
   if (rec.error) throw rec.error;
-  await new Promise(setImmediate);
+  await turn();
   assert.equal(settled, true, `${what} settles once the child has closed, with no further delay`);
 }
 
 function world(t, prefix = 'issue98-wake-') {
+  holdTimers(t);
   const s = scratch(t, prefix);
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home);
@@ -271,6 +329,9 @@ function assertOneLine(lines, secrets = []) {
   }
 }
 
+// A sendMessage whose call number pauseOnCall waits until the test releases or
+// fails it. reached() says that call has begun: a round that never reaches it
+// is seen by turnsUntil, not awaited forever (2027-01-01).
 function pausedSend({ pauseOnCall = 1, later = true } = {}) {
   const calls = [];
   let resolveGate;
@@ -279,20 +340,15 @@ function pausedSend({ pauseOnCall = 1, later = true } = {}) {
     resolveGate = resolve;
     rejectGate = reject;
   });
-  let entered;
-  const started = new Promise((resolve) => { entered = resolve; });
   const sendMessage = async (chat, message) => {
     calls.push([chat, message]);
-    if (calls.length === pauseOnCall) {
-      entered();
-      return gate;
-    }
+    if (calls.length === pauseOnCall) return gate;
     return later;
   };
   return {
     calls,
     sendMessage,
-    started,
+    reached: () => calls.length >= pauseOnCall,
     release: (answer = true) => resolveGate(answer),
     fail: (error = new Error('send failed')) => rejectGate(error),
   };
@@ -300,8 +356,10 @@ function pausedSend({ pauseOnCall = 1, later = true } = {}) {
 
 // ============================================================ SIGKILL on timeout
 
-test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) to run and maps outcomes', async () => {
+test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) to run and maps outcomes', async (t) => {
   const { agentapiSender } = await loadWaker();
+  holdTimers(t);
+  const answer = (promise) => settles(promise, 'the answer');
   const runs = [];
   const run = async (...args) => {
     runs.push(args);
@@ -309,7 +367,7 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
   };
   const msg = 'heyfleet: 1 unread for kq. Check inbox; "quoted" $HOME';
   const send = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 2345 });
-  assert.equal(await send('conv-99', msg), true);
+  assert.equal(await answer(send('conv-99', msg)), true);
   assert.equal(runs.length, 1);
   const [file, argv, opts] = runs[0];
   assert.equal(file, FAKE_EXE);
@@ -321,7 +379,7 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
   // Default timeout also passes killSignal: 'SIGKILL' and shell: false.
   const defaultRuns = [];
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: async (...a) => { defaultRuns.push(a); return {}; } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: async (...a) => { defaultRuns.push(a); return {}; } })('conv-1', 'm')),
     true,
   );
   assert.equal(defaultRuns[0][2].timeout, 15000);
@@ -331,27 +389,27 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
   // Outcome mapping contrasts.
   const err = (props) => Object.assign(new Error('Command failed'), props);
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ killed: true, signal: 'SIGKILL', code: null }); } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ killed: true, signal: 'SIGKILL', code: null }); } })('conv-1', 'm')),
     'unknown',
     'killed with SIGKILL -> unknown',
   );
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ killed: false, signal: 'SIGKILL', code: null }); } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ killed: false, signal: 'SIGKILL', code: null }); } })('conv-1', 'm')),
     'unknown',
     'signal termination without confirmed exit -> unknown',
   );
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ code: 1, killed: false, signal: null }); } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ code: 1, killed: false, signal: null }); } })('conv-1', 'm')),
     false,
     'non-zero exit -> false',
   );
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ code: 'ENOENT' }); } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: async () => { throw err({ code: 'ENOENT' }); } })('conv-1', 'm')),
     false,
     'spawn error -> false',
   );
   assert.equal(
-    await agentapiSender({ exe: FAKE_EXE, run: () => { throw new Error('boom'); } })('conv-1', 'm'),
+    await answer(agentapiSender({ exe: FAKE_EXE, run: () => { throw new Error('boom'); } })('conv-1', 'm')),
     false,
     'sync throw -> false',
   );
@@ -360,7 +418,7 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
   let ran = false;
   for (const badExe of [null, undefined, '', 'antigravity', './agentapi']) {
     assert.equal(
-      await agentapiSender({ exe: badExe, run: async () => { ran = true; return {}; } })('conv-1', 'm'),
+      await answer(agentapiSender({ exe: badExe, run: async () => { ran = true; return {}; } })('conv-1', 'm')),
       false,
       `rejects exe ${String(badExe)}`,
     );
@@ -423,8 +481,9 @@ test('agentapiSender with its default run (real executable script in scratch) pa
       '',
     ].join('\n'),
   );
-  const shQuote = (str) => `'${str.replace(/'/g, "'\\''")}'`;
-  fs.writeFileSync(exe, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(childScript)} "$@"\n`);
+  // Static, like the child code: the two paths come in through the environment,
+  // so no value becomes part of the script (2027-01-01).
+  fs.writeFileSync(exe, '#!/bin/sh\nexec "$STAND_IN_NODE" "$STAND_IN_SCRIPT" "$@"\n');
   fs.chmodSync(exe, 0o755);
 
   const pidFiles = [];
@@ -445,7 +504,15 @@ test('agentapiSender with its default run (real executable script in scratch) pa
       readyFile: path.join(s.dir, `${name}.ready`),
     };
     pidFiles.push(files.pidFile);
-    const env = { ...process.env, PID_FILE: files.pidFile, ARGS_FILE: files.argsFile, READY_FILE: files.readyFile, MODE: mode };
+    const env = {
+      ...process.env,
+      STAND_IN_NODE: process.execPath,
+      STAND_IN_SCRIPT: childScript,
+      PID_FILE: files.pidFile,
+      ARGS_FILE: files.argsFile,
+      READY_FILE: files.readyFile,
+      MODE: mode,
+    };
     return { ...files, env };
   };
   const readArgs = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -482,11 +549,12 @@ test('agentapiSender with its default run (real executable script in scratch) pa
     assert.deepEqual(readArgs(f.argsFile), argv('conv-ok'));
   });
 
-  await t.test('no timeoutMs given: the default run gets timeout 15000 and SIGKILL', async () => {
+  await t.test('no timeoutMs given: the default run gets timeout 15000 and SIGKILL', async (st) => {
     const f = runFiles('default-timeout', 'ok');
     // Starts no child: a real 15 s timeout must not decide anything here.
     const rec = execRecorder({ timeoutMs: 15000, fake: true });
-    const answer = await agentapiSender({ exe, env: f.env, execFile: rec.execFile })('conv-default', msg);
+    holdTimers(st);
+    const answer = await settles(agentapiSender({ exe, env: f.env, execFile: rec.execFile })('conv-default', msg), 'the sender');
     if (rec.error) throw rec.error;
     assert.equal(rec.seen.length, 1, 'the default run called the given execFile, once');
     assert.equal(rec.seen[0][2].timeout, 15000);
@@ -494,9 +562,15 @@ test('agentapiSender with its default run (real executable script in scratch) pa
     assert.equal(answer, true, 'exit 0 resolves true');
   });
 
-  await t.test("no injection at all (Node's own execFile): exits 0 by itself, the answer is true", async () => {
+  await t.test("no injection at all (Node's own execFile): exits 0 by itself, the answer is true", async (st) => {
     const f = runFiles('plain', 'ok');
-    assert.equal(await agentapiSender({ exe, env: f.env, timeoutMs: NEVER_MS })('conv-plain', msg), true);
+    const rec = childrenOfExecFile(st);
+    holdTimers(st);
+    const pending = agentapiSender({ exe, env: f.env, timeoutMs: NEVER_MS })('conv-plain', msg);
+    await assertSettlesOnClose(rec, pending, 'the sender');
+    assert.equal(await pending, true);
+    assert.equal(rec.children.length, 1, "Node's own execFile started one child");
+    assert.equal(rec.children[0].exitCode, 0, 'contrast: the child exited 0 by itself');
     assert.deepEqual(readArgs(f.argsFile), argv('conv-plain'));
   });
 });
@@ -515,7 +589,7 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const sendMessage = agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs: 1 });
   const logged = logRecorder();
-  holdTimers(t);
+  // world() has held the timers since before the seed lease was taken.
   const round = wakeDue(w.store, {
     lease: w.ctx.lease,
     checkChat: check.checkChat,
@@ -545,7 +619,7 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   // Does not retry on a subsequent wakeDue round.
   const send2 = sendRecorder(true);
   assert.deepEqual(
-    await wakeDue(w.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send2.sendMessage, now: NOW + 300, log: () => {} }),
+    await settles(wakeDue(w.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send2.sendMessage, now: NOW + 300, log: () => {} }), 'the next round'),
     [],
   );
   assert.deepEqual(send2.calls, []);
@@ -578,7 +652,7 @@ async function lossInFlight(t, settle, { reacquire = false } = {}) {
     now: NOW,
     log: logged.log,
   });
-  await q.started;
+  await turnsUntil(q.reached, 'set-up: the round reaches its first send');
   const first = q.calls[0][0];
   const second = first === 'conv-a' ? 'conv-z' : 'conv-a';
   const generation = lease.generation;
@@ -599,7 +673,7 @@ async function lossInFlight(t, settle, { reacquire = false } = {}) {
   if (settle.kind === 'reject') q.fail(settle.error);
   else q.release(settle.value);
 
-  const result = await round;
+  const result = await settles(round, 'the round after its send');
   assertOneLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
   assert.match(logged.lines[0], LEASE_LOST_RE, `single log line must mention lost lease: ${logged.lines[0]}`);
   assert.ok(Array.isArray(result), 'resolves with an array');
@@ -627,13 +701,13 @@ test('lease lost while sendMessage is in flight and send fails (false): logs one
   // The new lease holder wakes the unprocessed second chat and does not re-wake the first.
   const check2 = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send2 = sendRecorder(true);
-  const taken = await wakeDue(other, {
+  const taken = await settles(wakeDue(other, {
     lease: intruder,
     checkChat: check2.checkChat,
     sendMessage: send2.sendMessage,
     now: NOW + 1000,
     log: () => {},
-  });
+  }), "the new holder's round");
   assert.deepEqual(taken, [{ name: nameOf[second], chat: second, ok: true }]);
   assert.deepEqual(check2.calls, [second]);
   assert.deepEqual(send2.calls.map(([chat]) => chat), [second]);
@@ -673,13 +747,13 @@ test('lease lost while sendMessage is in flight and send succeeds (true), times 
       throw new Error('sync boom');
     };
 
-    const result = await wakeDue(w.store, {
+    const result = await settles(wakeDue(w.store, {
       lease: w.ctx.lease,
       checkChat: check.checkChat,
       sendMessage,
       now: NOW,
       log: logged.log,
-    });
+    }), 'the round');
     assert.ok(before, 'set-up: takeover occurred during sendMessage');
     const first = sent[0][0];
     const second = first === 'conv-a' ? 'conv-z' : 'conv-a';
@@ -725,7 +799,7 @@ test('lease lost mid-round after an earlier chat succeeded: returns only the com
     now: NOW,
     log: logged.log,
   });
-  await q.started;
+  await turnsUntil(q.reached, 'set-up: the round reaches its second send');
   const completed = q.calls[0][0];
   const interrupted = q.calls[1][0];
   const untouched = allChats.find((c) => c !== completed && c !== interrupted);
@@ -734,7 +808,7 @@ test('lease lost mid-round after an earlier chat succeeded: returns only the com
   const before = snapshot(w.store);
   q.release(true);
 
-  const result = await round;
+  const result = await settles(round, 'the round after its second send');
   assert.deepEqual(result, [{ name: nameOf[completed], chat: completed, ok: true }]);
   assert.deepEqual(check.calls, [completed, interrupted], 'third chat was never checked');
   assert.deepEqual(q.calls.map(([c]) => c), [completed, interrupted], 'third chat was never sent');
@@ -758,13 +832,13 @@ test('lease lost and re-acquired by the same Lease object (new generation) while
         // Contrast: the same Lease object (now holding the new generation) can wake the remaining chat in a new round.
         const check2 = checkRecorder({ status: 'open', runState: 'IDLE' });
         const send2 = sendRecorder(true);
-        const nextRound = await wakeDue(w.store, {
+        const nextRound = await settles(wakeDue(w.store, {
           lease: w.ctx.lease,
           checkChat: check2.checkChat,
           sendMessage: send2.sendMessage,
           now: NOW + 1000,
           log: () => {},
-        });
+        }), 'the next round');
         assert.deepEqual(nextRound, [{ name: nameOf[second], chat: second, ok: true }]);
         assert.deepEqual(check2.calls, [second]);
         assert.deepEqual(send2.calls.map(([c]) => c), [second]);
@@ -819,13 +893,13 @@ test('lease lost after claim commit and before sendMessage (taken over or re-acq
       const check = checkRecorder({ status: 'open', runState: 'IDLE' });
       const send = sendRecorder(true);
       const logged = logRecorder();
-      const result = await wakeDue(w.store, {
+      const result = await settles(wakeDue(w.store, {
         lease,
         checkChat: check.checkChat,
         sendMessage: send.sendMessage,
         now: NOW,
         log: logged.log,
-      });
+      }), 'the round');
 
       assert.ok(after, 'set-up: claim commit went through');
       assert.deepEqual(send.calls, [], 'sendMessage must not be called after lease loss');
@@ -855,13 +929,13 @@ test('lease lost after claim commit and before sendMessage (taken over or re-acq
       const send2 = sendRecorder(true);
       const nextStore = reacquire ? w.store : other;
       const nextLease = reacquire ? real : intruder;
-      const taken = await wakeDue(nextStore, {
+      const taken = await settles(wakeDue(nextStore, {
         lease: nextLease,
         checkChat: check2.checkChat,
         sendMessage: send2.sendMessage,
         now: NOW + 1000,
         log: () => {},
-      });
+      }), "the current holder's round");
       assert.deepEqual(taken, [{ name: nameOf[second], chat: second, ok: true }]);
       assert.deepEqual(check2.calls, [second]);
       assert.deepEqual(send2.calls.map(([c]) => c), [second]);
@@ -910,13 +984,13 @@ test('lease lost and re-acquired by the same Lease object (new generation) while
 
       const send = sendRecorder(true);
       const logged = logRecorder();
-      const result = await wakeDue(w.store, {
+      const result = await settles(wakeDue(w.store, {
         lease,
         checkChat,
         sendMessage: send.sendMessage,
         now: NOW,
         log: logged.log,
-      });
+      }), 'the round');
 
       assert.ok(before, 'set-up: takeover and re-acquisition happened during checkChat');
       assert.deepEqual(result, [], 'stops the round and resolves []');
@@ -932,13 +1006,13 @@ test('lease lost and re-acquired by the same Lease object (new generation) while
       // Contrast: a fresh wakeDue round on that same Lease (now holding its new generation) wakes both chats.
       const check2 = checkRecorder({ status: 'open', runState: 'IDLE' });
       const send2 = sendRecorder(true);
-      const nextRound = await wakeDue(w.store, {
+      const nextRound = await settles(wakeDue(w.store, {
         lease,
         checkChat: check2.checkChat,
         sendMessage: send2.sendMessage,
         now: NOW + 1000,
         log: () => {},
-      });
+      }), 'a fresh round');
       assert.deepEqual([...nextRound].sort(byChat), [
         { name: 'alpha', chat: 'conv-a', ok: true },
         { name: 'zeta', chat: 'conv-z', ok: true },
@@ -1002,13 +1076,13 @@ test('lease taken over between post-send check and release commit: logs one leas
         },
       });
 
-      const result = await wakeDue(w.store, {
+      const result = await settles(wakeDue(w.store, {
         lease,
         checkChat: check.checkChat,
         sendMessage: q.sendMessage,
         now: NOW,
         log: logged.log,
-      });
+      }), 'the round');
 
       assert.ok(before, 'set-up: the lease was checked after sendMessage settled and before the release commit');
       assert.ok(Array.isArray(result), 'resolves with an array');
@@ -1036,13 +1110,13 @@ test('lease taken over between post-send check and release commit: logs one leas
       // The new holder wakes the unprocessed second chat and not the first.
       const check2 = checkRecorder({ status: 'open', runState: 'IDLE' });
       const send2 = sendRecorder(true);
-      const taken = await wakeDue(other, {
+      const taken = await settles(wakeDue(other, {
         lease: intruder,
         checkChat: check2.checkChat,
         sendMessage: send2.sendMessage,
         now: NOW + 1000,
         log: () => {},
-      });
+      }), "the new holder's round");
       assert.deepEqual(taken, [{ name: nameOf[second], chat: second, ok: true }]);
       assert.deepEqual(check2.calls, [second]);
       assert.deepEqual(send2.calls.map(([c]) => c), [second]);
@@ -1068,13 +1142,13 @@ test('lease taken over between post-send check and release commit: logs one leas
     const check = checkRecorder({ status: 'open', runState: 'IDLE' });
     const q = sendRecorder((chat) => chat !== 'conv-a');
     const logged = logRecorder();
-    const res = await wakeDue(w.store, {
+    const res = await settles(wakeDue(w.store, {
       lease: w.ctx.lease,
       checkChat: check.checkChat,
       sendMessage: q.sendMessage,
       now: NOW,
       log: logged.log,
-    });
+    }), 'the round');
     const byChat = (a, b) => a.chat.localeCompare(b.chat);
     assert.deepEqual([...res].sort(byChat), [
       { name: 'alpha', chat: 'conv-a', ok: false },
