@@ -5,15 +5,25 @@
 // Spec: openspec/specs/harness-plugins/spec.md "One native plugin per harness, no layer
 //   on another", "Antigravity plugin in the desktop app only", "A skill that
 //   teaches the habit", "Names, not bots".
+//
+// Time (2027-01-01): no real time decides a result here. A script is waited for
+// with no deadline. Where start.sh must not wait, it runs as shipped, and the
+// test takes its end or the first line that it writes, whichever comes first.
+// Where it waits, it runs as a copy in which each `sleep` is a stand-in that
+// ends only when the test lets it, and which says when it begins a round and
+// when it waits. The only real time left is the safety limit of a test. A shell
+// trace (`sh -x`) is not read: a shell writes a line of it in parts, which mix
+// with what its other processes write to the same pipe.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { repoRoot, scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { repoRoot, scratch } from '../../core/helpers/procs.js';
 import {
-  pluginDir, scriptsDir, sidecarDir, TOOL_NAMES, envWithoutOrca, listTree, within, hookCommands,
+  pluginDir, scriptsDir, sidecarDir, TOOL_NAMES, envWithoutOrca, listTree, hookCommands,
 } from './helpers.js';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -69,6 +79,219 @@ function parseFrontmatter(text) {
     }
   }
   return { fields, body: text.slice(match[0].length) };
+}
+
+// Starts a program with no deadline, and gives the promise of how it ended,
+// once its output is read. One that hangs is stopped by the limit of the test,
+// and killed and waited for when the test ends.
+function start(t, file, args, options) {
+  const child = spawn(file, args, options);
+  let stdout = '';
+  let stderr = '';
+  let error;
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.once('error', (e) => { error = e; });
+  const done = new Promise((resolve) => {
+    child.once('close', (status, signal) => resolve({ error, status, signal, stdout, stderr }));
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await done;
+  });
+  child.stdin.end();
+  return { child, done };
+}
+
+// The shipped start.sh, for a case in which it must not wait. Gives how it
+// ended, or the first line that it wrote on stderr, whichever comes first: a
+// script that wrongly goes into its wait loop writes its line there, and is
+// reported as that, without waiting for its sleep.
+function shippedStartSh(t, env) {
+  const child = spawn('/bin/sh', ['./start.sh'], {
+    cwd: sidecarDir,
+    env: envWithoutOrca({ PATH: '/usr/bin:/bin', ...env }),
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached: true, // its own process group, so that its sleeper can be ended with it
+  });
+  // Ends what still runs of it: the script, and a sleeper that it started.
+  const endGroup = () => {
+    if (child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      // None is left (macOS says EPERM while the last one is not yet reaped).
+      if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
+    }
+  };
+  let over = false;
+  const closed = new Promise((resolve) => child.once('close', () => {
+    over = true;
+    resolve();
+  }));
+  t.after(async () => {
+    if (!over) endGroup();
+    await closed;
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  return new Promise((resolve) => {
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      if (stderr.includes('\n')) resolve({ line: stderr.slice(0, stderr.indexOf('\n')) });
+    });
+    child.once('error', (error) => resolve({ error }));
+    child.once('exit', endGroup); // nothing that it left holds the pipe open
+    child.once('close', (code, signal) => resolve({ code, signal, stderr }));
+  });
+}
+
+// Stands in for `sleep` in the copy of start.sh. It reports on fd 3, which only
+// the stand-ins write to, and waits on fd 4 for the test: a line lets it end, as
+// its time running out would, and the end of that pipe ends all that are left.
+// It says `signalled` when it was stopped before that. It keeps off the
+// script's own output.
+const SLEEPER = `#!/bin/sh
+exec 2>/dev/null 5>&-
+trap 'echo "signalled $$" >&3; exit 0' TERM
+echo "ready $$" >&3
+read -r line <&4
+echo "released $$" >&3
+`;
+
+// start.sh with its sleeps swapped for the stand-in, and two kinds of line
+// added: one when a round of its loop begins, and one from each `wait`, which
+// names what it waits for. Both go to fd 5, a copy of the script's own stderr,
+// so they are in one order with the lines that the script writes itself. Each
+// change is made where it is asserted to be.
+function markedStartSh() {
+  const source = fs.readFileSync(path.join(sidecarDir, 'start.sh'), 'utf8');
+  assert.ok(source.startsWith('#!/bin/sh\n'), 'set-up: start.sh begins with its shebang line');
+  let sleeps = 0;
+  let loops = 0;
+  const text = source
+    .replace('#!/bin/sh\n', () => '#!/bin/sh\nexec 5>&2\nwait() { echo "heyfleet-test: waiting $1" >&5; command wait "$@"; }\n')
+    .replace(/^([ \t]*)(?:\/bin\/|\/usr\/bin\/)?sleep (\d+) &$/gm, (line, indent, seconds) => {
+      sleeps += 1;
+      return `${indent}"$HF_SLEEPER" ${seconds} &`;
+    })
+    .replace(/^while :; do$/gm, (line) => {
+      loops += 1;
+      return `${line}\n  echo "heyfleet-test: round" >&5`;
+    });
+  assert.equal(sleeps, 3, 'set-up: the three sleep commands of start.sh are swapped');
+  assert.equal(loops, 1, 'set-up: the one loop of start.sh is marked');
+  return text;
+}
+
+// Runs that copy in the sidecar's folder, so that ./main.js is the same file.
+// next() reads what it does up to the next thing: it waits for a new sleeper,
+// or it ends. A script that goes round without waiting, or that waits again for
+// a sleeper that has had its turn, is reported as that, so a test asserts on it
+// instead of hanging.
+function startSh(t, s, env) {
+  const dir = fs.mkdtempSync(path.join(s.dir, 'sh-'));
+  const sleeper = path.join(dir, 'sleeper');
+  fs.writeFileSync(sleeper, SLEEPER);
+  fs.chmodSync(sleeper, 0o755);
+  const copy = path.join(dir, 'start.sh');
+  fs.writeFileSync(copy, markedStartSh());
+  const child = spawn('/bin/sh', [copy], {
+    cwd: sidecarDir,
+    env: envWithoutOrca({ PATH: '/usr/bin:/bin', HF_SLEEPER: sleeper, ...env }),
+    stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
+  });
+
+  const queue = []; // what came from the script and its sleepers, not read yet
+  let wake = null;
+  const push = (from, line) => {
+    queue.push({ from, line });
+    wake?.();
+  };
+  readline.createInterface({ input: child.stderr }).on('line', (line) => push('script', line));
+  readline.createInterface({ input: child.stdio[3] }).on('line', (line) => push('sleeper', line));
+  child.stdio[4].on('error', () => {}); // nothing reads it once all have ended
+  let how = null;
+  child.once('error', (error) => {
+    how = { code: null, signal: null, error };
+    push('end');
+  });
+  child.once('exit', (code, sig) => {
+    how = { code, signal: sig };
+    push('end');
+  });
+  // Also every sleeper has ended then: each holds the report pipe while it runs.
+  const closed = new Promise((resolve) => child.once('close', resolve));
+
+  const said = []; // the lines that the script itself wrote
+  const ready = new Set(); // sleepers that can be stopped
+  const fates = new Map(); // sleeper -> 'released' or 'signalled'
+  const handed = new Set(); // sleepers that the test was told of
+  let rounds = 0;
+  let waits = 0;
+  let waitsFor = null; // what the last wait names, until it is handled
+
+  function note({ from, line }) {
+    if (from === 'sleeper') {
+      const [what, pid] = line.split(' ');
+      if (what === 'ready') ready.add(Number(pid));
+      else fates.set(Number(pid), what);
+      return;
+    }
+    const wait = /^heyfleet-test: waiting (\d+)$/.exec(line);
+    if (wait) {
+      waits += 1;
+      waitsFor = Number(wait[1]);
+    } else if (line === 'heyfleet-test: round') {
+      rounds += 1;
+    } else {
+      said.push(line);
+    }
+  }
+
+  async function next() {
+    for (;;) {
+      while (queue.length === 0) await new Promise((resolve) => { wake = resolve; });
+      const event = queue.shift();
+      if (event.from === 'end') {
+        child.stdio[4].end(); // a sleeper that is left ends now, and says so
+        await closed;
+        queue.splice(0).forEach(note);
+        return { type: 'exit', ...how };
+      }
+      note(event);
+      // Each round waits once.
+      if (rounds > waits + 1) return { type: 'goes on without waiting' };
+      if (handed.has(waitsFor)) return { type: 'waits again for a sleeper that has had its turn' };
+      // A round is there once the script waits and its sleeper can be stopped.
+      if (ready.has(waitsFor)) {
+        const pid = waitsFor;
+        handed.add(pid);
+        waitsFor = null;
+        return { type: 'wait', pid };
+      }
+    }
+  }
+
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    child.stdio[4].end();
+    await closed;
+  });
+
+  return {
+    child,
+    said,
+    next,
+    // How a sleeper ended; undefined when it was killed before it could say.
+    fate: (pid) => fates.get(pid),
+    // Lets the sleeper that the script waits for end.
+    endSleep: () => child.stdio[4].write('go\n'),
+    // Asks the script to stop while it waits.
+    stop: () => child.kill('SIGTERM'),
+  };
 }
 
 test('plugin.json has name heyfleet, semver version, description, and no variables or permissions', () => {
@@ -176,14 +399,11 @@ test('sidecars/mailroom/start.sh uses recorded node-path and prepends gcloud-dir
   fs.writeFileSync(path.join(agyDir, 'node-path'), `${fakeNode}\n`);
   fs.writeFileSync(path.join(agyDir, 'gcloud-dir'), `${fakeGcloudDir}\n`);
 
-  const res = spawnSync('/bin/sh', ['./start.sh'], {
-    cwd: sidecarDir,
-    env: envWithoutOrca({ HOME: home, PATH: '/usr/bin:/bin' }),
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
-  assert.equal(res.error, undefined, res.error?.message);
-  assert.equal(res.status, 0, `exit 0; stderr: ${res.stderr}`);
+  const end = await shippedStartSh(t, { HOME: home });
+  assert.equal(end.line, undefined, `runs the recorded node at once, with no line of its own: ${end.line}`);
+  assert.equal(end.error, undefined, end.error?.message);
+  assert.equal(end.code, 0, `exit 0; stderr: ${end.stderr}`);
+  assert.equal(end.stderr, '', 'nothing on stderr');
   assert.ok(fs.existsSync(captured), 'recorded node-path was executed');
   const out = fs.readFileSync(captured, 'utf8');
   assert.match(out, /ARG1=\.?\/?.*main\.js\n/, `runs main.js: ${out}`);
@@ -200,34 +420,27 @@ test('sidecars/mailroom/start.sh waits without restart-looping when not set up, 
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
 
-  const child = spawn('/bin/sh', ['./start.sh'], {
-    cwd: sidecarDir,
-    env: envWithoutOrca({ HOME: home, PATH: '/usr/bin:/bin' }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stderr = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => {
-    child.once('exit', (code, signal) => resolve({ code, signal }));
-    child.once('error', (error) => resolve({ code: null, signal: null, error }));
-  });
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
-  });
-
-  await waitFor(() => stderr.includes('\n'), { timeoutMs: 5000, what: 'one log line on stderr' });
-  await sleep(300);
-  assert.equal(child.exitCode, null, 'still waiting (not exiting in a restart loop)');
-  const lines = stderr.trim().split('\n').filter(Boolean);
-  assert.equal(lines.length, 1, `exactly one log line while waiting: ${JSON.stringify(lines)}`);
+  const run = startSh(t, s, { HOME: home });
+  // Three waits: each time the test ends the sleeper, and the script goes round
+  // again and waits again, with the one line that it logged at the start.
+  let sleeper = null;
+  for (let round = 1; round <= 3; round += 1) {
+    if (round > 1) run.endSleep();
+    const event = await run.next();
+    assert.equal(event.type, 'wait', `round ${round}: still waiting (not exiting in a restart loop)`);
+    assert.equal(run.child.exitCode, null, 'still waiting (not exiting in a restart loop)');
+    assert.equal(run.said.length, 1, `exactly one log line while waiting: ${JSON.stringify(run.said)}`);
+    sleeper = event.pid;
+  }
   assert.deepEqual(listTree(home), [], 'nothing created under home');
 
-  child.kill('SIGTERM');
-  const { code, signal } = await within(exited, 5000, 'start.sh to exit on SIGTERM');
-  assert.equal(signal, null, `handled SIGTERM cleanly (got signal ${signal})`);
-  assert.equal(code, 0, `exit 0 on SIGTERM; stderr: ${stderr}`);
+  run.stop();
+  const end = await run.next();
+  assert.equal(end.type, 'exit', 'SIGTERM ends the script: it waits no more');
+  assert.equal(end.signal, null, `handled SIGTERM cleanly (got signal ${end.signal})`);
+  assert.equal(end.code, 0, `exit 0 on SIGTERM; stderr: ${run.said.join('\n')}`);
+  assert.equal(run.said.length, 1, `exactly one log line in all: ${JSON.stringify(run.said)}`);
+  assert.notEqual(run.fate(sleeper), 'released', 'the stop ends the sleeper that it waits for, and does not leave it running');
 });
 
 test('sidecars/mailroom/start.sh stays off under ORCA_* without running node-path or creating anything', posixOnly, async (t) => {
@@ -249,23 +462,11 @@ test('sidecars/mailroom/start.sh stays off under ORCA_* without running node-pat
     ['bare home + ORCA_PANE_KEY', bareHome, { ORCA_PANE_KEY: 'pane-1' }],
     ['configured home + ORCA_AGENT_SESSION_ID', setHome, { ORCA_AGENT_SESSION_ID: 'sess-1' }],
   ]) {
-    const child = spawn('/bin/sh', ['./start.sh'], {
-      cwd: sidecarDir,
-      env: envWithoutOrca({ HOME: home, PATH: '/usr/bin:/bin', ...orcaVar }),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const exited = new Promise((resolve) => {
-      child.once('exit', (code, signal) => resolve({ code, signal }));
-      child.once('error', (error) => resolve({ code: null, signal: null, error }));
-    });
-    t.after(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      await exited;
-    });
-    await Promise.race([exited, sleep(300)]);
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    const { code } = await within(exited, 5000, `${label}: exit`);
-    assert.equal(code, 0, `${label}: clean exit 0`);
+    const end = await shippedStartSh(t, { HOME: home, ...orcaVar });
+    assert.equal(end.line, undefined, `${label}: stays off and ends by itself, with no wait: ${end.line}`);
+    assert.equal(end.error, undefined, end.error?.message);
+    assert.equal(end.code, 0, `${label}: clean exit 0`);
+    assert.equal(end.stderr, '', `${label}: nothing on stderr`);
   }
 
   assert.equal(fs.existsSync(ranMarker), false, 'recorded node-path was never executed under ORCA_*');
@@ -300,30 +501,21 @@ test('scripts/run-node.sh is executable, checks recorded node-path first, falls 
   const scriptFile = path.join(s.dir, 'echo-pid.js');
   fs.writeFileSync(scriptFile, 'process.stdout.write(String(process.pid));\n');
 
-  const first = spawnSync('/bin/sh', [runNode, scriptFile, 'argA'], {
+  const first = await start(t, '/bin/sh', [runNode, scriptFile, 'argA'], {
     env: envWithoutOrca({ HOME: home, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }),
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
+  }).done;
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.stdout.trim(), `RECORDED:${scriptFile} argA`, 'used recorded node-path first');
 
   // 2) Without node-path, falls back to PATH and preserves PID via exec.
   const bareHome = path.join(s.dir, 'bare-home');
   fs.mkdirSync(bareHome);
-  const child = spawn('/bin/sh', [runNode, scriptFile], {
+  const fallback = start(t, '/bin/sh', [runNode, scriptFile], {
     env: envWithoutOrca({ HOME: bareHome, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }),
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let out = '';
-  let err = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (d) => { out += d; });
-  child.stderr.on('data', (d) => { err += d; });
-  const done = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
-  assert.equal(await within(done, 10_000, 'run-node.sh fallback'), 0, err);
-  assert.equal(Number(out.trim()), child.pid, 'exec preserves the spawned process PID');
+  const second = await fallback.done;
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(Number(second.stdout.trim()), fallback.child.pid, 'exec preserves the spawned process PID');
 });
 
 test('skills/heyfleet/SKILL.md has valid frontmatter (name heyfleet, description) and explains whoami and reply_to', () => {
@@ -337,16 +529,13 @@ test('skills/heyfleet/SKILL.md has valid frontmatter (name heyfleet, description
   assert.match(body, /whoami/, 'skill explains whoami');
 });
 
-test('agy plugin validate --strict --json passes with 0 errors and 0 warnings', (t) => {
-  const probe = spawnSync('agy', ['--version'], { encoding: 'utf8', timeout: 5000 });
+test('agy plugin validate --strict --json passes with 0 errors and 0 warnings', { timeout: 60_000 }, async (t) => {
+  const probe = await start(t, 'agy', ['--version']).done;
   if (probe.error?.code === 'ENOENT') {
     t.skip('agy CLI not installed on PATH');
     return;
   }
-  const res = spawnSync('agy', ['plugin', 'validate', pluginDir, '--strict', '--json'], {
-    encoding: 'utf8',
-    timeout: 15_000,
-  });
+  const res = await start(t, 'agy', ['plugin', 'validate', pluginDir, '--strict', '--json']).done;
   assert.equal(res.error, undefined, res.error?.message);
   assert.equal(res.status, 0, `agy plugin validate failed (exit ${res.status}):\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
   const report = JSON.parse(res.stdout);
