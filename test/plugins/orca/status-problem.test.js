@@ -225,8 +225,10 @@ function setUpHome(t, { leaseHeld = false } = {}) {
 // A running mailroom. pull(sub, n): the error of the n-th pull of that
 // subscription, or nothing. noToken(sub, n): whether gcloud gives no token for
 // it, so that nothing goes to Google. Of each inbox pull `pulls` keeps the time and
-// whether Google answered it.
-async function start(t, { pull = () => {}, noToken = () => false, stuckMs, leaseHeld }) {
+// whether Google answered it. statusEveryMs: how often the status looks.
+// onError: called with each problem the mailroom meets, right after it is
+// counted for the status (the mailroom then writes no problem line).
+async function start(t, { pull = () => {}, noToken = () => false, stuckMs, leaseHeld, statusEveryMs = 20, onError }) {
   const w = setUpHome(t, { leaseHeld });
   const { clock } = w;
   const counts = new Map();
@@ -245,7 +247,7 @@ async function start(t, { pull = () => {}, noToken = () => false, stuckMs, lease
     running = await startOrcaMailroom({
       home: w.home, orcaBin: '/nonexistent/orca', orca: fakeOrca().orca,
       openTerminal: async () => { throw new Error('no terminal in this test'); }, closeTerminal: async () => {},
-      pubsub: gated(client, (op, sub, n) => op === 'pull' && noToken(sub, n), { TokenError }), tokens: NO_TOKENS, certs, mailroom: { ...STEADY, loginTries: 2 }, wakeEveryMs: 50, statusEveryMs: 20, stuckMs, log: () => {},
+      pubsub: gated(client, (op, sub, n) => op === 'pull' && noToken(sub, n), { TokenError }), tokens: NO_TOKENS, certs, mailroom: { ...STEADY, loginTries: 2, ...(onError && { onError }) }, wakeEveryMs: 50, statusEveryMs, stuckMs, log: () => {},
       showStatus(status) {
         w.shown.push(status);
         w.times.push(performance.now());
@@ -304,6 +306,30 @@ describe('a mailroom that runs and cannot work', () => {
     await w.shows(3, 'the end of the problem');
     assert.deepEqual(w.shown, [WELL, STUCK, WELL]);
     assert.ok(w.pulls.some((p) => p.answered), 'not before an answer');
+  });
+
+  // The edge of stuckMs on the test's clock (2027-01-02): docs/design.md says a
+  // problem once Google has answered no inbox pull "for 60 s since then"
+  // (watchPulls: stuck at looked - since >= stuckMs), the spec "for ~1
+  // minute". The status looks every millisecond here, so a look falls on
+  // each side of the edge; the first problem is the time that onError sees.
+  test('Google refuses every pull of the inbox: no problem 1 ms before stuckMs, a problem at exactly stuckMs', T, async (t) => {
+    const problems = [];
+    const w = await start(t, {
+      stuckMs: 2000,
+      statusEveryMs: 1,
+      onError: () => problems.push(performance.now()),
+      pull: (sub) => (sub === INBOX ? refusal(sub) : undefined),
+    });
+    assert.equal(await w.clock.until(() => problems.length > 0, LONG, { stepMs: 1 }), true, 'a refused pull');
+    const since = problems[0];
+    assert.ok(performance.now() < since + 1999, `set-up: the clock is still short of stuckMs - 1 (${performance.now() - since} ms)`);
+    await w.clock.advance(since + 1999 - performance.now(), { stepMs: 1 });
+    assert.equal(performance.now() - since, 1999, 'set-up: stuckMs - 1 since the first problem');
+    assert.deepEqual(w.shown, [WELL], 'no problem at stuckMs - 1');
+    await w.clock.tick(1);
+    assert.deepEqual(w.shown, [WELL, STUCK], 'a problem at exactly stuckMs');
+    assert.equal(w.times[1] - since, 2000, 'shown by the look at stuckMs');
   });
 
   test('a problem and then pulls that Google answers: all is well, also when another part goes on failing', T, async (t) => {
