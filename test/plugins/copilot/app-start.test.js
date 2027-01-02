@@ -15,25 +15,38 @@
 // what counts is what the server asks by itself. No program runs: execFile is
 // replaced before the server is loaded and answers for /bin/ps with an app
 // whose age is counted from appStartedAt, and every other way to start one is
-// refused by the spawn guard of server-helpers.js. Date moves only when a test
-// moves it, so no test waits 20 seconds.
+// refused by the spawn guard of server-helpers.js.
+//
+// Time (2027-01-01): each test holds the clock before anything under test
+// starts (fixtures/held-clock.js), so timers, leases, app age and the fake
+// Google's empty pulls move only when the test moves them. A wait is a bound in
+// milliseconds of that clock, and an assertion when it runs out. Something that
+// must not happen is checked after every millisecond of its span. The per-test
+// timeout is only a safety limit.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { waitFor, sleep } from '../../core/helpers/procs.js';
-import { certs } from '../../core/helpers/messages.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { certs, MINUTE, NOW } from '../../core/helpers/messages.js';
+import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { pullsOut, watch } from '../../core/fixtures/held-watch.js';
 import { TOKENS } from '../codex/helpers.js';
 import { publish, wakeLine } from '../orca/copilot-helpers.js';
-import { CHAT_1, setIdentity } from './helpers.js';
-import { APP, snapshot } from './waker-helpers.js';
-import { copilotWorld, holdOf, loadServer, noticeState, withServers } from './server-helpers.js';
+import { CHAT_1, appAncestry, copilotStore, setIdentity } from './helpers.js';
+import { APP, sendRecorder, snapshot } from './waker-helpers.js';
+import {
+  NO_APP, STEADY, spawnAttempts, gateWith, copilotHome, googleFor,
+  holdOf, loadServer, noticeState,
+} from './server-helpers.js';
 
 const T = { timeout: 60_000 };
-const LONG = 20_000; // only an upper limit, for a busy machine
 const SECOND = 1000;
+const EMPTY_WAIT_MS = 20;
 
 // ------------------------------------------------------------ the stand-in for execFile
 
@@ -66,16 +79,126 @@ syncBuiltinESMExports();
 // ------------------------------------------------------------ set-up
 
 // CHAT_1 is kq, and Google holds a notice for it that came while the app was
-// closed. The app started appAge ago. later(ms) moves the time.
+// closed. The app started appAge ago.
 async function world(t, { appAge }) {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const w = copilotWorld(t, 'app-start-');
-  await setIdentity(w.store, CHAT_1, 'kq');
-  w.ctx.lease.release();
-  const [id] = await publish(w.google, [{ n: 1, toBot: 'kq', wake: true }], w.b.identity);
+  const s = scratch(t, 'app-start-');
+  const clock = heldClock(t, NOW);
+  const b = copilotHome(s);
+  const google = googleFor(b);
+  const ctx = copilotStore(s, b.home, { base: NOW - MINUTE });
+  await setIdentity(ctx.store, CHAT_1, 'kq');
+  ctx.lease.release();
+  const [id] = await publish(google, [{ n: 1, toBot: 'kq', wake: true }], b.identity);
   appStartedAt = Date.now() - appAge;
   runs.length = 0;
-  return { ...w, id, home: w.b.home, later: (ms) => t.mock.timers.tick(ms) };
+  return { s, clock, b, google, ctx, store: ctx.store, id, home: b.home };
+}
+
+async function withHeldServers(clock, body) {
+  const opened = [];
+  const dbs = new Set();
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.exec = function exec(...args) {
+    dbs.add(this);
+    return origExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function prepare(...args) {
+    dbs.add(this);
+    return origPrepare.apply(this, args);
+  };
+
+  async function openWith(start, label, outMs = () => 0) {
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output, { timeoutMs: null });
+    const server = await start({ input, output });
+    const entry = {
+      server,
+      client,
+      label,
+      outMs,
+      closed: false,
+      attempted: false,
+      settled: false,
+      close: null,
+    };
+    const markClosed = () => { entry.closed = true; };
+    Promise.resolve(server.closed).then(markClosed, markClosed);
+    let closing = null;
+    const close = () => {
+      entry.attempted = true;
+      closing ??= (async () => {
+        client.end();
+        await clock.runDue();
+        await clock.finish(server.closed, `${label}: closed`, outMs());
+        assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP on the output`);
+        assert.deepEqual(spawnAttempts.splice(0), [], `${label}: no program started`);
+        entry.settled = true;
+      })();
+      return closing;
+    };
+    entry.close = close;
+    opened.push(entry);
+    return { server, client, close };
+  }
+
+  async function open({ home, google, label = 'copilot', ...options }) {
+    const { startCopilotToolServer } = await loadServer();
+    const recorder = sendRecorder(true);
+    const gate = await gateWith(appAncestry);
+    const pubsub = google.client(label);
+    const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
+    const one = await openWith(
+      ({ input, output }) =>
+        startCopilotToolServer({
+          home, env: {}, gate, appExecutable: NO_APP, input, output, pubsub, tokens: TOKENS, certs,
+          send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY, ...options,
+        }),
+      label,
+      outMs,
+    );
+    return { ...one, pubsub, sent: recorder.calls };
+  }
+
+  let done = false;
+  try {
+    await body(open, openWith);
+    done = true;
+  } finally {
+    const problems = [];
+    try {
+      if (done) {
+        for (const entry of opened) await entry.close().catch((error) => problems.push(error));
+      }
+      // On a failed body or failed close, close any server lease and SQLite
+      // handle left open by a hung or delayed stop before scratch removes the
+      // folder; green runs skip this so the product itself must close them
+      // (2027-01-01).
+      if (!done || problems.length > 0) {
+        for (const entry of opened) {
+          if (entry.settled) continue;
+          try { entry.client.end(); } catch {}
+          if (!entry.attempted && !entry.closed) {
+            try {
+              await clock.runDue();
+              await clock.finish(entry.server.closed, `${entry.label}: cleanup close`, Math.min(200, Math.max(entry.outMs(), 200)));
+            } catch {}
+          }
+          if (!entry.closed) {
+            try { entry.server.mailroom?.lease?.release(); } catch {}
+            try { entry.server.mailroom?.lease?.store?.close(); } catch {}
+          }
+        }
+        for (const db of dbs) {
+          try { if (db.isOpen) db.close(); } catch {}
+        }
+      }
+    } finally {
+      DatabaseSync.prototype.exec = origExec;
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
+    if (done && problems.length > 0) throw problems[0];
+  }
 }
 
 // What a wake writes in the store.
@@ -89,25 +212,26 @@ const NOTHING = { attempts: [], announced: [], hold: null };
 
 test('an app that is still starting: the notice is stored, but nothing is sent and nothing is written for the wake; once the app has run for 20 seconds the notice wakes its chat, exactly once', T, async (t) => {
   const w = await world(t, { appAge: 3 * SECOND });
-  await withServers(async (open) => {
+  await withHeldServers(w.clock, async (open) => {
     const { sent } = await open({ home: w.home, google: w.google, ready: undefined });
-    // Waits for the n-th question, then for about ten rounds: an absence.
-    const stillWaits = async (n, age) => {
-      await waitFor(() => psRuns() >= n || sent.length > 0, { timeoutMs: LONG, what: `the server to ask for the app's age, at ${age}` });
-      await sleep(200);
-      assert.deepEqual(sent, [], `nothing is sent to an app of ${age}`);
-      assert.deepEqual(wakeRows(w.store), NOTHING, `nothing is written for the wake at ${age}`);
-      assert.equal(noticeState(w.store, w.id), 'unread', 'the mailroom stored the notice');
-      assert.equal(psRuns(), n, 'a no is kept: not every round runs ps');
+    // Waits for the n-th question, then for ten rounds: an absence.
+    const stillWaits = async (n, age, limitMs) => {
+      await w.clock.until(() => psRuns() >= n || sent.length > 0, `the server to ask for the app's age, at ${age}`, limitMs);
+      await watch(w.clock, 200, () => {
+        assert.deepEqual(sent, [], `nothing is sent to an app of ${age}`);
+        assert.deepEqual(wakeRows(w.store), NOTHING, `nothing is written for the wake at ${age}`);
+        assert.equal(noticeState(w.store, w.id), 'unread', 'the mailroom stored the notice');
+        assert.equal(psRuns(), n, 'a no is kept: not every round runs ps');
+      });
     };
-    await stillWaits(1, '3 s');
-    w.later(16 * SECOND);
-    await stillWaits(2, '19 s');
+    await stillWaits(1, '3 s', 1000);
+    await stillWaits(2, '13 s', 11_000);
 
-    w.later(11 * SECOND);
-    await waitFor(() => sent.length > 0, { timeoutMs: LONG, what: 'the wake, with an app of 30 s' });
-    await sleep(200); // an absence: about ten rounds
-    assert.deepEqual(sent, [[CHAT_1, wakeLine('kq', 1)]]);
+    await w.clock.until(() => sent.length > 0, 'the wake, with an app of 23 s', 11_000);
+    await watch(w.clock, 200, () => {
+      assert.deepEqual(sent, [[CHAT_1, wakeLine('kq', 1)]]);
+    });
+    assert.equal(psRuns(), 3);
     const { attempts, announced, hold } = wakeRows(w.store);
     assert.deepEqual(attempts, [{ message_id: w.id, chat_id: CHAT_1, channel: 'send', count: 1 }]);
     assert.deepEqual(announced, [{ message_id: w.id, chat_id: CHAT_1 }]);
@@ -116,12 +240,37 @@ test('an app that is still starting: the notice is stored, but nothing is sent a
   assert.deepEqual(sendRuns(), [], 'only the server\'s own send was used');
 });
 
+test('an app of 19 seconds still waits for the 20-second mark, then wakes once after the next check', T, async (t) => {
+  const w = await world(t, { appAge: 19 * SECOND });
+  await withHeldServers(w.clock, async (open) => {
+    const { sent } = await open({ home: w.home, google: w.google, ready: undefined });
+    await w.clock.until(() => psRuns() >= 1 || sent.length > 0, "the server to ask for the app's age, at 19 s", 500);
+    assert.equal(Math.floor((Date.now() - appStartedAt) / SECOND), 19, 'set-up: first ps ran at 19 s');
+    await watch(w.clock, 200, () => {
+      assert.deepEqual(sent, [], 'nothing is sent to an app of 19 s');
+      assert.deepEqual(wakeRows(w.store), NOTHING, 'nothing is written for the wake at 19 s');
+      assert.equal(noticeState(w.store, w.id), 'unread', 'the mailroom stored the notice');
+      assert.equal(psRuns(), 1, 'a no is kept: not every round runs ps');
+    });
+
+    await w.clock.until(() => sent.length > 0, 'the wake, with an app of 29 s', 11_000);
+    await watch(w.clock, 200, () => {
+      assert.deepEqual(sent, [[CHAT_1, wakeLine('kq', 1)]]);
+    });
+    assert.equal(psRuns(), 2);
+    const { attempts, announced, hold } = wakeRows(w.store);
+    assert.deepEqual(attempts, [{ message_id: w.id, chat_id: CHAT_1, channel: 'send', count: 1 }]);
+    assert.deepEqual(announced, [{ message_id: w.id, chat_id: CHAT_1 }]);
+    assert.ok(hold, 'the wake\'s record is kept after its wake');
+  });
+  assert.deepEqual(sendRuns(), [], 'only the server\'s own send was used');
+});
+
 test('an app that has run for long: its age is asked once and the chat is woken in that same round', T, async (t) => {
   const w = await world(t, { appAge: 600 * SECOND });
-  await withServers(async (open) => {
+  await withHeldServers(w.clock, async (open) => {
     const { sent } = await open({ home: w.home, google: w.google, ready: undefined });
-    // The time stands still, so a wake that waits for it never comes.
-    await waitFor(() => sent.length > 0, { timeoutMs: LONG, what: 'the wake' });
+    await w.clock.until(() => sent.length > 0, 'the wake', 200);
     assert.deepEqual(sent, [[CHAT_1, wakeLine('kq', 1)]]);
     assert.equal(psRuns(), 1, 'the first answer was enough');
   });
@@ -132,23 +281,30 @@ test('an app that has run for long: its age is asked once and the chat is woken 
 test('main, as the app starts it: it asks ps for the app\'s age before the app\'s own command, sends nothing while the app is starting, and sends once the app has run for 20 seconds', T, async (t) => {
   const w = await world(t, { appAge: 3 * SECOND });
   const { main } = await loadServer();
-  await withServers(async (_open, openWith) => {
+  await withHeldServers(w.clock, async (_open, openWith) => {
+    const pubsub = w.google.client('main');
+    const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
     const { client } = await openWith(({ input, output }) => {
       const closed = main({
-        home: w.home, env: {}, gate: () => true, input, output, makePubSub: () => w.google.client('main'), tokens: TOKENS, certs,
+        home: w.home, env: {}, gate: () => true, input, output, makePubSub: () => pubsub, tokens: TOKENS, certs,
       });
-      closed.catch(() => {}); // told by withServers, which waits for it
+      closed.catch(() => {}); // told by withHeldServers, which waits for it
       return { closed };
-    }, 'main');
-    await client.initialize();
-    await waitFor(() => runs.length > 0, { timeoutMs: LONG, what: 'the first program' });
+    }, 'main', outMs);
+    await w.clock.finish(client.initialize(), 'main: initialize', 0);
+    await w.clock.until(() => runs.length > 0, 'the first program', 2000);
     assert.deepEqual(runs, [['/bin/ps', ['-xww', '-o', 'etime=,args=']]], 'the first program is ps, and no other');
     assert.deepEqual(wakeRows(w.store), NOTHING, 'nothing is written for the wake');
     assert.equal(noticeState(w.store, w.id), 'unread', 'the mailroom stored the notice');
 
-    w.later(27 * SECOND);
-    await waitFor(() => sendRuns().length > 0, { timeoutMs: LONG, what: 'the app\'s own send' });
+    await w.clock.until(() => psRuns() >= 2 || sendRuns().length > 0, 'the second ps check while still starting', 12_000);
+    assert.equal(psRuns(), 2, 'second ps check ran after againMs');
+    assert.deepEqual(sendRuns(), [], 'still nothing sent while app is under 20 s');
+    assert.deepEqual(wakeRows(w.store), NOTHING, 'still nothing written for the wake');
+    assert.equal(noticeState(w.store, w.id), 'unread', 'the notice stays unread');
+
+    await w.clock.until(() => sendRuns().length > 0, 'the app\'s own send', 12_000);
     assert.deepEqual(sendRuns(), [[APP, ['session', 'send', CHAT_1, wakeLine('kq', 1)]]]);
-    assert.equal(psRuns(), 2);
+    assert.equal(psRuns(), 3);
   });
 });

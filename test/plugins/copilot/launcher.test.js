@@ -95,13 +95,12 @@ function runLauncher(s, {
     env,
     input,
     encoding: 'utf8',
-    timeout: 20_000,
   });
   assert.equal(result.error, undefined, `spawn ${cmd}: ${result.error?.message}`);
   return { ...result, cwd: fs.realpathSync(runCwd) };
 }
 
-function spawnPidCheck(cmd, args, { cwd, env }) {
+function spawnPidCheck(s, cmd, args, { cwd, env }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -110,20 +109,27 @@ function spawnPidCheck(cmd, args, { cwd, env }) {
     });
     let stdout = '';
     let stderr = '';
+    let closed = false;
+    let settled;
+    const ended = new Promise((done) => { settled = done; });
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`timed out waiting for ${cmd} to exit; stderr: ${stderr}`));
-    }, 15_000);
+    s.onCleanup(async () => {
+      if (!closed) {
+        child.kill('SIGKILL');
+        await ended;
+      }
+    });
     child.once('error', (err) => {
-      clearTimeout(timer);
+      closed = true;
+      settled();
       reject(err);
     });
-    child.once('exit', (code, signal) => {
-      clearTimeout(timer);
+    child.once('close', (code, signal) => {
+      closed = true;
+      settled();
       resolve({ pid: child.pid, code, signal, stdout, stderr });
     });
   });
@@ -382,12 +388,12 @@ test('run-node.sh uses exec so the launched Node process preserves the launcher 
 
   const env = { HOME: home, PATH: `${path.dirname(REAL_NODE)}:/usr/bin:/bin` };
 
-  const direct = await spawnPidCheck(LAUNCHER, [script], { cwd: s.dir, env });
+  const direct = await spawnPidCheck(s, LAUNCHER, [script], { cwd: s.dir, env });
   assert.equal(direct.signal, null);
   assert.equal(direct.code, 0, `direct exit 0; stderr: ${direct.stderr}`);
   assert.equal(Number(direct.stdout.trim()), direct.pid, 'direct invocation preserves PID via exec');
 
-  const viaSh = await spawnPidCheck('/bin/sh', [LAUNCHER, script], { cwd: s.dir, env });
+  const viaSh = await spawnPidCheck(s, '/bin/sh', [LAUNCHER, script], { cwd: s.dir, env });
   assert.equal(viaSh.signal, null);
   assert.equal(viaSh.code, 0, `/bin/sh exit 0; stderr: ${viaSh.stderr}`);
   assert.equal(Number(viaSh.stdout.trim()), viaSh.pid, '/bin/sh invocation preserves PID via exec');
