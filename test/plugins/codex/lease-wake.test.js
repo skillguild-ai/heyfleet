@@ -24,11 +24,13 @@ import { wakeDue } from '../../../plugins/codex/scripts/waker.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { attemptCount } from '../../../core/notices.js';
-import { scratch, waitFor, holdLeaseClock, keepsLease, sleep } from '../../core/helpers/procs.js';
+import { scratch, keepsLease } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { APP_CODEX, FAST, FAST_LONG_LEASE, TOKENS, makeHome, codexStore, within, setIdentity, queueRecorder, unreadLine } from './helpers.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
+import { APP_CODEX, FAST, FAST_LONG_LEASE, TOKENS, makeHome, codexStore, setIdentity, queueRecorder, unreadLine } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
 
@@ -48,11 +50,12 @@ const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one
 // whoami leaves it).
 async function boundWorld(t) {
   const s = scratch(t, 'issue16-lease-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   await setIdentity(ctx.store, 'chat-1', 'kq');
   const [kq] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  return { s, home, ctx, kq };
+  return { s, clock, home, ctx, kq };
 }
 
 // ------------------------------------------------------------ wakeDue with a lease
@@ -68,7 +71,7 @@ test('wakeDue with a held lease queues the wake and counts the attempt', async (
 test('wakeDue with a lease another process took over records nothing and queues nothing; the new holder can', async (t) => {
   const w = await boundWorld(t);
   const { other, intruder } = intruderOn(w.s, w.ctx.file);
-  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
+  await w.clock.until(() => intruder.tryAcquire() === true, 'the intruder to take the lease', 500);
   assert.equal(holderOf(other), 'intruder', 'set-up: the lease moved');
 
   const old = queueRecorder(true);
@@ -96,6 +99,8 @@ test('wakeDue with a lease that was never taken records nothing and queues nothi
 test('wakeDue does not queue when the lease is lost between the commit and the queue call', async (t) => {
   const w = await boundWorld(t);
   const { intruder } = intruderOn(w.s, w.ctx.file);
+  // Move past the seed heartbeat so takeoverMs: 0 sees heartbeat < now.
+  await w.clock.advance(1);
   // The real lease, except that right after its first commit returns,
   // another process takes the lease over; check() is the real one.
   let committed = false;
@@ -123,92 +128,132 @@ test('wakeDue does not queue when the lease is lost between the commit and the q
 
 // ------------------------------------------------------------ the server, lease taken over mid-pull
 
-// A Pub/Sub client whose every pull waits `ms` before it is served, so a pull
-// is outstanding (and the mailroom stays 'active') for a while after the lease
-// is taken over. Pull starts are counted.
-function slowPulls(inner, ms) {
-  const starts = [];
+// A Pub/Sub client whose pulls can be parked behind an explicit gate, so both
+// mailroom loops stay mid-pull (and the mailroom stays 'active') until the
+// test releases them (2027-01-01).
+function gatedPulls(inner) {
+  const held = [];
+  const heldSubs = new Set();
+  let hold = false;
   const client = Object.create(inner);
   client.pull = async (subscription, opts) => {
-    starts.push(Date.now());
-    await sleep(ms);
+    if (hold) {
+      const { promise, resolve } = Promise.withResolvers();
+      held.push(resolve);
+      heldSubs.add(subscription);
+      await promise;
+    }
     return inner.pull(subscription, opts);
   };
-  return { client, starts };
+  return {
+    client,
+    arm() { hold = true; },
+    isHolding: (sub) => heldSubs.has(sub),
+    releaseAll() {
+      hold = false;
+      heldSubs.clear();
+      while (held.length > 0) held.shift()();
+    },
+  };
 }
 
 test('a server whose lease was taken over while its pull is outstanding queues nothing and records nothing for a later notice', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-lease-');
+  const clock = heldClock(t, NOW);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
-  google.addSubscription(`inbox-${b.id}`);
-  google.addSubscription(`dir-${b.id}`);
-  // The waker uses the real clock: notices made just now.
-  const base = Date.now() - MINUTE;
+  const inboxSub = `inbox-${b.id}`;
+  const dirSub = `dir-${b.id}`;
+  google.addSubscription(inboxSub);
+  google.addSubscription(dirSub);
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
   await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
   ctx.lease.release(); // the server's mailroom can take the lease at once
 
-  const slow = slowPulls(google.client('codex'), 900);
+  const inner = google.client('codex');
+  const pulls = pullsOut(inner, 20);
+  const slow = gatedPulls(inner);
   const q = queueRecorder(true);
   const logged = [];
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
     home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: slow.client, tokens: TOKENS, certs,
     queue: q.queue, wakeEveryMs: 25, log: (...a) => logged.push(a), mailroom: FAST_LONG_LEASE,
   });
   const { other, intruder } = intruderOn(s, ctx.file);
+  let wakeBeforeStop = 0;
+  let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true);
-    await client.initialize();
+    await clock.finish(client.initialize(), 'initialize', 200);
 
     // The contrast: while it holds the lease, the server wakes kq's chat.
-    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to be active' });
-    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    await clock.until(() => server.mailroom.state === 'active', 'the mailroom to be active');
+    await clock.until(() => q.calls.length >= 1, 'the wake of kq');
     assert.equal(q.calls[0][0], 'chat-kq');
 
-    // Right after a new pull starts (it is served 900 ms later), another
-    // process takes the lease over.
-    const started = slow.starts.length;
-    await waitFor(() => slow.starts.length > started, { timeoutMs: 10_000, intervalMs: 2, what: 'a new pull to start' });
-    await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, intervalMs: 2, what: 'the intruder to take the lease' });
+    // Park both mailroom loops mid-pull, then take the lease over.
+    slow.arm();
+    await clock.until(() => slow.isHolding(inboxSub) && slow.isHolding(dirSub), 'both pulls to enter the gate', 500);
+    await clock.advance(1);
+    assert.equal(intruder.tryAcquire(), true, 'the intruder to take the lease');
     assert.equal(holderOf(other), 'intruder', 'the lease moved');
     assert.equal(server.mailroom.state, 'active', 'set-up: the old mailroom still reports active while its pull is outstanding');
 
-    // A notice for ops, stored under the new lease while the old pull is outstanding.
+    // A notice for ops, stored under the new lease while the old pulls are held.
     const [ops] = await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now(), seedLease: intruder });
     assert.equal(server.mailroom.state, 'active', 'set-up: stored inside the window');
 
-    // The window ends when the old pull returns and the mailroom goes to standby.
-    await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 10_000, what: 'the old mailroom to go to standby' });
+    // Across 8 waker rounds (25 ms each) while pulls stay held, nothing is queued or attempted.
+    await watch(clock, 200, (passed) => {
+      assert.equal(server.mailroom.state, 'active', `still active while pull is held at ${passed} ms`);
+      assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], `the old server never queued for ops at ${passed} ms`);
+      assert.equal(attemptCount(other, { messageId: ops.id, chat: 'chat-ops', channel: 'queue' }), 0, `no queue attempt at ${passed} ms`);
+    });
+
+    // The window ends when the held pulls return and the mailroom goes to standby.
+    slow.releaseAll();
+    await clock.until(() => server.mailroom.state === 'standby', 'the old mailroom to go to standby');
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], 'the old server never queued for ops');
     assert.equal(attemptCount(other, { messageId: ops.id, chat: 'chat-ops', channel: 'queue' }), 0, 'and counted no queue attempt');
 
     // The new holder can still wake ops' chat.
     const next = queueRecorder(true);
     assert.deepEqual(await wakeDue(other, { lease: intruder, queue: next.queue }), [{ bot: 'ops', chat: 'chat-ops', ok: true }]);
+
+    wakeBeforeStop = q.calls.length;
+    pullsBeforeStop = inner.calls.length;
   } finally {
+    slow.releaseAll();
     intruder.release();
     client.end();
-    await within(server.closed, 10_000, 'closed');
+    await clock.finish(server.closed, 'closed', Math.max(300, pulls() + 200));
   }
+  await clock.runDue();
+  assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
+  assert.equal(inner.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(clock, 50, (passed) => {
+    assert.equal(q.calls.length, wakeBeforeStop, `no late wake ${passed} ms after close`);
+    assert.equal(inner.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+  });
 });
 
 // No wake from a process that does not hold the lease. Once another
 // process holds it, the server queues nothing; when the lease comes back, it
-// wakes again. The leases and the waker's rounds (both setInterval) run on a
-// clock that the test moves (holdLeaseClock), so a process that stands still
-// does not make the intruder's renewal late.
+// wakes again. All timers run on heldClock (2027-01-01).
 test('a Codex tool server wakes only while its mailroom holds the lease', { timeout: 60_000 }, async (t) => {
-  holdLeaseClock(t);
   const s = scratch(t, 'issue16-lease-');
+  const clock = heldClock(t, NOW);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
-  const base = Date.now() - MINUTE;
+  const pubsub = google.client('codex');
+  const pulls = pullsOut(pubsub, 20);
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
   await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
@@ -217,28 +262,23 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
   const q = queueRecorder(true);
   const wakeEveryMs = 20;
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
-    home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+    home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens: TOKENS, certs,
     queue: q.queue, wakeEveryMs, log: () => {}, mailroom: FAST,
   });
   const { intruder } = intruderOn(s, ctx.file);
-  // Waits as waitFor does, with one of the waker's rounds before each look.
-  const inRounds = (cond, options) => waitFor(() => {
-    t.mock.timers.tick(wakeEveryMs);
-    return cond();
-  }, options);
+  let wakeBeforeStop = 0;
+  let pullsBeforeStop = 0;
   try {
-    await client.initialize();
-    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to be active' });
-    await inRounds(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    await clock.finish(client.initialize(), 'initialize', 200);
+    await clock.until(() => server.mailroom.state === 'active', 'the mailroom to be active');
+    await clock.until(() => q.calls.length >= 1, 'the wake of kq');
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq']);
 
-    await waitFor(() => {
-      t.mock.timers.tick(1); // takeoverMs 0 takes a heartbeat from before now, not one from now
-      return intruder.tryAcquire() === true;
-    }, { timeoutMs: 5000, what: 'the intruder to take the lease' });
-    await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 5000, what: 'the mailroom to go to standby' });
+    // takeoverMs: 0 takes a heartbeat from before now, so until() advances by 1 ms when needed.
+    await clock.until(() => intruder.tryAcquire() === true, 'the intruder to take the lease', 500);
+    await clock.until(() => server.mailroom.state === 'standby', 'the mailroom to go to standby');
     await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now(), seedLease: intruder });
     // An absence: a round that queues nothing leaves no trace to wait on, so
     // let 30 rounds go by (twice takeoverMs). keepsLease moves the lease clock
@@ -252,13 +292,23 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
 
     // The lease comes back: ops is woken now, so it was due.
     intruder.release();
-    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to take the lease back' });
-    await inRounds(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'the wake of ops after the lease came back' });
+    await clock.until(() => server.mailroom.state === 'active', 'the mailroom to take the lease back');
+    await clock.until(() => q.calls.length >= 2, 'the wake of ops after the lease came back');
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops']);
     assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'ops')), q.calls[1][1]);
+
+    wakeBeforeStop = q.calls.length;
+    pullsBeforeStop = pubsub.calls.length;
   } finally {
     intruder.release();
     client.end();
-    await within(server.closed, 10_000, 'closed');
+    await clock.finish(server.closed, 'closed', Math.max(300, pulls() + 200));
   }
+  await clock.runDue();
+  assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
+  assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(clock, 50, (passed) => {
+    assert.equal(q.calls.length, wakeBeforeStop, `no late wake ${passed} ms after close`);
+    assert.equal(pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+  });
 });

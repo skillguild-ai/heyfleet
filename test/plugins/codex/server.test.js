@@ -38,13 +38,53 @@ import { openStore } from '../../../core/store.js';
 import { getCard } from '../../../core/directory.js';
 import { keptHellos } from '../../../core/friends.js';
 import { listUnread, attemptCount } from '../../../core/notices.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
-import { certs, MINUTE } from '../../core/helpers/messages.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import { assertNotSetUpResult } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, within, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
+import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
+
+// Saved before any test puts timers on heldClock, for the real OS child script poll fallback.
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+const NOW = T0 + 5 * MINUTE;
+
+// Wait for a real OS child script to create `file` without advancing mock time
+// and without a verdict-deciding real deadline (2027-01-01).
+function waitForFile(file, dir, s) {
+  return new Promise((resolve) => {
+    if (fs.existsSync(file)) return resolve();
+    let done = false;
+    let watcher = null;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      watcher?.close();
+      if (timer) realClearTimeout(timer);
+      resolve();
+    };
+    const poll = () => {
+      if (done) return;
+      if (fs.existsSync(file)) finish();
+      else timer = realSetTimeout(poll, 10);
+    };
+    try {
+      watcher = fs.watch(dir, () => {
+        if (fs.existsSync(file)) finish();
+      });
+      watcher.on('error', () => {});
+    } catch {
+      // Fallback poll handles filesystems where fs.watch is unavailable.
+    }
+    s.onCleanup(finish);
+    poll();
+  });
+}
 // Since the panel of an app (2026-12-25) and the choice on in Codex after the
 // first round of live checks (2026-12-26), Codex lists the three panel tools
 // and the three choice tools beside the five, once the app turns the server on.
@@ -66,6 +106,7 @@ const sentAt = (ms) => {
 
 test('off outside the app or under Orca: initialize works, no tools, no mailroom, nothing created; the app turns it on', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
+  const clock = heldClock(t, NOW);
   const google = fakeGoogle({ emptyWaitMs: 20 });
   const set = makeHome(s, 'home-set', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   google.addSubscription(`inbox-${set.id}`);
@@ -83,23 +124,35 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
   for (const [name, home, env, parentExecutable] of off) {
     const before = listTree(home);
     const pubsub = google.client(name);
+    const pulls = pullsOut(pubsub, 20);
     const queued = queueRecorder(true);
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output);
+    const client = mcpClient(input, output, { timeoutMs: null });
     const server = await startCodexToolServer({
       home, env, parentExecutable, input, output, pubsub, tokens: TOKENS, certs, queue: queued.queue, wakeEveryMs: 20, mailroom: FAST,
     });
+    let wakeBeforeStop = 0;
+    let pullsBeforeStop = 0;
     try {
       assert.equal(server.on, false, `${name}: on`);
       assert.equal(server.mailroom, null, `${name}: mailroom`);
-      const init = await client.initialize();
+      const init = await clock.finish(client.initialize(), `${name}: initialize`, 200);
       assert.ok(init.result, `${name}: initialize answered`);
       assert.equal(init.result.serverInfo.name, 'heyfleet', `${name}: server name`);
-      assert.deepEqual((await client.request('tools/list')).result.tools, [], `${name}: no tools`);
+      assert.deepEqual((await clock.finish(client.request('tools/list'), `${name}: tools/list`, 200)).result.tools, [], `${name}: no tools`);
+      wakeBeforeStop = queued.calls.length;
+      pullsBeforeStop = pubsub.calls.length;
     } finally {
       client.end();
-      await within(server.closed, 5000, `${name}: closed`);
+      await clock.finish(server.closed, `${name}: closed`, Math.max(200, pulls() + 200));
     }
+    await clock.runDue();
+    assert.equal(queued.calls.length, wakeBeforeStop, `${name}: no late wake immediately after close`);
+    assert.equal(pubsub.calls.length, pullsBeforeStop, `${name}: no late pull immediately after close`);
+    await watch(clock, 50, () => {
+      assert.equal(queued.calls.length, wakeBeforeStop, `${name}: no late wake after close`);
+      assert.equal(pubsub.calls.length, pullsBeforeStop, `${name}: no late pull after close`);
+    });
     assert.deepEqual(listTree(home), before, `${name}: nothing created under home`);
     assert.equal(pubsub.calls.length, 0, `${name}: no Google call`);
     assert.deepEqual(queued.calls, [], `${name}: no wake`);
@@ -107,47 +160,70 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
   }
 
   // The contrast: the same set-up home, no ORCA_ variable, the app as parent.
+  const onPubsub = google.client('on');
+  const onPulls = pullsOut(onPubsub, 20);
+  const onQueue = queueRecorder(true);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
-    home: set.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('on'), tokens: TOKENS, certs,
-    queue: async () => true, wakeEveryMs: 20, mailroom: FAST,
+    home: set.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: onPubsub, tokens: TOKENS, certs,
+    queue: onQueue.queue, wakeEveryMs: 20, mailroom: FAST,
   });
+  let wakeBeforeStop = 0;
+  let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true);
     assert.ok(server.mailroom, 'a mailroom');
-    await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
+    await clock.finish(client.initialize(), 'on: initialize', 200);
+    assert.deepEqual((await clock.finish(client.request('tools/list'), 'on: tools/list', 200)).result.tools.map((x) => x.name).sort(), ON_TOOLS);
+    wakeBeforeStop = onQueue.calls.length;
+    pullsBeforeStop = onPubsub.calls.length;
   } finally {
     client.end();
-    await within(server.closed, 10_000, 'on: closed');
+    await clock.finish(server.closed, 'on: closed', Math.max(200, onPulls() + 200));
   }
+  await clock.runDue();
+  assert.equal(onQueue.calls.length, wakeBeforeStop, 'on: no late wake immediately after close');
+  assert.equal(onPubsub.calls.length, pullsBeforeStop, 'on: no late pull immediately after close');
+  await watch(clock, 50, () => {
+    assert.equal(onQueue.calls.length, wakeBeforeStop, 'on: no late wake after close');
+    assert.equal(onPubsub.calls.length, pullsBeforeStop, 'on: no late pull after close');
+  });
 });
 
 // ------------------------------------------------------------ on, not set up
 
 test('on but not set up: the five tools, the three panel tools and the three choice tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'codex-bare-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
   const pubsub = fakeGoogle({ emptyWaitMs: 20 }).client('bare');
+  const pulls = pullsOut(pubsub, 20);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
     home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens: TOKENS, certs, queue: async () => true, wakeEveryMs: 20, mailroom: FAST,
   });
+  let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true);
     assert.equal(server.mailroom, null, 'no mailroom');
-    await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
+    await clock.finish(client.initialize(), 'initialize', 200);
+    assert.deepEqual((await clock.finish(client.request('tools/list'), 'tools/list', 200)).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     for (const tool of TOOL_NAMES) {
-      assertNotSetUpResult(await client.call(tool, {}), 'codex', tool);
+      assertNotSetUpResult(await clock.finish(client.call(tool, {}), `call ${tool}`, 200), 'codex', tool);
     }
+    pullsBeforeStop = pubsub.calls.length;
   } finally {
     client.end();
-    await within(server.closed, 5000, 'closed');
+    await clock.finish(server.closed, 'closed', Math.max(200, pulls() + 200));
   }
+  await clock.runDue();
+  assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(clock, 50, () => {
+    assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull after close');
+  });
   assert.deepEqual(listTree(home), [], 'nothing created under home');
   assert.equal(pubsub.calls.length, 0, 'no Google call');
 });
@@ -171,11 +247,14 @@ test('the server started as mcp.json says, under the test runner, lists no tools
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { stderr += d; });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const stdoutClosed = new Promise((resolve) => child.stdout.once('close', resolve));
+  const stderrClosed = new Promise((resolve) => child.stderr.once('close', resolve));
+  const done = Promise.all([exited, stdoutClosed, stderrClosed]).then(([exit]) => exit);
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
+    await done;
   });
-  const client = mcpClient(child.stdin, child.stdout, { timeoutMs: 10_000 });
+  const client = mcpClient(child.stdin, child.stdout, { timeoutMs: null });
   try {
     const init = await client.initialize();
     assert.equal(init.result.serverInfo.name, 'heyfleet');
@@ -185,10 +264,9 @@ test('the server started as mcp.json says, under the test runner, lists no tools
     throw error;
   }
   child.stdin.end();
-  const { code, signal } = await within(exited, 10_000, 'the server to exit when stdin closes');
+  const { code, signal } = await done;
   assert.equal(signal, null);
   assert.equal(code, 0, `exit code; stderr: ${stderr}`);
-  await sleep(20);
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on stdout');
   assert.deepEqual(listTree(set.home), before, 'nothing created under home');
 });
@@ -197,6 +275,7 @@ test('the server started as mcp.json says, under the test runner, lists no tools
 
 test('Claude Code to the Codex app: a notice to a bound bot, one for information too, queues one wake to its chat, and the exact text is in inbox', { timeout: 120_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
+  const clock = heldClock(t, NOW);
   const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
   const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -204,6 +283,10 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     google.addSubscription(`inbox-${x.id}`);
     google.addSubscription(`dir-${x.id}`);
   }
+  const pubsubA = google.client('claude-code');
+  const pubsubB = google.client('codex');
+  const pullsA = pullsOut(pubsubA, 20);
+  const pullsB = pullsOut(pubsubB, 20);
   const checkA = openStore(path.join(a.dir, 'store.db'));
   const checkB = openStore(path.join(b.dir, 'store.db'));
   s.onCleanup(() => checkA.close());
@@ -219,21 +302,21 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
   const errors = [];
   const open = async (start, label) => {
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 20_000 });
+    const client = mcpClient(input, output, { timeoutMs: null });
     const server = await start({ input, output });
-    ends.push(async () => {
-      client.end();
-      await within(server.closed, 10_000, `${label} closed`);
-    });
-    await client.initialize();
+    ends.push({ end: () => client.end(), closed: server.closed });
+    await clock.finish(client.initialize(), `${label} initialize`, 200);
     return { client, server };
   };
 
+  let wakeBeforeStop = 0;
+  let pullsABeforeStop = 0;
+  let pullsBBeforeStop = 0;
   try {
     const A = await open(
       ({ input, output }) =>
         startToolServer({
-          harness: 'claude-code', home: a.home, input, output, pubsub: google.client('claude-code'), tokens: TOKENS, certs,
+          harness: 'claude-code', home: a.home, input, output, pubsub: pubsubA, tokens: TOKENS, certs,
           mailroom: { ...FAST, onError: (e) => errors.push(e) },
         }),
       'A',
@@ -241,7 +324,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     const B = await open(
       ({ input, output }) =>
         startCodexToolServer({
-          home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+          home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: pubsubB, tokens: TOKENS, certs,
           queue: q.queue, wakeEveryMs: 20, log: (...x) => logged.push(x), mailroom: { ...FAST, onError: (e) => errors.push(e) },
         }),
       'B',
@@ -250,51 +333,55 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.ok(B.server.mailroom, 'B runs a mailroom in the same process');
 
     // The same five tools as core, the three panel tools and the three choice tools.
-    assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
+    assert.deepEqual((await clock.finish(B.client.request('tools/list'), 'tools/list', 200)).result.tools.map((x) => x.name).sort(), ON_TOOLS);
 
     // Three chats of the Codex app, each taking its bot's home with whoami.
     for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops'], ['chat-rev', 'rev']]) {
-      const said = await B.client.text('whoami', fromChat(chat, 'whoami', { bot }));
+      const said = await clock.finish(B.client.text('whoami', fromChat(chat, 'whoami', { bot })), `whoami ${chat}`, 200);
       assert.ok(said.includes(`${b.address}/${bot}/home`), `set-up: ${chat} holds ${bot}/home: ${said}`);
     }
 
     // Friends both ways, through the friends tool.
-    await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 30_000, what: "B's card on A" });
-    await waitFor(() => getCard(checkB, { code: a.code }) !== null, { timeoutMs: 30_000, what: "A's card on B" });
-    await A.client.text('friends', { action: 'add', code: b.code });
-    await waitFor(() => keptHellos(checkB, a.identity.id).length === 1, { timeoutMs: 30_000, what: "A's hello kept on B" });
-    await B.client.text('friends', { action: 'add', code: a.code });
+    await clock.until(() => getCard(checkA, { code: b.code }) !== null, "B's card on A");
+    await clock.until(() => getCard(checkB, { code: a.code }) !== null, "A's card on B");
+    await clock.finish(A.client.text('friends', { action: 'add', code: b.code }), 'A add B', 200);
+    await clock.until(() => keptHellos(checkB, a.identity.id).length === 1, "A's hello kept on B");
+    await clock.finish(B.client.text('friends', { action: 'add', code: a.code }), 'B add A', 200);
     const friendLine = `${b.address} — friend — ${b.code} — account ${b.account} — jobs: ask`;
-    await waitFor(async () => (await A.client.text('friends', { action: 'list' })) === friendLine, {
-      timeoutMs: 30_000, intervalMs: 100, what: 'A to list B as a friend',
-    });
+    let listed = '';
+    for (let i = 0; i < 5000; i += 1) {
+      listed = await clock.finish(A.client.text('friends', { action: 'list' }), 'A friends list', 200);
+      if (listed === friendLine) break;
+      await clock.advance(1);
+    }
+    assert.equal(listed, friendLine, 'A to list B as a friend');
     assert.deepEqual(q.calls, [], 'no wake before any notice');
 
     // A notice to kq: one wake, to kq's chat.
     const body = 'tests pass, see PR #4';
     const replyTo = `${a.address}/kq-a/home`;
-    const sent = await A.client.call('send', { from: 'kq-a', to: `${b.address}/kq`, body, reply_to: replyTo });
+    const sent = await clock.finish(A.client.call('send', { from: 'kq-a', to: `${b.address}/kq`, body, reply_to: replyTo }), 'send to kq', 200);
     assert.equal(sent.isError, false, sent.content[0].text);
-    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    await clock.until(() => q.calls.length >= 1, 'the wake of kq');
     assert.equal(q.calls[0][0], 'chat-kq');
     assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kq')), q.calls[0][1]);
 
     // A notice for information to ops: one wake as well.
-    const infoSent = await A.client.call('send', { from: 'kq-a', to: `${b.address}/ops`, body: 'the build is done, no rush', fyi: true, reply_to: replyTo });
+    const infoSent = await clock.finish(A.client.call('send', { from: 'kq-a', to: `${b.address}/ops`, body: 'the build is done, no rush', fyi: true, reply_to: replyTo }), 'send to ops', 200);
     assert.equal(infoSent.isError, false, infoSent.content[0].text);
-    await waitFor(() => q.calls.length >= 2, { timeoutMs: 30_000, what: 'the wake of ops' });
+    await clock.until(() => q.calls.length >= 2, 'the wake of ops');
     assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'ops')), q.calls[1][1]);
     assert.equal(listUnread(checkB, { chat: 'chat-ops' }).length, 1, 'a wake reads nothing');
 
     // A later notice to rev: its wake shows that rounds ran after that.
-    await A.client.call('send', { from: 'kq-a', to: `${b.address}/rev`, body: 'please look at PR #5', reply_to: replyTo });
-    await waitFor(() => q.calls.length >= 3, { timeoutMs: 30_000, what: 'the wake of rev' });
+    await clock.finish(A.client.call('send', { from: 'kq-a', to: `${b.address}/rev`, body: 'please look at PR #5', reply_to: replyTo }), 'send to rev', 200);
+    await clock.until(() => q.calls.length >= 3, 'the wake of rev');
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops', 'chat-rev'], 'each once');
     assert.ok(!JSON.stringify(q.calls).includes('PR #'), 'no notice text in a wake');
 
     // The exact text with inbox.
     const created = JSON.parse(checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq LIMIT 1`).get().payload).created;
-    const read = await B.client.text('inbox', fromChat('chat-kq', 'inbox', {}));
+    const read = await clock.finish(B.client.text('inbox', fromChat('chat-kq', 'inbox', {})), 'inbox read', 200);
     const [head, wrap, above, ...rest] = read.split('\n');
     assert.equal(rest.pop(), CLOSE, 'the closing line of Heyfleet is the last line');
     assert.ok(head.startsWith('[heyfleet notice — message ') && head.includes(`, from ${a.address}/kq-a,`), head);
@@ -303,20 +390,20 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.equal(wrap, WRAP);
     assert.equal(above, LAST);
     assert.equal(rest.join('\n'), body, 'the exact text');
-    assert.ok(!(await B.client.text('inbox', fromChat('chat-kq', 'inbox', {}))).includes(body), 'read once');
+    assert.ok(!(await clock.finish(B.client.text('inbox', fromChat('chat-kq', 'inbox', {})), 'second inbox read', 200)).includes(body), 'read once');
 
     // Spec "Send does not set it": a chat of B with no identity sends a
     // published notice (from and reply_to) and reads its inbox; it still has
     // no identity, so it gets no hint for ops' unread notice.
-    const tmpSent = await B.client.text('send', fromChat('chat-tmp', 'send', { from: 'ops', to: `${a.address}/kq-a`, body: 'ack', reply_to: `${b.address}/ops/home` }));
+    const tmpSent = await clock.finish(B.client.text('send', fromChat('chat-tmp', 'send', { from: 'ops', to: `${a.address}/kq-a`, body: 'ack', reply_to: `${b.address}/ops/home` })), 'tmp send', 200);
     assert.ok(tmpSent.startsWith('published'), tmpSent);
-    await B.client.text('inbox', fromChat('chat-tmp', 'inbox', { bot: 'ops' }));
+    await clock.finish(B.client.text('inbox', fromChat('chat-tmp', 'inbox', { bot: 'ops' })), 'tmp inbox', 200);
     assert.equal(hintFor({ input: hookInput({ session: 'chat-tmp', transcriptPath: desktop }), env: {}, home: b.home }), '');
-    assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no name/i);
+    assert.match(await clock.finish(B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), 'tmp whoami', 200), /no name/i);
 
     // Spec "Default reply-to": the chat holding kq/home sends for its own bot
     // (a `from` it passes is ignored) with reply-to itself, to a named chat.
-    const homeSent = await B.client.text('send', fromChat('chat-kq', 'send', { from: 'zz', to: `${a.address}/kq-a/review`, body: 'done' }));
+    const homeSent = await clock.finish(B.client.text('send', fromChat('chat-kq', 'send', { from: 'zz', to: `${a.address}/kq-a/review`, body: 'done' })), 'home send', 200);
     assert.ok(homeSent.startsWith('published'), homeSent);
     const last = JSON.parse(checkB.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq DESC LIMIT 1`).get().payload);
     assert.deepEqual(
@@ -326,9 +413,24 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops', 'chat-rev'], 'reading wakes nothing');
     assert.deepEqual(logged, [], 'nothing logged: every queue succeeded');
     assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
+
+    wakeBeforeStop = q.calls.length;
+    pullsABeforeStop = pubsubA.calls.length;
+    pullsBBeforeStop = pubsubB.calls.length;
   } finally {
-    for (const end of ends) await end().catch(() => {});
+    // End both inputs before advancing the clock so neither server keeps pulling while the other closes.
+    for (const closer of ends) closer.end();
+    await clock.finish(Promise.all(ends.map((closer) => closer.closed)), 'A and B closed', Math.max(200, pullsA() + 200, pullsB() + 200));
   }
+  await clock.runDue();
+  assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
+  assert.equal(pubsubA.calls.length, pullsABeforeStop, 'no late A pull immediately after close');
+  assert.equal(pubsubB.calls.length, pullsBBeforeStop, 'no late B pull immediately after close');
+  await watch(clock, 100, (passed) => {
+    assert.equal(q.calls.length, wakeBeforeStop, `no late wake ${passed} ms after close`);
+    assert.equal(pubsubA.calls.length, pullsABeforeStop, `no late A pull ${passed} ms after close`);
+    assert.equal(pubsubB.calls.length, pullsBBeforeStop, `no late B pull ${passed} ms after close`);
+  });
   // Input ended: B's mailroom stopped and released its lease.
   const lease = checkB.db.prepare('SELECT holder FROM lease WHERE one = 1').get();
   assert.equal(lease.holder, null, "B's lease was released");
@@ -341,10 +443,13 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
 // arguments to a file) sits at a path inside a scratch ChatGPT.app/Contents/.
 test('with no queue option the server runs the parent codex as `codex queue --thread <chat> --message <text>`', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
+  const clock = heldClock(t, NOW);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
+  const pubsub = google.client('codex');
+  const pulls = pullsOut(pubsub, 20);
   const codexDir = path.join(s.dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
   fs.mkdirSync(codexDir, { recursive: true });
   const codex = path.join(codexDir, 'codex');
@@ -352,31 +457,46 @@ test('with no queue option the server runs the parent codex as `codex queue --th
   fs.writeFileSync(codex, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${argsFile}.part"\nmv "${argsFile}.part" "${argsFile}"\nexit 0\n`);
   fs.chmodSync(codex, 0o755);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   await setIdentity(ctx.store, 'chat-kq', 'kq');
-  await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the secret body' }], { now: base + 1000 });
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the secret body' }], { now: base + 1000 });
   ctx.lease.release();
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
-    home: b.home, env: {}, parentExecutable: codex, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+    home: b.home, env: {}, parentExecutable: codex, input, output, pubsub, tokens: TOKENS, certs,
     wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
+  let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true, 'set-up: the scratch path is inside ChatGPT.app/Contents/');
-    await client.initialize();
-    await waitFor(() => fs.existsSync(argsFile), { timeoutMs: 10_000, what: 'the fake codex to run' });
+    await clock.finish(client.initialize(), 'initialize', 200);
+    await clock.until(() => server.mailroom.state === 'active', 'mailroom active');
+    await clock.until(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, 'the waker to spawn the fake codex');
+    // Wait for the real shell script without ticking mock clock past codexQueue's timeout (2027-01-01).
+    await waitForFile(argsFile, s.dir, s);
     const args = fs.readFileSync(argsFile, 'utf8').split('\n').slice(0, -1);
     assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'chat-kq', '--message']);
     const message = args.slice(4).join('\n');
     assert.ok(message.startsWith(unreadLine(1, 'kq')), message);
     assert.ok(!message.includes('the secret body'), 'no notice text');
+    // Let the mailroom's startup directory publish settle before snapshotting post-stop baseline.
+    await clock.until(() => pubsub.calls.some((c) => c.op === 'publish' && c.topic === 'directory'), 'initial directory publish', 500);
+    pullsBeforeStop = pubsub.calls.length;
   } finally {
     client.end();
-    await within(server.closed, 10_000, 'closed');
+    const need = pulls();
+    if (need > 0) await clock.advance(need);
+    await clock.runDue();
+    await server.closed;
   }
+  await clock.runDue();
+  assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(clock, 100, (passed) => {
+    assert.equal(pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+  });
 });
 
 // codexQueue runs only the bundled Codex
@@ -386,10 +506,13 @@ test('with no queue option the server runs the parent codex as `codex queue --th
 // executable writes a marker if it is ever run.
 test('with the app executable as parent the default queue launches nothing, and the chat still gets the hint', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
+  const clock = heldClock(t, NOW);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
+  const pubsub = google.client('codex');
+  const pulls = pullsOut(pubsub, 20);
   const appDir = path.join(s.dir, 'ChatGPT.app', 'Contents', 'MacOS');
   fs.mkdirSync(appDir, { recursive: true });
   const app = path.join(appDir, 'ChatGPT');
@@ -397,7 +520,7 @@ test('with the app executable as parent the default queue launches nothing, and 
   fs.writeFileSync(app, `#!/bin/sh\nprintf '%s\\n' "$@" > "${ran}"\nexit 0\n`);
   fs.chmodSync(app, 0o755);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   const desktop = transcript(s.dir, 'Codex Desktop');
   await setIdentity(ctx.store, 'chat-kq', 'kq');
@@ -406,31 +529,39 @@ test('with the app executable as parent the default queue launches nothing, and 
 
   const logged = [];
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
-    home: b.home, env: {}, parentExecutable: app, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+    home: b.home, env: {}, parentExecutable: app, input, output, pubsub, tokens: TOKENS, certs,
     wakeEveryMs: 20, log: (...a) => logged.push(a), mailroom: FAST,
   });
+  let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true, 'set-up: the gate accepts the app executable as parent');
-    await client.initialize();
+    await clock.finish(client.initialize(), 'initialize', 200);
     // The waker has tried the notice once it counts a queue attempt; that
     // happens in the same transaction that reserves the pair for chat-kq, so
     // the hint below cannot have taken it first.
-    await waitFor(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, { timeoutMs: 10_000, what: 'the waker to try the notice' });
+    await clock.until(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, 'the waker to try the notice');
     // A definite failure releases the reserved pair: the next prompt in chat-kq hints it.
+    // Keep hint sticky because clock.until re-evaluates its predicate after it returns true.
     let hint = '';
-    await waitFor(() => {
-      hint = hintFor({ input: hookInput({ session: 'chat-kq', transcriptPath: desktop }), env: {}, home: b.home });
+    await clock.until(() => {
+      if (hint === '') hint = hintFor({ input: hookInput({ session: 'chat-kq', transcriptPath: desktop }), env: {}, home: b.home });
       return hint !== '';
-    }, { timeoutMs: 10_000, what: 'the hint in chat-kq' });
+    }, 'the hint in chat-kq');
     assert.deepEqual(JSON.parse(hint), hintObject(unreadLine(1, 'kq')));
     // The definite failure writes its log line; by then any launch has happened.
-    await waitFor(() => logged.length >= 1 || fs.existsSync(ran), { timeoutMs: 10_000, what: 'the failed wake to be logged' });
+    await clock.until(() => logged.length >= 1 || fs.existsSync(ran), 'the failed wake to be logged');
     assert.equal(fs.existsSync(ran), false, 'the app executable was never launched');
     assert.ok(logged.length >= 1, 'the failed wake is logged');
+    pullsBeforeStop = pubsub.calls.length;
   } finally {
     client.end();
-    await within(server.closed, 10_000, 'closed');
+    await clock.finish(server.closed, 'closed', Math.max(200, pulls() + 200));
   }
+  await clock.runDue();
+  assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+  await watch(clock, 100, (passed) => {
+    assert.equal(pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+  });
 });
