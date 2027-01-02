@@ -64,6 +64,15 @@ const realWithin = (promise, ms, what) => {
   ]);
 };
 
+const formatReason = (reason) => (reason instanceof Error ? reason.stack ?? reason.message : String(reason));
+const failWithReason = (what, reason) => {
+  assert.fail(`${what} rejected: ${formatReason(reason)}`);
+};
+const rethrowFailure = (what, reason) => {
+  if (reason instanceof Error) throw reason;
+  assert.fail(`${what} failed: ${formatReason(reason)}`);
+};
+
 // Puts Date, setTimeout, setInterval and performance.now on a clock that only
 // the test moves, restored after the test and any cleanups registered after it.
 function ownClock(t) {
@@ -108,13 +117,29 @@ function ownClock(t) {
       }
       return Boolean(done());
     },
-    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
-      let done = false;
-      let err = null;
-      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
-      const finished = await clock.until(() => done, limitMs, { stepMs: 20 });
-      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
-      if (err) throw err;
+    async runDue(action, what, limitMs = STOP_LIMIT_MS) {
+      const outcome = { settled: false, rejected: false, reason: undefined };
+      let promise;
+      try {
+        promise = typeof action === 'function' ? action() : action;
+      } catch (reason) {
+        outcome.settled = true;
+        outcome.rejected = true;
+        outcome.reason = reason;
+      }
+      if (!outcome.settled) {
+        Promise.resolve(promise).then(
+          () => { outcome.settled = true; },
+          (reason) => {
+            outcome.settled = true;
+            outcome.rejected = true;
+            outcome.reason = reason;
+          },
+        );
+        const finished = await clock.until(() => outcome.settled, limitMs, { stepMs: 20 });
+        assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      }
+      if (outcome.rejected) failWithReason(what, outcome.reason);
     },
   };
   return clock;
@@ -232,21 +257,31 @@ async function start(t, { pull = () => {}, noToken = () => false, stuckMs, lease
   }
   let stoppedOnce = null;
   w.stop = () => {
-    stoppedOnce ??= clock.runDue(running.stop(), 'running.stop()');
+    stoppedOnce ??= clock.runDue(() => running.stop(), 'running.stop()');
     return stoppedOnce;
   };
   w.s.onCleanup(async () => {
-    let stopError = null;
+    let failed = false;
+    let failure;
     try {
       await w.stop();
-    } catch (error) {
-      stopError = error;
+    } catch (reason) {
+      failed = true;
+      failure = reason;
+    } finally {
+      if (failed) {
+        // Fallback cleanup runs even when stop throws synchronously or rejects
+        // without a reason so open SQLite handles are closed before removal (2027-01-02).
+        try {
+          await clock.runDue(() => running.mailroom.stop(), 'running.mailroom.stop()');
+        } catch {
+          // closeOpen below closes anything still open
+        } finally {
+          w.dbTracker.closeOpen();
+        }
+      }
     }
-    if (stopError) {
-      await clock.runDue(running.mailroom.stop(), 'running.mailroom.stop()').catch(() => {});
-      w.dbTracker.closeOpen();
-      throw stopError;
-    }
+    if (failed) rethrowFailure('running.stop()', failure);
   });
   w.shows = async (n, what) => {
     assert.equal(await clock.until(() => w.shown.length >= n, LONG, { stepMs: 20 }), true, `${what} did not happen within ${LONG} ms`);
@@ -375,28 +410,78 @@ test('Damaged settings: the item says so within a few starts, the log has one li
         child.emit('exit', code, null);
         child.emit('close', code, null);
       };
-      const done = main({
-        home: w.home, input: child.stdin, output: child.stdout, orca: fakeOrca().orca, orcaBin: '/nonexistent/orca', tokens: NO_TOKENS, certs,
-        makePubSub: () => w.google.client('orca'),
-      }).then(() => end(0), () => end(1));
-      inProcessRuns.push({ child, done });
+      const run = { child, done: null, settled: false, rejected: false, reason: undefined, endedAt: null };
+      let mainPromise;
+      try {
+        mainPromise = main({
+          home: w.home, input: child.stdin, output: child.stdout, orca: fakeOrca().orca, orcaBin: '/nonexistent/orca', tokens: NO_TOKENS, certs,
+          makePubSub: () => w.google.client('orca'),
+        });
+      } catch (reason) {
+        mainPromise = Promise.reject(reason);
+      }
+      run.done = mainPromise.then(
+        () => {
+          run.settled = true;
+          run.endedAt = Date.now();
+          end(0);
+        },
+        (reason) => {
+          run.settled = true;
+          run.rejected = true;
+          run.reason = reason;
+          run.endedAt = Date.now();
+          end(1);
+        },
+      );
+      inProcessRuns.push(run);
       return child;
     },
   });
   let stoppedOnce = null;
   const stopWorker = () => {
-    stoppedOnce ??= clock.runDue(worker.stop(), 'worker.stop()');
+    stoppedOnce ??= clock.runDue(() => worker.stop(), 'worker.stop()');
     return stoppedOnce;
   };
   let bodyOk = false;
+  let cleanedUp = false;
+  const cleanupOnFailure = async () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      await stopWorker();
+    } catch {
+      // fallback cleanup below handles live children and open SQLite handles
+    } finally {
+      for (const { child, closed } of realChildren) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await realWithin(closed, OS_LONG, 'damaged mailroom child cleanup').catch(() => {});
+      }
+      for (const { child, done } of inProcessRuns) {
+        if (child.exitCode === null && child.signalCode === null) child.stdin.end();
+        await clock.runDue(() => done, 'in-process mailroom cleanup').catch(() => {});
+      }
+      w.dbTracker.closeOpen();
+    }
+  };
+  // Register LIFO cleanup before dbTracker.restore() and scratch removal so an
+  // unhandledRejection abort still runs closeOpen() before rmSync (2027-01-02).
+  w.s.onCleanup(async () => {
+    if (!bodyOk) await cleanupOnFailure();
+  });
   try {
     // Wait on each damaged child's explicit 'close' event (bounded only by a
-    // real-time OS safety limit), then advance the mock clock by restartMs.
+    // real-time OS safety limit), then advance the mock clock by restartMs and
+    // require exactly one new start per tick (2027-01-02).
+    let expectedStarts = 1;
     while (starts < 5) {
+      assert.equal(starts, expectedStarts, `set-up: damaged mailroom child ${expectedStarts} started`);
       const current = realChildren.at(-1);
       assert.ok(current, 'set-up: damaged mailroom child started');
       await realWithin(current.closed, OS_LONG, `damaged mailroom child ${realChildren.length} to close`);
       await clock.tick(restartMs);
+      expectedStarts += 1;
+      assert.equal(starts, expectedStarts, `damaged mailroom child ${expectedStarts} started after restartMs`);
     }
     assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
     assert.equal(logs.length, 1, JSON.stringify(logs));
@@ -416,25 +501,27 @@ test('Damaged settings: the item says so within a few starts, the log has one li
     assert.equal(inProcessRuns.length, 1, 'set-up: repaired in-process mailroom started');
     assert.equal(await clock.until(() => updates.length > 1, LONG, { stepMs: 20 }), true, 'the item after the repair');
     assert.equal(updates.at(-1).text, 'Heyfleet');
+    const startsBeforeStop = starts;
+    const stopStartedAt = Date.now();
+    await stopWorker();
+    // Verify the repaired mailroom shut down cleanly before main()'s 5000 ms
+    // fallback, without asserting openCount() === 0 so omitted product closes
+    // remain visible on clean runs (2027-01-02).
+    for (const [i, run] of inProcessRuns.entries()) {
+      assert.equal(run.settled, true, `repaired mailroom ${i + 1} finished`);
+      if (run.rejected) failWithReason(`repaired mailroom ${i + 1}`, run.reason);
+      assert.equal(run.child.exitCode, 0, `repaired mailroom ${i + 1} exitCode`);
+      assert.equal(run.child.signalCode, null, `repaired mailroom ${i + 1} signalCode`);
+      assert.ok(
+        run.endedAt - stopStartedAt < 5000,
+        `repaired mailroom ${i + 1} finished stop before the 5000 ms fallback (took ${run.endedAt - stopStartedAt} ms)`,
+      );
+    }
+    assert.equal(starts, startsBeforeStop, 'no extra start during stop()');
+    await clock.advance(restartMs * 2, { stepMs: 10 });
+    assert.equal(starts, startsBeforeStop, 'no late start after stop()');
     bodyOk = true;
   } finally {
-    let stopError = null;
-    try {
-      await stopWorker();
-    } catch (error) {
-      stopError = error;
-    }
-    if (!bodyOk || stopError) {
-      for (const { child, closed } of realChildren) {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        await realWithin(closed, OS_LONG, 'damaged mailroom child cleanup').catch(() => {});
-      }
-      for (const { child, done } of inProcessRuns) {
-        if (child.exitCode === null && child.signalCode === null) child.stdin.end();
-        await clock.runDue(done, 'in-process mailroom cleanup').catch(() => {});
-      }
-      w.dbTracker.closeOpen();
-    }
-    if (stopError && bodyOk) throw stopError;
+    if (!bodyOk) await cleanupOnFailure();
   }
 });

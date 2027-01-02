@@ -62,6 +62,11 @@ const realSetImmediate = setImmediate;
 const turn = () => new Promise((resolve) => realSetImmediate(resolve));
 const TURNS = 6;
 
+const formatReason = (reason) => (reason instanceof Error ? reason.stack ?? reason.message : String(reason));
+const failWithReason = (what, reason) => {
+  assert.fail(`${what} rejected: ${formatReason(reason)}`);
+};
+
 function ownClock(t) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: START });
   const perfNow = t.mock.method(performance, 'now', () => Date.now() - START);
@@ -98,13 +103,29 @@ function ownClock(t) {
       }
       return Boolean(done());
     },
-    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
-      let done = false;
-      let err = null;
-      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
-      const finished = await clock.until(() => done, limitMs, { stepMs: 10 });
-      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
-      if (err) throw err;
+    async runDue(action, what, limitMs = STOP_LIMIT_MS) {
+      const outcome = { settled: false, rejected: false, reason: undefined };
+      let promise;
+      try {
+        promise = typeof action === 'function' ? action() : action;
+      } catch (reason) {
+        outcome.settled = true;
+        outcome.rejected = true;
+        outcome.reason = reason;
+      }
+      if (!outcome.settled) {
+        Promise.resolve(promise).then(
+          () => { outcome.settled = true; },
+          (reason) => {
+            outcome.settled = true;
+            outcome.rejected = true;
+            outcome.reason = reason;
+          },
+        );
+        const finished = await clock.until(() => outcome.settled, limitMs, { stepMs: 10 });
+        assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      }
+      if (outcome.rejected) failWithReason(what, outcome.reason);
     },
   };
   return clock;
@@ -451,31 +472,66 @@ test('startWaker syncs the homes of the bots getBots gives and delivers each rou
       resolve();
     };
   });
+  let releaseStop;
+  let stopReleased = false;
+  const stopGate = new Promise((resolve) => {
+    releaseStop = () => {
+      stopReleased = true;
+      resolve();
+    };
+  });
   const deliver = async (args) => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
     calls.push(args);
     if (calls.length === 1) await firstGate; // hold the first send open while intervals tick
+    if (calls.length === 3) await stopGate; // hold a later-round send open through stop()
     inFlight -= 1;
     return { outcome: 'delivered', messageId: `orca-${calls.length}` };
   };
   const bots = new Map([['kq', KQ], ['ops', OPS]]);
   const errors = [];
   const running = startWaker({ store: ctx.store, lease: ctx.lease, deliver, getBots: async () => bots, everyMs: 10, log: () => {}, onError: (e) => errors.push(e) });
-  let stoppedOnce = null;
-  const stopRunning = () => {
-    stoppedOnce ??= clock.runDue(running.stop(), 'running.stop()');
-    return stoppedOnce;
+  const stopState = { invoked: false, settled: false, rejected: false, reason: undefined };
+  const invokeStop = () => {
+    if (stopState.invoked) return;
+    stopState.invoked = true;
+    let raw;
+    try {
+      raw = running.stop();
+    } catch (reason) {
+      stopState.settled = true;
+      stopState.rejected = true;
+      stopState.reason = reason;
+      return;
+    }
+    Promise.resolve(raw).then(
+      () => { stopState.settled = true; },
+      (reason) => {
+        stopState.settled = true;
+        stopState.rejected = true;
+        stopState.reason = reason;
+      },
+    );
+  };
+  const awaitStop = async () => {
+    invokeStop();
+    if (!stopState.settled) {
+      const finished = await clock.until(() => stopState.settled, STOP_LIMIT_MS, { stepMs: 10 });
+      assert.equal(finished, true, `running.stop() did not finish within ${STOP_LIMIT_MS} ms`);
+    }
+    if (stopState.rejected) failWithReason('running.stop()', stopState.reason);
   };
   s.onCleanup(() => {
     if (!firstReleased) releaseFirst();
-    return stopRunning();
+    if (!stopReleased) releaseStop();
+    return awaitStop();
   });
   assert.equal(await clock.until(() => calls.length >= 1, 5000, { stepMs: 10 }), true, 'the mail for kq');
   assert.equal(inFlight, 1, 'set-up: first send is still in flight');
   // Seed a second due notice while the first send is held open at firstGate,
   // so an overlapping round would find unclaimed work and run deliver concurrently.
-  await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now() });
+  const [second] = await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now() });
   // Advance across 15 overlapping everyMs: 10 intervals while the first send is held open.
   await clock.advance(150, { stepMs: 10 });
   assert.equal(maxInFlight, 1, 'never two rounds at once');
@@ -489,13 +545,30 @@ test('startWaker syncs the homes of the bots getBots gives and delivers each rou
 
   assert.equal(await clock.until(() => calls.length >= 2, 5000, { stepMs: 10 }), true, 'the mail for ops');
   assert.equal(calls[1].botId, OPS_ID);
+  assert.equal(await clock.until(() => messageState(ctx.store, second.id) === 'read' && inFlight === 0, 5000, { stepMs: 10 }), true, 'round 1 finished');
+  await clock.settle();
+  assert.equal(maxInFlight, 1, 'never two rounds at once');
+
+  // Seed a third notice after round 1 completed so only a new interval round
+  // can pick it up, then hold that send open through stop() (2027-01-02).
+  await ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
+  assert.equal(await clock.until(() => calls.length >= 3, 5000, { stepMs: 10 }), true, 'a later round delivers the mail for kq');
+  assert.equal(calls.length, 3, 'set-up: third send started');
+  assert.equal(calls[2].botId, KQ_ID);
+  assert.equal(inFlight, 1, 'set-up: third send is still in flight');
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
   const count = calls.length;
-  await stopRunning();
-  await ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
-  // An absence after stop(): many rounds' worth of time (40 x everyMs).
-  await clock.advance(400, { stepMs: 10 });
+  invokeStop();
+  await clock.advance(200, { stepMs: 10 });
+  if (stopState.rejected) failWithReason('running.stop()', stopState.reason);
+  assert.equal(stopState.settled, false, 'stop() waits for the send in flight');
+  releaseStop();
+  await awaitStop();
+  assert.equal(inFlight, 0, 'the send in flight finished before stop() returned');
+  await ctx.seed([{ n: 4, toBot: 'kq', wake: true }], { now: Date.now() });
+  // An absence after stop(): 600 ms covers the full 200 + 400 ms post-stop window.
+  await clock.advance(600, { stepMs: 10 });
   assert.equal(calls.length, count, 'nothing after stop()');
   assert.deepEqual(errors, []);
 });

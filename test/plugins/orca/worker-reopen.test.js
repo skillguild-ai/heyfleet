@@ -44,7 +44,8 @@ const REOPEN_BIN = path.join(repoRoot, 'plugins', 'orca', 'bin', 'reopen.js');
 const loadWorker = () => import(pathToFileURL(WORKER).href);
 const T = { timeout: 30_000 };
 const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
-const STOP_LIMIT_MS = 15_000;
+const STOP_LIMIT_MS = 5_000;
+const STOP_CLEANUP_LIMIT_MS = 15_000;
 const OS_LONG = 15_000; // real-time safety limit on child process exit
 
 // Real timers captured before any test enables Node's mock timers.
@@ -62,6 +63,15 @@ const realWithin = (promise, ms, what) => {
       timer = realSetTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
     }),
   ]);
+};
+
+const formatReason = (reason) => (reason instanceof Error ? reason.stack ?? reason.message : String(reason));
+const failWithReason = (what, reason) => {
+  assert.fail(`${what} rejected: ${formatReason(reason)}`);
+};
+const rethrowFailure = (what, reason) => {
+  if (reason instanceof Error) throw reason;
+  assert.fail(`${what} failed: ${formatReason(reason)}`);
 };
 
 function ownClock(t) {
@@ -100,13 +110,29 @@ function ownClock(t) {
       }
       return Boolean(done());
     },
-    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
-      let done = false;
-      let err = null;
-      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
-      const finished = await clock.until(() => done, limitMs, { stepMs: 20 });
-      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
-      if (err) throw err;
+    async runDue(action, what, limitMs = STOP_LIMIT_MS) {
+      const outcome = { settled: false, rejected: false, reason: undefined };
+      let promise;
+      try {
+        promise = typeof action === 'function' ? action() : action;
+      } catch (reason) {
+        outcome.settled = true;
+        outcome.rejected = true;
+        outcome.reason = reason;
+      }
+      if (!outcome.settled) {
+        Promise.resolve(promise).then(
+          () => { outcome.settled = true; },
+          (reason) => {
+            outcome.settled = true;
+            outcome.rejected = true;
+            outcome.reason = reason;
+          },
+        );
+        const finished = await clock.until(() => outcome.settled, limitMs, { stepMs: 20 });
+        assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      }
+      if (outcome.rejected) failWithReason(what, outcome.reason);
     },
   };
   return clock;
@@ -125,6 +151,10 @@ function fakeChild(stdio) {
   child.kills = [];
   child.closed = false;
   child.exited = false;
+  let resolveCloseEmitted;
+  child.closeEmitted = new Promise((resolve) => {
+    resolveCloseEmitted = resolve;
+  });
   // 'exit' only (the streams may still be open).
   child.exitOnly = (code = 0, signal = null) => {
     if (child.exited) return;
@@ -139,7 +169,13 @@ function fakeChild(stdio) {
     child.exitOnly(code, signal);
     for (const s of [child.stdin, child.stdout, child.stderr]) if (s && !s.writableEnded) s.end();
     child.closed = true;
-    realSetImmediate(() => child.emit('close', child.exitCode, child.signalCode));
+    realSetImmediate(() => {
+      try {
+        child.emit('close', child.exitCode, child.signalCode);
+      } finally {
+        resolveCloseEmitted();
+      }
+    });
   };
   // Writes lines to its standard error, then exits and closes.
   child.finish = (lines = [], code = 0) => {
@@ -195,9 +231,9 @@ function world(t, { nodePath = true } = {}) {
   const logs = [];
   const workers = [];
   const stopPromises = new WeakMap();
-  const stop = (worker) => {
+  const stop = (worker, limitMs = STOP_LIMIT_MS) => {
     if (!stopPromises.has(worker)) {
-      stopPromises.set(worker, clock.runDue(worker.stop(), 'worker.stop()'));
+      stopPromises.set(worker, clock.runDue(() => worker.stop(), 'worker.stop()', limitMs));
     }
     return stopPromises.get(worker);
   };
@@ -213,16 +249,29 @@ function world(t, { nodePath = true } = {}) {
     return worker;
   };
   s.onCleanup(async () => {
-    let firstError = null;
-    for (const worker of workers) {
-      try {
-        await stop(worker);
-      } catch (error) {
-        firstError ??= error;
+    let failed = false;
+    let failure;
+    try {
+      for (const worker of workers) {
+        try {
+          await stop(worker, STOP_CLEANUP_LIMIT_MS);
+        } catch (reason) {
+          if (!failed) {
+            failed = true;
+            failure = reason;
+          }
+        }
+      }
+    } finally {
+      if (failed) {
+        // Drain fake close events and settle before mock timers reset so any
+        // restart callbacks fired by close land on the mock clock (2027-01-02).
         for (const { child } of spawned) child.close(null, 'SIGKILL');
+        await realWithin(Promise.all(spawned.map(({ child }) => child.closeEmitted)), OS_LONG, 'fake child close events').catch(() => {});
+        await clock.settle();
       }
     }
-    if (firstError) throw firstError;
+    if (failed) rethrowFailure('worker.stop()', failure);
   });
   const passes = () => spawned.filter((x) => x.kind === 'pass');
   Object.assign(w, { s, clock, home, node, writeNodePath, mailroomScript, reopenScript, spawned, overlaps, logs, start, stop, passes });
@@ -302,17 +351,26 @@ test('the default reopenScript is <plugin>/bin/reopen.js', T, async (t) => {
     log: () => {},
   });
   let stoppedOnce = null;
-  const stop = () => {
-    stoppedOnce ??= clock.runDue(worker.stop(), 'worker.stop()');
+  const stop = (limitMs = STOP_LIMIT_MS) => {
+    stoppedOnce ??= clock.runDue(() => worker.stop(), 'worker.stop()', limitMs);
     return stoppedOnce;
   };
   w.s.onCleanup(async () => {
+    let failed = false;
+    let failure;
     try {
-      await stop();
-    } catch (error) {
-      for (const { child } of spawned) child.close(null, 'SIGKILL');
-      throw error;
+      await stop(STOP_CLEANUP_LIMIT_MS);
+    } catch (reason) {
+      failed = true;
+      failure = reason;
+    } finally {
+      if (failed) {
+        for (const { child } of spawned) child.close(null, 'SIGKILL');
+        await realWithin(Promise.all(spawned.map(({ child }) => child.closeEmitted)), OS_LONG, 'fake child close events').catch(() => {});
+        await clock.settle();
+      }
     }
+    if (failed) rethrowFailure('worker.stop()', failure);
   });
   await clock.tick(100);
   assert.equal(REOPEN_BIN, path.join(pluginDir, 'bin', 'reopen.js'));
@@ -341,17 +399,26 @@ test('the default reopenEveryMs is 300 000 ms (mock clock): no pass at 299 999 m
     log: () => {},
   });
   let stoppedOnce = null;
-  const stop = () => {
-    stoppedOnce ??= clock.runDue(worker.stop(), 'worker.stop()');
+  const stop = (limitMs = STOP_LIMIT_MS) => {
+    stoppedOnce ??= clock.runDue(() => worker.stop(), 'worker.stop()', limitMs);
     return stoppedOnce;
   };
   w.s.onCleanup(async () => {
+    let failed = false;
+    let failure;
     try {
-      await stop();
-    } catch (error) {
-      for (const { child } of w.spawned) child.close(null, 'SIGKILL');
-      throw error;
+      await stop(STOP_CLEANUP_LIMIT_MS);
+    } catch (reason) {
+      failed = true;
+      failure = reason;
+    } finally {
+      if (failed) {
+        for (const { child } of w.spawned) child.close(null, 'SIGKILL');
+        await realWithin(Promise.all(w.spawned.map(({ child }) => child.closeEmitted)), OS_LONG, 'fake child close events').catch(() => {});
+        await clock.settle();
+      }
     }
+    if (failed) rethrowFailure('worker.stop()', failure);
   });
   await clock.settle();
   await clock.tick(299_999);

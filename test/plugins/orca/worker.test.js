@@ -39,7 +39,8 @@ import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { scratch } from '../../core/helpers/procs.js';
 
 const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
-const STOP_LIMIT_MS = 15_000;
+const STOP_LIMIT_MS = 5_000;
+const STOP_CLEANUP_LIMIT_MS = 15_000;
 const OS_LONG = 3000; // real-time safety limit on in-memory stream answer events
 
 // Real timers captured before any test enables Node's mock timers.
@@ -57,6 +58,15 @@ const realWithin = (promise, ms, what) => {
       timer = realSetTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
     }),
   ]);
+};
+
+const formatReason = (reason) => (reason instanceof Error ? reason.stack ?? reason.message : String(reason));
+const failWithReason = (what, reason) => {
+  assert.fail(`${what} rejected: ${formatReason(reason)}`);
+};
+const rethrowFailure = (what, reason) => {
+  if (reason instanceof Error) throw reason;
+  assert.fail(`${what} failed: ${formatReason(reason)}`);
 };
 
 function ownClock(t) {
@@ -95,13 +105,29 @@ function ownClock(t) {
       }
       return Boolean(done());
     },
-    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
-      let done = false;
-      let err = null;
-      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
-      const finished = await clock.until(() => done, limitMs, { stepMs: 20 });
-      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
-      if (err) throw err;
+    async runDue(action, what, limitMs = STOP_LIMIT_MS) {
+      const outcome = { settled: false, rejected: false, reason: undefined };
+      let promise;
+      try {
+        promise = typeof action === 'function' ? action() : action;
+      } catch (reason) {
+        outcome.settled = true;
+        outcome.rejected = true;
+        outcome.reason = reason;
+      }
+      if (!outcome.settled) {
+        Promise.resolve(promise).then(
+          () => { outcome.settled = true; },
+          (reason) => {
+            outcome.settled = true;
+            outcome.rejected = true;
+            outcome.reason = reason;
+          },
+        );
+        const finished = await clock.until(() => outcome.settled, limitMs, { stepMs: 20 });
+        assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      }
+      if (outcome.rejected) failWithReason(what, outcome.reason);
     },
   };
   return clock;
@@ -139,12 +165,20 @@ function fakeChild() {
       }
     }
   });
+  let resolveCloseEmitted;
+  child.closeEmitted = new Promise((resolve) => {
+    resolveCloseEmitted = resolve;
+  });
   child.exit = (code = 0, signal = null) => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.exitCode = code;
     child.signalCode = signal;
-    child.emit('exit', code, signal);
-    child.emit('close', code, signal);
+    try {
+      child.emit('exit', code, signal);
+      child.emit('close', code, signal);
+    } finally {
+      resolveCloseEmitted();
+    }
   };
   child.kill = (signal = 'SIGTERM') => {
     child.kills.push(signal);
@@ -195,9 +229,9 @@ function world(t, { nodePath = true, handlers = {} } = {}) {
   const logs = [];
   const workers = [];
   const stopPromises = new WeakMap();
-  const stop = (worker) => {
+  const stop = (worker, limitMs = STOP_LIMIT_MS) => {
     if (!stopPromises.has(worker)) {
-      stopPromises.set(worker, clock.runDue(worker.stop(), 'worker.stop()'));
+      stopPromises.set(worker, clock.runDue(() => worker.stop(), 'worker.stop()', limitMs));
     }
     return stopPromises.get(worker);
   };
@@ -212,16 +246,29 @@ function world(t, { nodePath = true, handlers = {} } = {}) {
     return worker;
   };
   s.onCleanup(async () => {
-    let firstError = null;
-    for (const worker of workers) {
-      try {
-        await stop(worker);
-      } catch (error) {
-        firstError ??= error;
+    let failed = false;
+    let failure;
+    try {
+      for (const worker of workers) {
+        try {
+          await stop(worker, STOP_CLEANUP_LIMIT_MS);
+        } catch (reason) {
+          if (!failed) {
+            failed = true;
+            failure = reason;
+          }
+        }
+      }
+    } finally {
+      if (failed) {
+        // Drain exit/close events and settle before mock timers reset so late
+        // restart callbacks land on the mock clock (2027-01-02).
         for (const { child } of spawned) child.exit(null, 'SIGKILL');
+        await realWithin(Promise.all(spawned.map(({ child }) => child.closeEmitted)), OS_LONG, 'fake child close events').catch(() => {});
+        await clock.settle();
       }
     }
-    if (firstError) throw firstError;
+    if (failed) rethrowFailure('worker.stop()', failure);
   });
   return { s, clock, home, node, nodePathFile, writeNodePath, mailroomScript, spawned, hostCalls, host, logs, start, stop };
 }
