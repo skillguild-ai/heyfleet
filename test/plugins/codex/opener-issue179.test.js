@@ -21,7 +21,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { scriptsDir, within } from './helpers.js';
+import { scriptsDir } from './helpers.js';
 
 const realExecFile = promisify(execFile);
 
@@ -80,6 +80,15 @@ function heldTime(now = T) {
     await new Promise((resolve) => setImmediate(resolve));
   };
   return { time, clock: () => time.now, sleep };
+}
+
+// Pure event-loop settlement check for in-memory promises (no real timer).
+async function settledNow(promise, what) {
+  let settled = false;
+  const wrapped = Promise.resolve(promise).finally(() => { settled = true; });
+  for (let i = 0; i < 4 && !settled; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, true, `${what}: did not settle on event-loop turns`);
+  return wrapped;
 }
 
 // A run that ends only when its child is killed, as execFile's promise does.
@@ -274,7 +283,7 @@ test('when the signal aborts, the running child is killed with SIGKILL and the a
       assert.equal(hang.runs.length, 1, 'set-up: the child runs');
       assert.deepEqual(hang.kills, [], 'not killed before the abort');
       controller.abort();
-      assert.equal(await within(pending, 2000, `${what} to settle after the abort`), no);
+      assert.equal(await settledNow(pending, `${what} to settle after the abort`), no);
       assert.deepEqual(hang.kills, ['SIGKILL']);
     });
   }
@@ -286,7 +295,7 @@ test('with a signal that is aborted already nothing is left running and the answ
       const hang = hangingRun();
       const { clock, sleep } = heldTime();
       const opener = await chatOpener({ run: hang.run, clock, sleep, platform: 'darwin' });
-      assert.equal(await within(call(opener, { signal: AbortSignal.abort() }), 2000, `${what} to settle`), no);
+      assert.equal(await settledNow(call(opener, { signal: AbortSignal.abort() }), `${what} to settle`), no);
       assert.equal(hang.kills.length, hang.runs.length, 'each child that started was killed');
     });
   }
@@ -317,18 +326,25 @@ test('an abort after the child ended kills nothing', async (t) => {
 
 // A real child (this test's own node, never open or lsappinfo) that ignores
 // SIGTERM, in place of the first tool; what open asks after it answers as usual.
-const STUBBORN = "process.on('SIGTERM', () => {}); process.stdout.write('up'); setInterval(() => {}, 1000);";
+// MessageChannel keeps the child alive without a timer.
+const STUBBORN = "process.on('SIGTERM', () => {}); new (require('node:worker_threads').MessageChannel)().port1.on('message', () => {}); process.stdout.write('up');";
 
 function stubbornRun(t) {
   const children = [];
-  t.after(() => {
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  const exits = [];
+  t.after(async () => {
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exits[i];
+    }
   });
   const up = Promise.withResolvers();
   const run = (file, args, options) => {
     if (children.length > 0) return Promise.resolve({ stdout: usual(file, args), stderr: '' });
     const pending = realExecFile(process.execPath, ['-e', STUBBORN], options);
     children.push(pending.child);
+    exits.push(new Promise((resolve) => pending.child.once('exit', (code, signal) => resolve({ code, signal }))));
     pending.child.stdout.once('data', () => up.resolve());
     return pending;
   };
@@ -338,21 +354,25 @@ function stubbornRun(t) {
 test('a real child that ignores SIGTERM is ended by the time limit, and by the abort', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   for (const [what, call, no] of CALLS) {
     await t.test(`${what}: the time limit`, async (st) => {
+      // Real execFile timeout / killSignal: 'SIGKILL' on a real Node child is
+      // the literal contract under test here; only the test's own 60 s safety
+      // timeout bounds the wait so machine load cannot decide the result.
       const real = stubbornRun(st);
       const { clock, sleep } = heldTime();
       const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 500 });
-      assert.equal(await within(call(opener, {}), 2500, `${what} to give up`), no);
+      assert.equal(await call(opener, {}), no);
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });
     await t.test(`${what}: the abort`, async (st) => {
+      // Bounded only by the test's own 60 s safety timeout (no tight race).
       const real = stubbornRun(st);
       const { clock, sleep } = heldTime();
       const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 50_000 });
       const controller = new AbortController();
       const pending = call(opener, { signal: controller.signal });
-      await within(real.up, 5000, 'the child to be up');
+      await real.up;
       controller.abort();
-      assert.equal(await within(pending, 2000, `${what} to stop`), no);
+      assert.equal(await pending, no);
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });
   }

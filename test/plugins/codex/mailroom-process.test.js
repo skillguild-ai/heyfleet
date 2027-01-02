@@ -45,12 +45,14 @@ import { lines as wakeLines } from './wake-lines.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
 import { openStore } from '../../../core/store.js';
-import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/procs.js';
-import { certs, MINUTE } from '../../core/helpers/messages.js';
+import { scratch, requireProcessList } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
+import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
-  APP_CODEX, FAST, TOKENS, makeHome, codexStore, within, setIdentity, queueRecorder, unreadLine,
+  APP_CODEX, FAST, TOKENS, makeHome, codexStore, setIdentity, queueRecorder, unreadLine,
   listTree, pluginDir, scriptsDir, transcript, hookInput,
 } from './helpers.js';
 
@@ -81,25 +83,61 @@ function looks(answers = [], rest = APP_LOOK) {
   return { calls, lookUp };
 }
 
-// Resolves true when the promise settles within ms, else false.
-const settlesWithin = (promise, ms) => Promise.race([promise.then(() => true, () => true), sleep(ms).then(() => false)]);
+// Best-effort SQLite handle cleanup so scratch folder removal never hits an
+// open handle even if a stop() or closed promise hangs or rejects.
+function closeLeaseQuietly(lease) {
+  if (!lease) return;
+  try {
+    lease.release();
+  } catch {
+    // already closed or released
+  }
+  try {
+    lease.store?.close();
+  } catch {
+    // already closed
+  }
+}
+
+// Tracks settlement of a promise without setting any real timer.
+function trackSettled(promise) {
+  let settled = false;
+  const mark = () => { settled = true; };
+  Promise.resolve(promise).then(mark, mark);
+  return () => settled;
+}
 
 // A set-up Codex home with its store (no lease held), chats holding names,
-// and notices seeded as if pulled. start() runs startCodexMailroom on it with
-// test defaults; its token, unless given, is claimed first, as a tool server
-// does. stopAll() stops every handle it gave.
+// and notices seeded as if pulled, all on a held clock (installed before any
+// store, fake Google client, lease, mailroom, or tool server is created).
+// start() runs startCodexMailroom on it with test defaults; its token, unless
+// given, is claimed first, as a tool server does. stopAll() stops every handle
+// it gave with a tight fake-clock bound.
 async function world(t, { chats = [], notices = [] } = {}) {
   const s = scratch(t, 'issue121-mr-');
+  const clock = heldClock(t, T0);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
+  const outs = [];
+  const rawClient = google.client;
+  google.client = (label, hooks) => {
+    const c = rawClient(label, hooks);
+    outs.push(pullsOut(c, 20));
+    return c;
+  };
+  const stopLimitMs = () => Math.min(250, Math.max(50, ...outs.map((out) => out() + 50)));
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
-  const base = Date.now() - MINUTE; // the waker runs on the real clock
+  const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   for (const [chat, bot] of chats) await setIdentity(ctx.store, chat, bot);
   const seeded = notices.length > 0 ? await ctx.seed(notices, { now: base + 1000 }) : [];
   ctx.lease.release(); // the process's mailroom can take the lease at once
   const handles = [];
+  const openLeases = [];
+  s.onCleanup(() => {
+    for (const lease of openLeases) closeLeaseQuietly(lease);
+  });
   const start = async (options = {}) => {
     const token = 'token' in options ? options.token : claimMailroomProcess(ctx.store);
     const handle = await startCodexMailroom({
@@ -123,16 +161,17 @@ async function world(t, { chats = [], notices = [] } = {}) {
       token,
     });
     handles.push(handle);
+    if (handle.mailroom?.lease) openLeases.push(handle.mailroom.lease);
     return handle;
   };
-  const stopAll = () => Promise.all(handles.map((h) => within(h.stop(), 10_000, 'a handle to stop')));
-  return { s, b, google, ctx, seeded, start, stopAll, handles };
+  const stopAll = () => clock.finish(Promise.all(handles.map((h) => h.stop())), 'all handles to stop', stopLimitMs());
+  return { s, clock, b, google, ctx, seeded, start, stopAll, handles, openLeases, stopLimitMs };
 }
 
 // A Codex tool server on the world's home, initialized; end() closes it (once).
 async function toolServer(w, options = {}) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
     home: w.b.home,
     env: {},
@@ -148,11 +187,12 @@ async function toolServer(w, options = {}) {
     mailroom: FAST,
     ...options,
   });
+  if (server.mailroom?.lease) w.openLeases.push(server.mailroom.lease);
   let ended = null;
   const end = () => {
     if (!ended) {
       client.end();
-      ended = within(server.closed, 10_000, 'the tool server to close');
+      ended = w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs());
     }
     return ended;
   };
@@ -372,7 +412,16 @@ test('lookUpProcess: this process gives its executable, its words and a start ti
 
 test('the gate off: an Orca variable, no app-server pid, no token, a failed look, or a look that is not the app-server, opens nothing; the launch variables of computer use keep it on', TIMEOUT, async (t) => {
   const s = scratch(t, 'issue121-mr-');
+  const clock = heldClock(t, T0);
   const google = fakeGoogle({ emptyWaitMs: 20 });
+  const outs = [];
+  const rawClient = google.client;
+  google.client = (label, hooks) => {
+    const c = rawClient(label, hooks);
+    outs.push(pullsOut(c, 20));
+    return c;
+  };
+  const stopLimitMs = () => Math.min(250, Math.max(50, ...outs.map((out) => out() + 50)));
   const set = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   google.addSubscription(`inbox-${set.id}`);
   google.addSubscription(`dir-${set.id}`);
@@ -404,20 +453,24 @@ test('the gate off: an Orca variable, no app-server pid, no token, a failed look
       home: set.home, env, appServerPid, token, lookUp: l.lookUp, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
       pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
     });
+    s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
     try {
       assert.equal(handle.on, false, `${name}: on`);
       assert.equal(handle.running, false, `${name}: running`);
       assert.equal(handle.reason, 'off', `${name}: reason`);
       assert.ok(!handle.mailroom, `${name}: no mailroom`);
-      assert.equal(await within(handle.ended, 1000, `${name}: ended`), 'off', `${name}: ended at once with its reason`);
-      await sleep(60);
+      assert.equal(await clock.finish(handle.ended, `${name}: ended`, 200), 'off', `${name}: ended at once with its reason`);
+      await watch(clock, 60, () => {
+        assert.equal(pubsub.calls.length, 0, `${name}: no Google call`);
+        assert.deepEqual(q.calls, [], `${name}: no wake`);
+      });
     } finally {
-      await within(handle.stop(), 2000, `${name}: stop`);
+      await clock.finish(handle.stop(), `${name}: stop`, stopLimitMs());
     }
     if (notAsked) assert.deepEqual(l.calls, [], `${name}: lookUp not asked`);
     assert.deepEqual(listTree(set.home), before, `${name}: nothing created under home (no store)`);
-    assert.equal(pubsub.calls.length, 0, `${name}: no Google call`);
-    assert.deepEqual(q.calls, [], `${name}: no wake`);
+    assert.equal(pubsub.calls.length, 0, `${name}: no Google call after stop`);
+    assert.deepEqual(q.calls, [], `${name}: no wake after stop`);
   }
 
   // The contrast: the launch variables of Orca's computer use only, the app-server, a claimed token.
@@ -430,16 +483,18 @@ test('the gate off: an Orca variable, no app-server pid, no token, a failed look
     appServerPid: APP_PID, token, lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub: google.client('on'), tokens: TOKENS, certs, queue: queueRecorder(true).queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
+  s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
   try {
     assert.equal(handle.on, true, 'computer-use launch variables: on');
     assert.equal(handle.running, true, 'and running');
   } finally {
-    await within(handle.stop(), 10_000, 'stop');
+    await clock.finish(handle.stop(), 'stop', stopLimitMs());
   }
 });
 
 test('not set up: on, not running, reason not-set-up, nothing created, ended at once', TIMEOUT, async (t) => {
   const s = scratch(t, 'issue121-mr-');
+  const clock = heldClock(t, T0);
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
   const pubsub = fakeGoogle({ emptyWaitMs: 20 }).client('bare');
@@ -448,14 +503,15 @@ test('not set up: on, not running, reason not-set-up, nothing created, ended at 
     home, env: {}, appServerPid: APP_PID, token: 'ab12', lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
+  s.onCleanup(() => closeLeaseQuietly(handle.mailroom?.lease));
   try {
     assert.equal(handle.on, true);
     assert.equal(handle.running, false);
     assert.equal(handle.reason, 'not-set-up');
     assert.ok(!handle.mailroom, 'no mailroom');
-    assert.equal(await within(handle.ended, 1000, 'ended'), 'not-set-up');
+    assert.equal(await clock.finish(handle.ended, 'ended', 200), 'not-set-up');
   } finally {
-    await within(handle.stop(), 2000, 'stop');
+    await clock.finish(handle.stop(), 'stop', 200);
   }
   assert.deepEqual(listTree(home), [], 'nothing created under home');
   assert.equal(pubsub.calls.length, 0, 'no Google call');
@@ -480,12 +536,13 @@ test('a token the tool server did not claim gives not-asked: no row, a stale row
       assert.equal(handle.running, false, `${what}: not running`);
       assert.equal(handle.reason, 'not-asked', `${what}: reason`);
       assert.ok(!handle.mailroom, `${what}: no mailroom`);
-      assert.equal(await within(handle.ended, 1000, `${what}: ended`), 'not-asked');
-      await sleep(100);
-      assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged (none written)`);
-      assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
-      assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
-      assert.deepEqual(q.calls, [], `${what}: no wake`);
+      assert.equal(await w.clock.finish(handle.ended, `${what}: ended`, 200), 'not-asked');
+      await watch(w.clock, 100, () => {
+        assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged (none written)`);
+        assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
+        assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
+        assert.deepEqual(q.calls, [], `${what}: no wake`);
+      });
     }
   } finally {
     await w.stopAll();
@@ -507,11 +564,12 @@ test('a current row of another token gives already-running (an older build\'s pr
       assert.equal(handle.running, false, `${what}: not running`);
       assert.equal(handle.reason, 'already-running', `${what}: reason`);
       assert.ok(!handle.mailroom, `${what}: no mailroom`);
-      assert.equal(await within(handle.ended, 1000, `${what}: ended`), 'already-running');
-      await sleep(100);
-      assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged`);
-      assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
-      assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
+      assert.equal(await w.clock.finish(handle.ended, `${what}: ended`, 200), 'already-running');
+      await watch(w.clock, 100, () => {
+        assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged`);
+        assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
+        assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
+      });
     }
   } finally {
     await w.stopAll();
@@ -533,11 +591,11 @@ test('with the claimed token it runs: the row holds only { token, at: clock() },
     assert.equal(handle.running, true);
     assert.ok(handle.mailroom, 'a mailroom');
     assert.deepEqual(JSON.parse(rawRow(w.ctx.store)), { token, at }, 'only the token and the time');
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the mailroom to be active', SOON);
     assert.notEqual(holderOf(w.ctx.store), null, 'the lease is held');
-    await waitFor(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'an inbox pull by the process' });
-    await waitFor(() => alive.includes(APP_PID), { timeoutMs: SOON, what: 'alive to be asked about the app-server pid' });
-    await waitFor(() => l.calls.length >= 2, { timeoutMs: SOON, what: 'a closer look after the first' });
+    await w.clock.until(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, 'an inbox pull by the process', SOON);
+    await w.clock.until(() => alive.includes(APP_PID), 'alive to be asked about the app-server pid', SOON);
+    await w.clock.until(() => l.calls.length >= 2, 'a closer look after the first', SOON);
     assert.ok(l.calls.every((pid) => pid === APP_PID), `lookUp asked only about the app-server: ${l.calls}`);
     assert.deepEqual(rowKeys(w.ctx.store), ['at', 'token'], 'still only the token and the time while it runs');
   } finally {
@@ -554,9 +612,9 @@ test('it renews at every renewMs while the row is still its own, with the same t
     const first = readMailroomProcess(w.ctx.store);
     assert.equal(first.at, now);
     now += 5000;
-    await waitFor(() => readMailroomProcess(w.ctx.store)?.at === now, { timeoutMs: SOON, what: 'the row to be renewed' });
+    await w.clock.until(() => readMailroomProcess(w.ctx.store)?.at === now, 'the row to be renewed', SOON);
     now += 5000;
-    await waitFor(() => readMailroomProcess(w.ctx.store)?.at === now, { timeoutMs: SOON, what: 'the row to be renewed again' });
+    await w.clock.until(() => readMailroomProcess(w.ctx.store)?.at === now, 'the row to be renewed again', SOON);
     assert.deepEqual(JSON.parse(rawRow(w.ctx.store)), { token: first.token, at: now }, 'the same token, nothing else');
     assert.equal(handle.running, true);
   } finally {
@@ -572,14 +630,14 @@ test('alive false ends it with app-server-gone: mailroom stopped, lease released
     let up = true;
     const handle = await w.start({ alive: () => up });
     assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the mailroom to be active', SOON);
     assert.notEqual(holderOf(w.ctx.store), null, 'set-up: the lease is held');
     up = false;
-    assert.equal(await within(handle.ended, SOON, 'ended'), 'app-server-gone');
+    assert.equal(await w.clock.finish(handle.ended, 'ended', w.stopLimitMs()), 'app-server-gone');
     assert.equal(handle.mailroom.state, 'stopped', 'the mailroom stopped');
     assert.equal(holderOf(w.ctx.store), null, 'the lease released');
     assert.equal(rawRow(w.ctx.store), null, 'its row deleted');
-    await within(handle.stop(), 2000, 'stop after the end is fine');
+    await w.clock.finish(handle.stop(), 'stop after the end is fine', 200);
   } finally {
     await w.stopAll();
   }
@@ -596,13 +654,16 @@ test('a closer look that finds another process (another start time, another exec
       let replaced = false;
       const l = looks([], () => (replaced ? later : APP_LOOK));
       const handle = await w.start({ lookUp: l.lookUp, lookCloserMs: 30 });
+      const ended = trackSettled(handle.ended);
       assert.equal(handle.running, true, `${what}: running`);
-      await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: `${what}: active` });
-      await waitFor(() => l.calls.length >= 2, { timeoutMs: SOON, what: `${what}: a closer look` });
-      assert.equal(await settlesWithin(handle.ended, 100), false, `${what}: still running while the look is the same`);
+      await w.clock.until(() => handle.mailroom.state === 'active', `${what}: active`, SOON);
+      await w.clock.until(() => l.calls.length >= 2, `${what}: a closer look`, SOON);
+      await watch(w.clock, 100, () => {
+        assert.equal(ended(), false, `${what}: still running while the look is the same`);
+      });
       replaced = true;
       const looked = l.calls.length;
-      assert.equal(await within(handle.ended, SOON, `${what}: ended`), 'app-server-gone', what);
+      assert.equal(await w.clock.finish(handle.ended, `${what}: ended`, w.stopLimitMs()), 'app-server-gone', what);
       assert.ok(l.calls.length <= looked + 2, `${what}: at the first look that differed (${l.calls.length - looked} looks)`);
       assert.equal(holderOf(w.ctx.store), null, `${what}: the lease released`);
       assert.equal(rawRow(w.ctx.store), null, `${what}: its row deleted`);
@@ -664,7 +725,7 @@ async function startByHand(w, what, options = {}) {
   const token = claimMailroomProcess(w.ctx.store);
   const handle = await w.start({ every: h.every, watchEveryMs: WATCH_MS, renewMs: RENEW_MS, lookCloserMs: 0, ...options, token });
   assert.equal(handle.running, true, `${what}: running`);
-  await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: `${what}: the mailroom to be active` });
+  await w.clock.until(() => handle.mailroom.state === 'active', `${what}: the mailroom to be active`, SOON);
   return { handle, token, watch: h.one(WATCH_MS), renew: h.one(RENEW_MS) };
 }
 
@@ -685,7 +746,7 @@ async function stillRunsThenStops(w, run, what) {
   assert.notEqual(holderOf(w.ctx.store), null, `${what}: the store names a lease holder`);
   assert.equal(readMailroomProcess(w.ctx.store)?.token, run.token, `${what}: its row is still there, with its token`);
   run.handle.stop();
-  assert.equal(await within(run.handle.ended, 10_000, `${what}: ended after stop()`), 'stopped', `${what}: stop() ends it, so nothing ended it before`);
+  assert.equal(await w.clock.finish(run.handle.ended, `${what}: ended after stop()`, w.stopLimitMs()), 'stopped', `${what}: stop() ends it, so nothing ended it before`);
   assert.equal(holderOf(w.ctx.store), null, `${what}: the lease released at the stop`);
   assert.equal(rawRow(w.ctx.store), null, `${what}: its row deleted at the stop`);
 }
@@ -725,7 +786,7 @@ test('failed looks, then alive false: it ends with app-server-gone, lease releas
         up = false;
         fail = false;
         run.watch.fn();
-        assert.equal(await within(run.handle.ended, SOON, `${name}: ended`), 'app-server-gone', name);
+        assert.equal(await w.clock.finish(run.handle.ended, `${name}: ended`, w.stopLimitMs()), 'app-server-gone', name);
         assert.equal(run.handle.mailroom.state, 'stopped', `${name}: the mailroom stopped`);
         assert.equal(holderOf(w.ctx.store), null, `${name}: the lease released`);
         assert.equal(rawRow(w.ctx.store), null, `${name}: its row deleted`);
@@ -750,7 +811,7 @@ test('failed looks, then a look that answers with another process (another start
       watchTimes(run, 5, name);
       answers = true;
       run.watch.fn();
-      assert.equal(await within(run.handle.ended, SOON, `${name}: ended`), 'app-server-gone', name);
+      assert.equal(await w.clock.finish(run.handle.ended, `${name}: ended`, w.stopLimitMs()), 'app-server-gone', name);
       assert.equal(holderOf(w.ctx.store), null, `${name}: the lease released`);
       assert.equal(rawRow(w.ctx.store), null, `${name}: its row deleted`);
     }
@@ -782,10 +843,10 @@ test('stop() ends it with stopped, releases the lease and deletes the row; calli
   try {
     const handle = await w.start({});
     assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
-    await within(Promise.all([handle.stop(), handle.stop()]), 10_000, 'two stops at once');
-    await within(handle.stop(), 2000, 'a third stop');
-    assert.equal(await within(handle.ended, 1000, 'ended'), 'stopped');
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the mailroom to be active', SOON);
+    await w.clock.finish(Promise.all([handle.stop(), handle.stop()]), 'two stops at once', w.stopLimitMs());
+    await w.clock.finish(handle.stop(), 'a third stop', 200);
+    assert.equal(await w.clock.finish(handle.ended, 'ended', 200), 'stopped');
     assert.equal(handle.mailroom.state, 'stopped');
     assert.equal(holderOf(w.ctx.store), null, 'the lease released');
     assert.equal(rawRow(w.ctx.store), null, 'its row deleted');
@@ -799,10 +860,10 @@ test('a row taken by another token ends it with replaced at a renewal; it leaves
   try {
     const handle = await w.start({ renewMs: 30 });
     assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the mailroom to be active', SOON);
     writeRow(w.ctx.store, { token: 'another-process', at: Date.now() });
     const raw = rawRow(w.ctx.store);
-    assert.equal(await within(handle.ended, SOON, 'ended'), 'replaced');
+    assert.equal(await w.clock.finish(handle.ended, 'ended', w.stopLimitMs()), 'replaced');
     assert.equal(rawRow(w.ctx.store), raw, 'the other process\'s row is left as it was');
     assert.equal(handle.mailroom.state, 'stopped');
     assert.equal(holderOf(w.ctx.store), null, 'the lease released');
@@ -820,14 +881,15 @@ test('scenario "The mailroom outlives the chats": a notice for a chat holding kq
     const pubsub = w.google.client('background');
     const handle = await w.start({ queue: q.queue, pubsub });
     assert.equal(handle.running, true);
-    await waitFor(() => q.calls.length >= 1, { timeoutMs: SOON, what: 'the wake of kq' });
+    await w.clock.until(() => q.calls.length >= 1, 'the wake of kq', SOON);
     assert.equal(q.calls[0][0], 'chat-kq');
     assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kq')), q.calls[0][1]);
     assert.ok(!q.calls[0][1].includes('secret body 121'), 'no notice text in the wake');
     assert.equal(attemptCount(w.ctx.store, { messageId: w.seeded[0].id, chat: 'chat-kq', channel: 'queue' }), 1);
-    await waitFor(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'the process to pull the inbox' });
-    await sleep(200);
-    assert.equal(q.calls.length, 1, 'one wake only');
+    await w.clock.until(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, 'the process to pull the inbox', SOON);
+    await watch(w.clock, 200, () => {
+      assert.equal(q.calls.length, 1, 'one wake only');
+    });
   } finally {
     await w.stopAll();
   }
@@ -839,12 +901,13 @@ test('scenario "The app quits": a codex queue in flight is aborted; its claims, 
   try {
     const calls = [];
     // Stays in flight until its signal aborts, then answers as codexQueue does
-    // for a run stopped on close: 'unknown'. Without a signal it gives up after 3 s.
+    // for a run stopped on close: 'unknown'. Without a signal it resolves right
+    // away so the assertion below fails fast with no timer.
     const queue = (chat, message, options) => new Promise((resolve) => {
       const signal = options?.signal;
       calls.push({ chat, message, signal });
       if (!signal) {
-        setTimeout(() => resolve('unknown'), 3000);
+        resolve('unknown');
         return;
       }
       if (signal.aborted) resolve('unknown');
@@ -854,10 +917,10 @@ test('scenario "The app quits": a codex queue in flight is aborted; its claims, 
     let up = true;
     const handle = await w.start({ queue, alive: () => up, log: (...a) => lines.push(a.join(' ')) });
     assert.equal(handle.running, true);
-    await waitFor(() => calls.length === 1, { timeoutMs: SOON, what: 'codex queue to be in flight' });
-    up = false;
-    assert.equal(await within(handle.ended, SOON, 'ended'), 'app-server-gone');
+    await w.clock.until(() => calls.length === 1, 'codex queue to be in flight', SOON);
     assert.ok(calls[0].signal, 'the queue got a signal');
+    up = false;
+    assert.equal(await w.clock.finish(handle.ended, 'ended', w.stopLimitMs()), 'app-server-gone');
     assert.equal(calls[0].signal.aborted, true, 'the queue in flight was aborted');
     assert.equal(calls.length, 1, 'no second queue');
 
@@ -894,18 +957,19 @@ test('scenario "The first tool server of a run": it claims the row, starts the p
     ts = await toolServer(w, { pubsub: tsClient, startMailroomProcess: bg.start });
     assert.equal(ts.server.on, true);
     assert.ok(ts.server.mailroom, 'the tool server has its own mailroom runner');
-    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'the process to be started' });
+    await w.clock.until(() => bg.calls.length >= 1, 'the process to be started', SOON);
     const [call] = bg.calls;
     assert.match(call.token, HEX, 'started with a claimed token');
     assert.equal(JSON.parse(call.row).token, call.token, 'the row held that token when the process was started');
-    const handle = await within(bg.runs[0].ready, SOON, 'the background run to start');
+    const handle = await w.clock.finish(bg.runs[0].ready, 'the background run to start', SOON);
     assert.equal(handle.running, true, 'the background run runs with that token');
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the background run to hold the mailroom' });
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the background run to hold the mailroom', SOON);
     // Longer than FAST.takeoverMs: the tool server stays a standby all along.
-    await sleep(FAST.takeoverMs * 3);
-    assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
-    assert.equal(tsClient.calls.length, 0, 'the tool server never called Google');
-    assert.equal(bg.calls.length, 1, 'one process only');
+    await watch(w.clock, FAST.takeoverMs * 3, () => {
+      assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
+      assert.equal(tsClient.calls.length, 0, 'the tool server never called Google');
+      assert.equal(bg.calls.length, 1, 'one process only');
+    });
     assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the tools are served');
   } finally {
     await ts?.end();
@@ -924,13 +988,14 @@ test('scenario "Two tool servers start at once": exactly one process is started,
       toolServer(w, { pubsub: a, startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 }),
       toolServer(w, { pubsub: b, startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 }),
     ]));
-    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'a process to be started' });
-    const handle = await within(bg.runs[0].ready, SOON, 'the background run to start');
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the background run to hold the mailroom' });
-    await sleep(FAST.takeoverMs * 2);
-    assert.equal(bg.calls.length, 1, 'exactly one process started');
-    assert.equal(a.calls.length + b.calls.length, 0, 'neither tool server called Google');
-    for (const ts of servers) assert.equal(ts.server.mailroom.state, 'standby');
+    await w.clock.until(() => bg.calls.length >= 1, 'a process to be started', SOON);
+    const handle = await w.clock.finish(bg.runs[0].ready, 'the background run to start', SOON);
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the background run to hold the mailroom', SOON);
+    await watch(w.clock, FAST.takeoverMs * 2, () => {
+      assert.equal(bg.calls.length, 1, 'exactly one process started');
+      assert.equal(a.calls.length + b.calls.length, 0, 'neither tool server called Google');
+      for (const ts of servers) assert.equal(ts.server.mailroom.state, 'standby');
+    });
   } finally {
     for (const ts of servers) await ts.end();
     await w.stopAll();
@@ -943,15 +1008,16 @@ test('a tool server that starts while the process runs stays a standby, and take
   try {
     const handle = await w.start({});
     assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the process\'s mailroom to be active' });
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the process\'s mailroom to be active', SOON);
     const tsClient = w.google.client('tool-server');
     ts = await toolServer(w, { pubsub: tsClient });
-    await sleep(FAST.takeoverMs * 2);
-    assert.equal(ts.server.mailroom.state, 'standby');
-    assert.equal(pulls(tsClient, `inbox-${w.b.id}`), 0, 'the tool server does not pull meanwhile');
-    await within(handle.stop(), 10_000, 'the process to stop');
-    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take over' });
-    await waitFor(() => pulls(tsClient, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'the tool server to pull' });
+    await watch(w.clock, FAST.takeoverMs * 2, () => {
+      assert.equal(ts.server.mailroom.state, 'standby');
+      assert.equal(pulls(tsClient, `inbox-${w.b.id}`), 0, 'the tool server does not pull meanwhile');
+    });
+    await w.clock.finish(handle.stop(), 'the process to stop', w.stopLimitMs());
+    await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take over', SOON);
+    await w.clock.until(() => pulls(tsClient, `inbox-${w.b.id}`) > 0, 'the tool server to pull', SOON);
   } finally {
     await ts?.end();
     await w.stopAll();
@@ -964,16 +1030,16 @@ test('scenario "The background process stops by itself": the tool server starts 
   try {
     const bg = backgroundStarter(w);
     ts = await toolServer(w, { startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 });
-    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'the first process' });
-    const first = await within(bg.runs[0].ready, SOON, 'the first run');
-    await waitFor(() => first.mailroom.state === 'active', { timeoutMs: SOON, what: 'the first run to hold the mailroom' });
-    await within(first.stop(), 10_000, 'the first run to stop');
-    await waitFor(() => bg.calls.length >= 2, { timeoutMs: SOON, what: 'a new process' });
+    await w.clock.until(() => bg.calls.length >= 1, 'the first process', SOON);
+    const first = await w.clock.finish(bg.runs[0].ready, 'the first run', SOON);
+    await w.clock.until(() => first.mailroom.state === 'active', 'the first run to hold the mailroom', SOON);
+    await w.clock.finish(first.stop(), 'the first run to stop', w.stopLimitMs());
+    await w.clock.until(() => bg.calls.length >= 2, 'a new process', SOON);
     assert.notEqual(bg.calls[1].token, bg.calls[0].token, 'with a new token');
-    const second = await within(bg.runs[1].ready, SOON, 'the second run');
+    const second = await w.clock.finish(bg.runs[1].ready, 'the second run', SOON);
     assert.equal(second.running, true);
-    await waitFor(() => second.mailroom.state === 'active', { timeoutMs: SOON, what: 'the new process to hold the mailroom' });
-    await waitFor(() => ts.server.mailroom.state === 'standby', { timeoutMs: SOON, what: 'the tool server to be a standby again' });
+    await w.clock.until(() => second.mailroom.state === 'active', 'the new process to hold the mailroom', SOON);
+    await w.clock.until(() => ts.server.mailroom.state === 'standby', 'the tool server to be a standby again', SOON);
   } finally {
     await ts?.end();
     await w.stopAll();
@@ -985,22 +1051,24 @@ test('a tool server that holds the lease gives it up once a current row appears,
   let ts = null;
   try {
     ts = await toolServer(w, {}); // no startMailroomProcess: nothing is claimed
-    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to hold the lease with no row' });
-    await sleep(100);
-    assert.equal(rawRow(w.ctx.store), null, 'with no startMailroomProcess nothing is claimed');
+    await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to hold the lease with no row', SOON);
+    await watch(w.clock, 100, () => {
+      assert.equal(rawRow(w.ctx.store), null, 'with no startMailroomProcess nothing is claimed');
+    });
 
     const token = claimMailroomProcess(w.ctx.store);
-    await waitFor(() => ts.server.mailroom.state === 'standby', { timeoutMs: 2000, what: 'the tool server to give the lease up' });
-    await waitFor(() => holderOf(w.ctx.store) === null, { timeoutMs: 2000, what: 'the lease to be released' });
+    await w.clock.until(() => ts.server.mailroom.state === 'standby', 'the tool server to give the lease up', 2000);
+    await w.clock.until(() => holderOf(w.ctx.store) === null, 'the lease to be released', 2000);
 
     const handle = await w.start({ token });
     assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the process to take the lease' });
-    await sleep(FAST.takeoverMs);
-    assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
+    await w.clock.until(() => handle.mailroom.state === 'active', 'the process to take the lease', SOON);
+    await watch(w.clock, FAST.takeoverMs, () => {
+      assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
+    });
 
-    await within(handle.stop(), 10_000, 'the process to stop');
-    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease back' });
+    await w.clock.finish(handle.stop(), 'the process to stop', w.stopLimitMs());
+    await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take the lease back', SOON);
   } finally {
     await ts?.end();
     await w.stopAll();
@@ -1015,10 +1083,11 @@ test('a tool server takes the lease when the row goes stale (a crashed process),
     writeRow(w.ctx.store, { token: 'crashed-process', at: rowAt });
     const tsClient = w.google.client('tool-server');
     ts = await toolServer(w, { pubsub: tsClient });
-    await sleep(300);
-    assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
-    assert.equal(pulls(tsClient), 0, 'no pull while the row is current');
-    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease once the row is stale' });
+    await watch(w.clock, 300, () => {
+      assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
+      assert.equal(pulls(tsClient), 0, 'no pull while the row is current');
+    });
+    await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take the lease once the row is stale', SOON);
     assert.ok(Date.now() >= rowAt + PROCESS_STALE_MS, 'only after the row went stale');
   } finally {
     await ts?.end();
@@ -1035,11 +1104,11 @@ test('a startMailroomProcess that gives null or throws has the row released at o
       const s = starter(w, fn);
       const ts = await toolServer(w, { startMailroomProcess: s.start });
       try {
-        await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the start' });
+        await w.clock.until(() => s.calls.length >= 1, 'the start', SOON);
         assert.match(s.calls[0].args[0], HEX, 'called with the claimed token');
         assert.equal(JSON.parse(s.calls[0].row).token, s.calls[0].args[0], 'claimed before the start');
         assert.equal(rawRow(w.ctx.store), null, 'the row released at once');
-        await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease' });
+        await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take the lease', SOON);
         assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
       } finally {
         await ts.end();
@@ -1055,14 +1124,15 @@ test('when the child it started exits, the tool server releases the row if it st
     const s = starter(w, () => (child = fakeChild()));
     const ts = await toolServer(w, { startMailroomProcess: s.start });
     try {
-      await waitFor(() => child !== null, { timeoutMs: SOON, what: 'the start' });
+      await w.clock.until(() => child !== null, 'the start', SOON);
       const token = s.calls[0].args[0];
-      await sleep(FAST.takeoverMs);
-      assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'the row stays while the child runs');
-      assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
+      await watch(w.clock, FAST.takeoverMs, () => {
+        assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'the row stays while the child runs');
+        assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
+      });
       child.emit('exit', 1, null);
-      await waitFor(() => rawRow(w.ctx.store) === null, { timeoutMs: SOON, what: 'the row to be released' });
-      await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease' });
+      await w.clock.until(() => rawRow(w.ctx.store) === null, 'the row to be released', SOON);
+      await w.clock.until(() => ts.server.mailroom.state === 'active', 'the tool server to take the lease', SOON);
     } finally {
       await ts.end();
     }
@@ -1073,12 +1143,13 @@ test('when the child it started exits, the tool server releases the row if it st
     const s = starter(w, () => (child = fakeChild()));
     const ts = await toolServer(w, { startMailroomProcess: s.start });
     try {
-      await waitFor(() => child !== null, { timeoutMs: SOON, what: 'the start' });
+      await w.clock.until(() => child !== null, 'the start', SOON);
       writeRow(w.ctx.store, { token: 'another-process', at: Date.now() });
       const raw = rawRow(w.ctx.store);
       child.emit('exit', 0, null);
-      await sleep(200);
-      assert.equal(rawRow(w.ctx.store), raw, 'the other row is not released');
+      await watch(w.clock, 200, () => {
+        assert.equal(rawRow(w.ctx.store), raw, 'the other row is not released');
+      });
     } finally {
       await ts.end();
     }
@@ -1092,7 +1163,7 @@ test('the tool server calls startMailroomProcess(token, { confirm, onRefused }) 
   const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start });
   try {
-    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call at start' });
+    await w.clock.until(() => s.calls.length >= 1, 'the call at start', SOON);
     assert.equal(s.calls[0].args.length, 2, 'two arguments: the token, then { confirm }');
     assert.match(s.calls[0].args[0], HEX, 'the token');
     const second = s.calls[0].args[1];
@@ -1100,8 +1171,9 @@ test('the tool server calls startMailroomProcess(token, { confirm, onRefused }) 
     assert.equal(typeof second.confirm, 'function', 'its confirm is a function');
     assert.equal(typeof second.onRefused, 'function', 'its onRefused is a function (2026-12-28: a refusal goes to the tool server\'s log)');
     assert.equal(readMailroomProcess(w.ctx.store)?.token, s.calls[0].args[0], 'the row holds that token');
-    await sleep(300);
-    assert.equal(s.calls.length, 1, 'once only: the default is once a minute');
+    await watch(w.clock, 300, () => {
+      assert.equal(s.calls.length, 1, 'once only: the default is once a minute');
+    });
   } finally {
     await ts.end();
   }
@@ -1114,7 +1186,7 @@ test('the tool server tries again every mailroomProcessEveryMs while no process 
   });
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 30 });
   try {
-    await waitFor(() => s.calls.length >= 3, { timeoutMs: SOON, what: 'three calls' });
+    await w.clock.until(() => s.calls.length >= 3, 'three calls', SOON);
     assert.equal(new Set(s.calls.map((c) => c.args[0])).size, s.calls.length, 'a new token each time');
     assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
   } finally {
@@ -1130,10 +1202,11 @@ test('the tool server does not start a process while a current row is there (an 
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 30 });
   try {
     assert.equal(s.calls.length, 0, 'not at start: the row is current');
-    await sleep(200);
-    assert.equal(s.calls.length, 0, 'not while the row is current');
-    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'a call once the row went stale' });
-    assert.ok(s.calls[0].at >= rowAt + PROCESS_STALE_MS - 5, `called only once stale: ${s.calls[0].at - rowAt} ms after the row's at`);
+    await watch(w.clock, 200, () => {
+      assert.equal(s.calls.length, 0, 'not while the row is current');
+    });
+    await w.clock.until(() => s.calls.length >= 1, 'a call once the row went stale', SOON);
+    assert.ok(s.calls[0].at >= rowAt + PROCESS_STALE_MS, `called only once stale: ${s.calls[0].at - rowAt} ms after the row's at`);
     assert.deepEqual(rowKeys(w.ctx.store), ['at', 'token'], 'the new row holds only a token and a time');
     assert.equal(readMailroomProcess(w.ctx.store).token, s.calls[0].args[0]);
   } finally {
@@ -1159,9 +1232,10 @@ test('the tool server never claims or starts when off or not set up', TIMEOUT, a
       } else {
         assert.equal(ts.server.on, false, `${name}: off`);
       }
-      await sleep(250);
-      assert.equal(s.calls.length, 0, `${name}: never called`);
-      assert.equal(rawRow(w.ctx.store), null, `${name}: nothing claimed`);
+      await watch(w.clock, 250, () => {
+        assert.equal(s.calls.length, 0, `${name}: never called`);
+        assert.equal(rawRow(w.ctx.store), null, `${name}: nothing claimed`);
+      });
     } finally {
       await ts.end();
     }
@@ -1171,7 +1245,7 @@ test('the tool server never claims or starts when off or not set up', TIMEOUT, a
   const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 20 });
   try {
-    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call of a server that is on and set up' });
+    await w.clock.until(() => s.calls.length >= 1, 'the call of a server that is on and set up', SOON);
   } finally {
     await ts.end();
   }
@@ -1181,11 +1255,13 @@ test('the tool server starts no process after it has closed', TIMEOUT, async (t)
   const w = await world(t);
   const s = starter(w, () => null);
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 20 });
-  await waitFor(() => s.calls.length >= 2, { timeoutMs: SOON, what: 'two calls while open' });
-  await ts.end();
+  await w.clock.until(() => s.calls.length >= 2, 'two calls while open', SOON);
+  // Snapshot before closing so a sync, setImmediate, or 0 ms late call fails.
   const n = s.calls.length;
-  await sleep(300);
-  assert.equal(s.calls.length, n, 'no call after close');
+  await ts.end();
+  await watch(w.clock, 300, () => {
+    assert.equal(s.calls.length, n, 'no call after close');
+  });
 });
 
 // A Pub/Sub client whose publishes wait until release() (each one counted when it starts).
@@ -1205,29 +1281,33 @@ function heldPublishes(inner) {
 test('the tool server starts no process after its input ended, while a card publish still holds its close open', TIMEOUT, async (t) => {
   const w = await world(t);
   const held = heldPublishes(w.google.client('tool-server'));
+  w.s.onCleanup(() => held.release());
   const s = starter(w, () => null); // no process runs, so the row is released each time
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
     home: w.b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: held.client, tokens: TOKENS, certs,
     queue: queueRecorder(true).queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
     startMailroomProcess: s.start, mailroomProcessEveryMs: 50,
   });
+  if (server.mailroom?.lease) w.openLeases.push(server.mailroom.lease);
+  const closed = trackSettled(server.closed);
   try {
     await client.initialize();
-    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to hold the lease' });
-    await waitFor(() => held.started.length >= 1, { timeoutMs: SOON, what: 'a publish to be held open' });
-    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'a call while open' });
-    client.end();
-    await sleep(20);
+    await w.clock.until(() => server.mailroom.state === 'active', 'the tool server to hold the lease', SOON);
+    await w.clock.until(() => held.started.length >= 1, 'a publish to be held open', SOON);
+    await w.clock.until(() => s.calls.length >= 1, 'a call while open', SOON);
+    // Snapshot before ending input so a sync, setImmediate, or 0 ms late call fails.
     const n = s.calls.length;
-    await sleep(400); // eight intervals, with the publish still held
-    assert.equal(await settlesWithin(server.closed, 0), false, 'set-up: the close still waits for the publish');
-    assert.equal(s.calls.length, n, 'no call after the input ended');
+    client.end();
+    await watch(w.clock, 400, () => {
+      assert.equal(closed(), false, 'set-up: the close still waits for the publish');
+      assert.equal(s.calls.length, n, 'no call after the input ended');
+    });
   } finally {
     held.release();
     client.end();
-    await within(server.closed, 10_000, 'the tool server to close');
+    await w.clock.finish(server.closed, 'the tool server to close', w.stopLimitMs());
   }
 });
 

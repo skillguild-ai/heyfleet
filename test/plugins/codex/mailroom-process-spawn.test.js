@@ -52,7 +52,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer,
 } from '../../../plugins/codex/scripts/mailroom.js';
-import { scratch, waitFor, sleep, requireProcessList } from '../../core/helpers/procs.js';
+import { scratch, waitFor, requireProcessList } from '../../core/helpers/procs.js';
 import { makeHome, codexStore, envWithoutOrca, within, listTree, pluginDir, scriptsDir } from './helpers.js';
 import { appServerChain } from './chain.js';
 import { olderStore, storeUntouched, assertSameStore } from './older-store.js';
@@ -175,6 +175,10 @@ function answerIfAsked(c, answer) {
 //   token's receipt to the release a referenced MessageChannel keeps the
 //   process up, also once the tool server has gone; both ports are closed at
 //   the release.
+// - With OBSERVE_WATCH_PINGS=1, each successful process.kill(pid, 0) (the
+//   watch loop's check that the app-server still runs) is counted in
+//   <dir>/<pid>.pings.json, so a test can wait for a real watch check after
+//   the tool server has exited without sleeping.
 // - With OBSERVE_FAIL_PS_AT_RELEASE=1 too, every child_process.spawnSync of
 //   /bin/ps fails (status 1, no output) from that release on: the checks
 //   before the ask still see the real ps.
@@ -211,6 +215,18 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
       const name = typeof target === 'string' ? setupFiles.get(path.resolve(target)) : undefined;
       if (name) setupReads[name] += 1;
       return real.call(this, target, ...rest);
+    };
+  }
+  if (process.env.OBSERVE_WATCH_PINGS === '1') {
+    let pings = 0;
+    const realKill = process.kill.bind(process);
+    process.kill = function (target, signal) {
+      const ok = realKill(target, signal);
+      if (signal === 0) {
+        pings += 1;
+        record(process.pid + '.pings.json', { pid: process.pid, target, pings });
+      }
+      return ok;
     };
   }
   let failPs = false;
@@ -432,6 +448,10 @@ async function world(t) {
     const file = path.join(observeDir, `server-${server.pid}.json`);
     return server.pid !== null && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
+  const watchPings = (pid) => {
+    const file = path.join(observeDir, `${pid}.pings.json`);
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).pings : 0;
+  };
   const held = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.held')).map((name) => {
     const pid = Number(name.slice(0, -'.held'.length));
     if (!mailrooms.has(pid)) mailrooms.set(pid, SCRIPT);
@@ -456,7 +476,7 @@ async function world(t) {
     return ctx;
   };
   return {
-    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, serverExit, endedNormally, emptyPath, setUp, storeOf,
+    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, serverExit, watchPings, endedNormally, emptyPath, setUp, storeOf,
   };
 }
 
@@ -806,10 +826,12 @@ test('scenario "The app quits or its app-server ends": the running script ends w
   const w = await world(t);
   const b = w.setUp();
   const ctx = w.storeOf(b.home);
-  const server = w.serve(b.home);
+  const server = w.serve(b.home, undefined, { OBSERVE_WATCH_PINGS: '1' });
   const pid = await w.running(ctx.store, server);
   await w.endServer(server);
-  await sleep(300);
+  await waitFor(() => w.serverExit(server) !== null, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the tool server to exit' });
+  const pingsAfterServerExit = w.watchPings(pid);
+  await waitFor(() => w.watchPings(pid) > pingsAfterServerExit, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the watch loop to check the app-server after the tool server exited' });
   assert.equal(w.ours(pid), true, 'it keeps running while the app-server runs, also with no tool server');
 
   w.app.proc.kill('SIGKILL');
