@@ -13,31 +13,133 @@
 // `checkChat` and `sendMessage` are stand-ins, so no app is reached.
 // What each does when a message of a pull fails is in
 // message-failure-one-line.test.js.
+//
+// Time (2027-01-01): each test puts Date, setTimeout, setInterval,
+// AbortSignal.timeout and performance.now on one clock that only the test
+// moves, before any home, lease or mailroom starts. Calls on the wire to the
+// local refusing server and the fake orca shell child are waited for as real
+// I/O without moving the test's clock. The per-test timeout is only a safety
+// limit.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { idText, isFriend } from '../../core/friends.js';
 import { startOrcaMailroom } from '../../plugins/orca/bin/mailroom.js';
 import { startCopilotMailroom } from '../../plugins/orca/bin/copilot.js';
 import { startAntigravityMailroom } from '../../plugins/antigravity/sidecars/mailroom/main.js';
-import { A, C, ACCOUNT_B, DAY, HOUR, addOnly, certs as goodCerts, makeMessage, makeToken, mid, storeCardOf } from '../core/helpers/messages.js';
+import { A, C, NOW, ACCOUNT_B, DAY, HOUR, addOnly, certs as goodCerts, makeMessage, makeToken, mid, storeCardOf } from '../core/helpers/messages.js';
 import { APP_NAME, FORBIDDEN_CLI } from '../core/helpers/not-set-up.js';
-import { repoRoot, scratch, sleep, waitFor } from '../core/helpers/procs.js';
+import { repoRoot, scratch, waitFor } from '../core/helpers/procs.js';
+import { pullsOut, watch } from '../core/fixtures/held-watch.js';
 import { FAST, KQ_ID, HOME_S, TOKENS, botHome, fakeOrca, fakeOrcaBin, makeBotFolder, ownChat, psOf, terminals } from './orca/helpers.js';
 import { ACCOUNT, BROKEN_WRITE, INBOX, NOTICE, QUOTE, TOKEN, appHome, assertNothingPrivate, brokenCerts, countBrokenCommits } from './app-home.js';
 
 const T = { timeout: 60_000 };
-const LONG = 20_000; // only an upper limit, for a busy machine
-const SOON = 5000; // the same, for a line that a missing feature never writes
+const EMPTY_WAIT_MS = 10; // matches appHome's fakeGoogle emptyWaitMs
+const CLOSE_LIMIT_MS = 200;
 const TRIES = 6;
 const DIRECTORY = `dir-${idText(A.id)}`;
 // Fast loops; a living holder keeps its lease, however slow the machine is.
 const STEADY = { ...FAST, takeoverMs: 600_000, renewMs: 1000 };
 const POSIX = process.platform === 'win32' ? 'the fake orca is a shell script' : false;
+
+// Real timers, captured before any test puts timers on its own clock.
+const realSetImmediate = setImmediate;
+const realSetTimeout = setTimeout;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+const realPause = () => new Promise((resolve) => realSetTimeout(resolve, 1));
+const realWork = (done, what) =>
+  waitFor(done, { timeoutMs: 30_000, what, pause: realPause }).catch((error) => assert.fail(error.message));
+
+// fetch reads setTimeout and clearTimeout from globalThis and may keep timers
+// across tests; ignore clear calls for timers that this clock did not create
+// so a stale undici clearTimeout never cancels a later test's mock timer
+// (2027-01-01).
+function clearOwnTimersOnly() {
+  const mocked = { setTimeout, setInterval, clearTimeout, clearInterval };
+  const own = new WeakSet();
+  for (const [set, clear] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']]) {
+    globalThis[set] = (...args) => {
+      const timer = mocked[set](...args);
+      own.add(timer);
+      return timer;
+    };
+    globalThis[clear] = (timer) => {
+      if (own.has(timer)) mocked[clear](timer);
+    };
+  }
+  return () => Object.assign(globalThis, mocked);
+}
+
+// One held clock for a test: Date, setTimeout, setInterval, AbortSignal.timeout
+// and performance.now move only when the test moves them, pausing while real
+// local HTTP or child process I/O (`wire > 0`) is in flight.
+function ownClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval', 'AbortSignal.timeout'], now: NOW });
+  syncBuiltinESMExports();
+  const restoreOwn = clearOwnTimersOnly();
+  t.mock.method(performance, 'now', () => Date.now());
+  t.after(() => {
+    restoreOwn();
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const clock = {
+    wire: 0,
+    async settle() {
+      do {
+        if (clock.wire !== 0) await realWork(() => clock.wire === 0, 'in-flight local I/O');
+        for (let i = 0; i < 4; i += 1) {
+          t.mock.timers.tick(0);
+          await turn();
+        }
+      } while (clock.wire !== 0);
+    },
+    async runDue() {
+      t.mock.timers.tick(0);
+      await clock.settle();
+    },
+    async advance(ms) {
+      for (let i = 0; i < ms; i += 1) {
+        t.mock.timers.tick(1);
+        await clock.settle();
+      }
+    },
+    async until(done, what, limitMs = 5000) {
+      await clock.settle();
+      for (let i = 0; i < limitMs && !done(); i += 1) await clock.advance(1);
+      assert.ok(done(), `${what}: not within ${limitMs} ms of the test's clock`);
+    },
+    async finish(promise, what, limitMs = 5000) {
+      let settled = false;
+      const result = Promise.resolve(promise);
+      const mark = () => { settled = true; };
+      result.then(mark, mark);
+      await clock.until(() => settled, what, limitMs);
+      return result;
+    },
+  };
+  return clock;
+}
+
+function onTheWire(client, clock) {
+  const counted = (op) => async (...args) => {
+    clock.wire += 1;
+    try {
+      return await client[op](...args);
+    } finally {
+      clock.wire -= 1;
+    }
+  };
+  return Object.fromEntries(['publish', 'pull', 'acknowledge', 'seek'].map((op) => [op, counted(op)]));
+}
 
 // ---------------------------------------------------------------- the programs
 
@@ -55,8 +157,22 @@ const PROGRAMS = {
       const kq = makeBotFolder(w.home, 'kq', KQ_ID);
       const { orca } = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
       const { bin } = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: `${JSON.stringify({ ok: true, result: { messageId: 'mail-1' } })}\n` });
-      const { opened, openTerminal, closeTerminal } = terminals(t);
-      return { options: { orca, orcaBin: bin, openTerminal, closeTerminal }, woken: () => opened.length };
+      const { opened, openTerminal, closeTerminal } = terminals(s);
+      const waitedOpenTerminal = async (args) => {
+        w.clock.wire += 1;
+        try {
+          const res = await openTerminal(args);
+          const match = /mv '([^']+)\.tmp' '([^']+)'/.exec(args.command);
+          if (match) {
+            const exitFile = match[2];
+            await realWork(() => fs.existsSync(exitFile), 'fake orca terminal command to finish');
+          }
+          return res;
+        } finally {
+          w.clock.wire -= 1;
+        }
+      };
+      return { options: { orca, orcaBin: bin, openTerminal: waitedOpenTerminal, closeTerminal }, woken: () => opened.length };
     },
   },
   'Copilot in the Orca plugin': {
@@ -101,19 +217,46 @@ function assertProblemLines(lines, program, expected) {
 
 function world(t, program) {
   const s = scratch(t, 'say-so-');
+  const clock = ownClock(t);
   const w = appHome(s, program.harness);
-  return { s, ...w, file: (name) => path.join(w.dir, name) };
+  return { s, clock, ...w, file: (name) => path.join(w.dir, name) };
 }
 
-// Runs the program over the home, gives body what it logs, and stops it.
+// Runs the program over the home, gives body what it logs, and stops it on the
+// test's clock with a tight stop bound and a post-stop silence check.
 async function run(program, w, options, body) {
+  const { wired = false, ...startOptions } = options;
   const lines = [];
-  const pubsub = options.pubsub ?? w.google.client('mailroom');
-  const running = await program.start({ home: w.home, tokens: TOKENS, certs: goodCerts, wakeEveryMs: 20, mailroom: STEADY, log: (line) => lines.push(line), ...options, pubsub });
+  const pubsub = startOptions.pubsub ?? w.google.client('mailroom');
+  const outMs = wired ? () => 0 : pullsOut(pubsub, EMPTY_WAIT_MS);
+  let asks = 0;
+  for (const op of ['publish', 'pull', 'acknowledge', 'seek']) {
+    if (typeof pubsub[op] !== 'function') continue;
+    const orig = pubsub[op].bind(pubsub);
+    pubsub[op] = (...args) => {
+      asks += 1;
+      return orig(...args);
+    };
+  }
+  const running = await program.start({ home: w.home, tokens: TOKENS, certs: goodCerts, wakeEveryMs: 20, mailroom: STEADY, log: (line) => lines.push(line), ...startOptions, pubsub });
+  let bodyError = null;
   try {
-    await body({ running, mailroom: running.mailroom, lines, pubsub });
+    await body({ running, mailroom: running.mailroom, lines, pubsub, outMs });
+  } catch (error) {
+    bodyError = error;
+    throw error;
   } finally {
-    await running.stop();
+    const asksAtStop = asks;
+    try {
+      await w.clock.finish(running.stop(), 'mailroom stop', Math.max(outMs(), CLOSE_LIMIT_MS));
+      if (!bodyError) {
+        await watch(w.clock, 100, () => {
+          assert.equal(asks, asksAtStop, 'no Google call after stop');
+        });
+      }
+    } catch (stopError) {
+      if (!bodyError) throw stopError;
+    }
   }
   for (const line of lines) {
     assert.equal(typeof line, 'string');
@@ -122,11 +265,11 @@ async function run(program, w, options, body) {
   }
 }
 
-const active = (mailroom) => waitFor(() => mailroom.state === 'active', { timeoutMs: LONG, what: 'the mailroom to run' });
-const pullsAgain = async (one) => {
-  await active(one.mailroom);
+const active = (clock, mailroom) => clock.until(() => mailroom.state === 'active', 'the mailroom to run', 5000);
+const pullsAgain = async (clock, one) => {
+  await active(clock, one.mailroom);
   const before = one.pubsub.pulls;
-  await waitFor(() => one.pubsub.pulls > before + 2, { timeoutMs: LONG, what: 'the mailroom to pull again' });
+  await clock.until(() => one.pubsub.pulls > before + 2, 'the mailroom to pull again', 5000);
 };
 
 // How often this process read a file so far: each try of a mailroom reads the
@@ -141,16 +284,16 @@ function countReads(t, file) {
   return () => count;
 }
 
-async function several(reads, what) {
+async function several(clock, reads, what) {
   const before = reads();
-  await waitFor(() => reads() >= before + 2 * TRIES, { timeoutMs: LONG, what });
+  await clock.until(() => reads() >= before + 2 * TRIES, what, 10_000);
 }
 
 // ---------------------------------------------------------------- the mailroom
 
 // Google's own server: it refuses each pull, with an answer that quotes what
 // no line may show.
-async function refusingGoogle(t, core) {
+async function refusingGoogle(t, core, clock) {
   const { createPubSub } = await import(pathToFileURL(path.join(repoRoot, 'plugins', core, 'core', 'pubsub.js')).href);
   const pulls = new Map();
   const web = http.createServer((request, response) => {
@@ -168,20 +311,27 @@ async function refusingGoogle(t, core) {
     web.closeAllConnections();
   }));
   const tokens = { accessToken: async () => TOKEN };
+  const raw = createPubSub({
+    project: 'heyfleet-test',
+    account: ACCOUNT,
+    tokens,
+    endpoint: `http://127.0.0.1:${web.address().port}`,
+    timeoutSignal: () => new AbortController().signal,
+  });
   return {
-    pubsub: createPubSub({ project: 'heyfleet-test', account: ACCOUNT, tokens, endpoint: `http://127.0.0.1:${web.address().port}` }),
+    pubsub: onTheWire(raw, clock),
     tries: (name) => pulls.get(name) ?? 0,
   };
 }
 
-// The pauses after a failed pull are the real ones (1, 2 ... s), so these run side by side.
-describe('Google refuses the pulls', { concurrency: true }, () => {
+// Sequential: mock timers belong to the whole process, and mocked backoff runs in milliseconds.
+describe('Google refuses the pulls', () => {
   for (const [name, program] of Object.entries(PROGRAMS)) {
     test(`${name}: one line for each subscription over several tries`, T, async (t) => {
       const w = world(t, program);
-      const google = await refusingGoogle(t, program.core);
-      await run(program, w, { pubsub: google.pubsub }, async ({ lines }) => {
-        await waitFor(() => [INBOX, DIRECTORY].every((sub) => google.tries(sub) >= 3), { timeoutMs: LONG, what: 'three refused pulls of each subscription' });
+      const google = await refusingGoogle(t, program.core, w.clock);
+      await run(program, w, { pubsub: google.pubsub, wired: true }, async ({ lines }) => {
+        await w.clock.until(() => [INBOX, DIRECTORY].every((sub) => google.tries(sub) >= 3), 'three refused pulls of each subscription', 10_000);
         assertProblemLines(lines, program, [DIRECTORY, INBOX].map((sub) => [`pull ${sub}: HTTP 403 PERMISSION_DENIED`]));
       });
     });
@@ -197,7 +347,7 @@ describe('Google refuses the pulls', { concurrency: true }, () => {
         },
       });
       await run(program, w, { pubsub }, async ({ lines }) => {
-        await waitFor(() => tries >= 3, { timeoutMs: LONG, what: 'a third failed pull' });
+        await w.clock.until(() => tries >= 3, 'a third failed pull', 10_000);
         assertProblemLines(lines, program, [['RangeError']]);
       });
     });
@@ -211,12 +361,12 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       const whole = fs.readFileSync(w.file('identity.json'));
       const reads = countReads(t, w.file('identity.json'));
       await run(program, w, {}, async (one) => {
-        await active(one.mailroom);
+        await active(w.clock, one.mailroom);
         fs.writeFileSync(w.file('identity.json'), `{ "xwingSeed": "${QUOTE}`);
-        await several(reads, 'several looks at identity.json');
+        await several(w.clock, reads, 'several looks at identity.json');
         assertProblemLines(one.lines, program, [['identity.json is damaged or cannot be read']]);
         fs.writeFileSync(w.file('identity.json'), whole);
-        await pullsAgain(one);
+        await pullsAgain(w.clock, one);
         assert.equal(one.lines.length, 1, one.lines.join('\n'));
       });
     });
@@ -233,12 +383,12 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       await w.google.client('sender').publish('messages', [{ data: hello.pulled.data, attributes: hello.pulled.attributes }]);
       await run(program, w, { certs: down.certs }, async ({ lines }) => {
         const waiting = () => w.store.db.prepare('SELECT kind FROM pending WHERE message_id = ?').get(hello.idHex)?.kind;
-        await waitFor(() => waiting() === 'waiting-hello', { timeoutMs: LONG, what: 'the hello to wait for its card' });
+        await w.clock.until(() => waiting() === 'waiting-hello', 'the hello to wait for its card', 5000);
         storeCardOf(w.store, C, { now: now - DAY });
-        await waitFor(() => down.tries() >= TRIES, { timeoutMs: LONG, what: 'several failed checks' });
+        await w.clock.until(() => down.tries() >= TRIES, 'several failed checks', 5000);
         assertProblemLines(lines, program, [["could not fetch Google's certs: no connection"]]);
         down.repair();
-        await waitFor(() => isFriend(w.store, C.id), { timeoutMs: LONG, what: 'the friendship after the repair' });
+        await w.clock.until(() => isFriend(w.store, C.id), 'the friendship after the repair', 5000);
         assert.equal(lines.length, 1, lines.join('\n'));
       });
     });
@@ -248,13 +398,13 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       const whole = fs.readFileSync(w.file('config.json'));
       const reads = countReads(t, w.file('config.json'));
       await run(program, w, {}, async (one) => {
-        await active(one.mailroom);
+        await active(w.clock, one.mailroom);
         fs.writeFileSync(w.file('config.json'), `{ "account": "${ACCOUNT}", ${NOTICE}`);
-        await waitFor(() => one.mailroom.state === 'standby', { timeoutMs: LONG, what: 'the mailroom to stand still' });
-        await several(reads, 'several looks at config.json');
+        await w.clock.until(() => one.mailroom.state === 'standby', 'the mailroom to stand still', 5000);
+        await several(w.clock, reads, 'several looks at config.json');
         assertProblemLines(one.lines, program, [['config.json could not be read or is not valid JSON']]);
         fs.writeFileSync(w.file('config.json'), whole);
-        await pullsAgain(one);
+        await pullsAgain(w.clock, one);
         assert.equal(one.lines.length, 1, one.lines.join('\n'));
       });
     });
@@ -270,11 +420,11 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       const { options, woken } = program.waking(t, w.s, w);
       await run(program, w, options, async ({ mailroom, lines }) => {
         const failed = countBrokenCommits(mailroom.lease);
-        await waitFor(() => failed() >= 10, { timeoutMs: LONG, what: 'ten failed rounds' });
+        await w.clock.until(() => failed() >= 10, 'ten failed rounds', 5000);
         assert.equal(woken(), 0, 'set-up: no wake went out');
         assertProblemLines(lines, program, [[BROKEN_WRITE, 'waking chats failed']]);
         w.repairWrites('attempts');
-        await waitFor(() => woken() === 1, { timeoutMs: LONG, what: 'the wake after the repair' });
+        await w.clock.until(() => woken() === 1, 'the wake after the repair', 5000);
         assert.equal(lines.length, 1, lines.join('\n'));
       });
     });
@@ -287,8 +437,11 @@ for (const [name, program] of Object.entries(PROGRAMS)) {
       await w.publish(2);
       const { options } = program.waking(t, w.s, w);
       await run(program, w, options, async ({ lines }) => {
-        await waitFor(() => lines.some((line) => line.includes('the mailroom')) && lines.some((line) => line.includes('waking')), { timeoutMs: SOON, what: 'both lines' });
+        await w.clock.until(() => lines.some((line) => line.includes('the mailroom')) && lines.some((line) => line.includes('waking')), 'both lines', 5000);
         assertProblemLines(lines, program, [[BROKEN_WRITE], [BROKEN_WRITE, 'waking chats failed']]);
+        await watch(w.clock, 60, () => {
+          assertProblemLines(lines, program, [[BROKEN_WRITE], [BROKEN_WRITE, 'waking chats failed']]);
+        });
       });
     });
   });
@@ -301,11 +454,11 @@ for (const [name, app] of Object.entries(APP)) {
       const w = world(t, program);
       const reads = countReads(t, w.file('config.json'));
       await run(program, w, {}, async ({ mailroom, lines }) => {
-        await active(mailroom);
+        await active(w.clock, mailroom);
         const config = JSON.parse(fs.readFileSync(w.file('config.json'), 'utf8'));
         fs.writeFileSync(w.file('config.json'), JSON.stringify({ ...config, machine: 'mac-new' }));
-        await waitFor(() => mailroom.state === 'standby', { timeoutMs: LONG, what: 'the mailroom to stop' });
-        await several(reads, 'several looks at config.json');
+        await w.clock.until(() => mailroom.state === 'standby', 'the mailroom to stop', 5000);
+        await several(w.clock, reads, 'several looks at config.json');
         assertProblemLines(lines, program, [[`config.json changed address (machine); quit ${app} and open it again to restart it`]]);
         assert.ok(!lines[0].includes('mac-new'), 'no value');
       });
@@ -318,7 +471,7 @@ for (const [name, app] of Object.entries(APP)) {
       const errors = [];
       const { options } = program.waking(t, w.s, w);
       await run(program, w, { ...options, mailroom: { ...STEADY, onError: (error) => errors.push(error) } }, async ({ lines }) => {
-        await waitFor(() => errors.length >= TRIES, { timeoutMs: SOON, what: `${TRIES} errors` });
+        await w.clock.until(() => errors.length >= TRIES, `${TRIES} errors`, 5000);
         for (const error of errors) {
           assert.equal(error.code, 'ERR_SQLITE_ERROR');
           assert.equal(error.message, QUOTE, 'the error itself, with its own text');
@@ -331,9 +484,9 @@ for (const [name, app] of Object.entries(APP)) {
       const w = world(t, program);
       const errors = [];
       await run(program, w, { mailroom: { ...STEADY, onError: (error) => errors.push(error) } }, async ({ mailroom, lines }) => {
-        await active(mailroom);
+        await active(w.clock, mailroom);
         fs.writeFileSync(w.file('config.json'), '{');
-        await waitFor(() => errors.length >= TRIES, { timeoutMs: LONG, what: `${TRIES} errors` });
+        await w.clock.until(() => errors.length >= TRIES, `${TRIES} errors`, 5000);
         for (const error of errors) assert.equal(error.code, 'HEYFLEET_CONFIG_UNREADABLE');
         assert.deepEqual(lines, []);
       });
@@ -364,10 +517,19 @@ describe('a single wake that fails keeps its own line', () => {
         const kq = makeBotFolder(w.home, 'kq', KQ_ID);
         more = { orca: fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) }).orca };
       }
-      await run(program, w, { ...more, ...options }, async ({ lines }) => {
-        await waitFor(() => lines.length > 0, { timeoutMs: LONG, what: 'the line' });
-        await sleep(200); // an absence: about ten more rounds
-        assert.deepEqual(lines, [line]);
+      await run(program, w, { ...more, ...options }, async ({ mailroom, lines }) => {
+        await w.clock.until(() => lines.length > 0, 'the line', 5000);
+        const db = mailroom.lease.store.db;
+        const { prepare } = db;
+        let rounds = 0;
+        t.mock.method(db, 'prepare', function (sql) {
+          if (sql.startsWith('SELECT chat_id FROM chats ORDER BY')) rounds += 1;
+          return prepare.call(this, sql);
+        });
+        await watch(w.clock, 200, () => {
+          assert.deepEqual(lines, [line]);
+        });
+        assert.ok(rounds >= 8, `waker rounds ran across 200 ms: ${rounds}`);
       });
     });
   }
@@ -377,11 +539,7 @@ describe('a single wake that fails keeps its own line', () => {
 
 describe('Copilot in the Orca plugin: other settings, or none, end it without a line', () => {
   const program = PROGRAMS['Copilot in the Orca plugin'];
-  const closes = async (running) => {
-    let closed = false;
-    running.closed.then(() => { closed = true; });
-    await waitFor(() => closed, { timeoutMs: LONG, what: 'the mailroom to end' });
-  };
+  const closes = (clock, running) => clock.finish(running.closed, 'the mailroom to end', 5000);
   for (const [what, change] of [
     ['a changed address', (w) => fs.writeFileSync(w.file('config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(w.file('config.json'), 'utf8')), machine: 'mac-new' }))],
     ['config.json gone', (w) => fs.rmSync(w.file('config.json'))],
@@ -390,9 +548,9 @@ describe('Copilot in the Orca plugin: other settings, or none, end it without a 
     test(what, T, async (t) => {
       const w = world(t, program);
       await run(program, w, {}, async ({ running, mailroom, lines }) => {
-        await active(mailroom);
+        await active(w.clock, mailroom);
         change(w);
-        await closes(running);
+        await closes(w.clock, running);
         assert.deepEqual(lines, []);
       });
     });
@@ -405,13 +563,13 @@ describe('Copilot in the Orca plugin: other settings, or none, end it without a 
     w.breakWrites('attempts');
     let appRuns = false;
     const asleep = { ...STEADY, pollMs: 600_000, retryMs: 600_000, minEmptyGapMs: 600_000 };
-    await run(program, w, { ready: async () => appRuns, mailroom: asleep }, async ({ running, mailroom, lines, pubsub }) => {
-      await active(mailroom);
-      await waitFor(() => pubsub.pulls >= 2, { timeoutMs: LONG, what: 'the first pull of each subscription' });
-      await sleep(100); // the two empty pulls end after 10 ms
+    await run(program, w, { ready: async () => appRuns, mailroom: asleep }, async ({ running, mailroom, lines, pubsub, outMs }) => {
+      await active(w.clock, mailroom);
+      await w.clock.until(() => pubsub.pulls >= 2, 'the first pull of each subscription', 5000);
+      await w.clock.until(() => outMs() === 0, 'the two empty pulls to finish', CLOSE_LIMIT_MS);
       fs.rmSync(w.file('config.json'));
       appRuns = true;
-      await closes(running);
+      await closes(w.clock, running);
       assert.deepEqual(lines, []);
     });
   });
@@ -457,10 +615,10 @@ describe('Antigravity: set up only after its start, and it cannot start with tha
       assert.equal(lines.length, 1, JSON.stringify(lines));
       assertNotYet(lines[0]);
       fs.renameSync(w.file('later.json'), w.file('config.json'));
-      await several(reads, 'several tries to start');
+      await several(w.clock, reads, 'several tries to start');
       await body({ running, lines });
       repair();
-      await waitFor(() => running.ready && running.mailroom.state === 'active', { timeoutMs: LONG, what: 'the start after the repair' });
+      await w.clock.until(() => running.ready && running.mailroom.state === 'active', 'the start after the repair', 5000);
       await body({ running, lines });
     });
   }

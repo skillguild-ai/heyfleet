@@ -21,12 +21,20 @@
 //
 // Never runs real codex, github, gcloud, agentapi, or orca. Never touches
 // /tmp or ~/.heyfleet; all scratch files and stores live under <repo>/.tmp.
+//
+// Time (2027-01-01): each test holds Date, setTimeout, setInterval and
+// performance.now on one clock (fixtures/held-clock.js) before any store, lease,
+// server or waker starts. Surrogate child scripts are static text with no
+// timers of their own, and realWork polls only real OS child spawn/exit events
+// without advancing the test's clock. The per-test timeout is only a safety
+// limit.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { ChildProcess, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { attemptCount, claimAnnouncements, listUnread } from '../../core/notices.js';
 import { startCodexToolServer } from '../../plugins/codex/scripts/server.js';
@@ -42,7 +50,9 @@ import {
   startWaker as startCopilotWaker,
 } from '../../core/copilot-waker.js';
 import * as copilotWakerNs from '../../core/copilot-waker.js';
-import { scratch, waitFor, sleep } from '../core/helpers/procs.js';
+import { scratch, waitFor } from '../core/helpers/procs.js';
+import { heldClock } from '../core/fixtures/held-clock.js';
+import { pullsOut, watch } from '../core/fixtures/held-watch.js';
 
 // Since 2026-12-28 each wake keeps its own record (wakeRecords) instead of
 // one hold per chat; both wakers' wakeRecords are looked up when called, so
@@ -59,13 +69,12 @@ const copilotRecords = (store, chat) => recordsOf(copilotWakerNs, store, chat);
 const canRetry = (records) => records.filter((r) => r.pending !== true && (r.ids ?? []).length > 0);
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../core/helpers/google.js';
-import { certs, MINUTE } from '../core/helpers/messages.js';
+import { certs, MINUTE, NOW } from '../core/helpers/messages.js';
 import {
   APP_CODEX,
   FAST,
   TOKENS,
   makeHome,
-  within,
   codexStore,
   setIdentity as setCodexIdentity,
   unreadLine,
@@ -79,8 +88,62 @@ import {
 import { claimedIds, logRecorder, assertOneLine } from './copilot/waker-helpers.js';
 
 const execFileAsync = promisify(execFile);
-const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
-const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
+const posixOnly = { skip: process.platform === 'win32', timeout: 60_000 };
+const EMPTY_WAIT_MS = 20;
+const CLOSE_LIMIT_MS = 200;
+
+// Real timer captured before any test mocks timers, used solely to wait for
+// real OS child process events without advancing the held clock.
+const realSetTimeout = setTimeout;
+const realPause = () => new Promise((resolve) => realSetTimeout(resolve, 1));
+const realWork = (done, what) =>
+  waitFor(done, { timeoutMs: 15_000, what, pause: realPause }).catch((error) => assert.fail(error.message));
+
+// Normalizes a signal passed to ChildProcess.prototype.kill to its name
+// (numeric signal numbers via os.constants.signals; undefined defaults to
+// 'SIGTERM', matching test/core/copilot-waker.test.js).
+const signalName = (signal) =>
+  typeof signal === 'number'
+    ? Object.keys(os.constants.signals).find((name) => os.constants.signals[name] === signal)
+    : signal ?? 'SIGTERM';
+
+// Spies ChildProcess.prototype.kill for the duration of one test to record
+// every signal sent to each child PID without affecting process.kill cleanup.
+function spyChildKills(t) {
+  const byPid = new Map();
+  const origKill = ChildProcess.prototype.kill;
+  ChildProcess.prototype.kill = function kill(signal, ...rest) {
+    if (Number.isInteger(this.pid)) {
+      const list = byPid.get(this.pid) ?? [];
+      list.push(signalName(signal));
+      byPid.set(this.pid, list);
+    }
+    return origKill.call(this, signal, ...rest);
+  };
+  t.after(() => {
+    ChildProcess.prototype.kill = origKill;
+  });
+  return (pid) => [...(byPid.get(pid) ?? [])];
+}
+
+// Finishes a close/stop promise that may wait for in-flight fake-Google pulls
+// on the held clock (up to outMs(), capped at CLOSE_LIMIT_MS) and for a real
+// OS child process to be reaped.
+async function finishClose(clock, promise, outMs, what) {
+  let settled = false;
+  let outcome;
+  const tracked = Promise.resolve(promise).then(
+    (value) => { settled = true; outcome = { value }; },
+    (error) => { settled = true; outcome = { error }; },
+  );
+  await clock.runDue();
+  const need = Math.min(Math.max(outMs(), 0), CLOSE_LIMIT_MS);
+  if (need > 0) await clock.advance(need);
+  await realWork(() => settled, what);
+  await tracked;
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
 
 const leaseHolder = (store) =>
   store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
@@ -128,12 +191,77 @@ function assertOneInFlightLogLine(lines, { bot, chat, secrets }) {
   );
 }
 
+// Static child scripts (no dynamic path interpolation into code strings).
+// The hanging surrogate traps SIGTERM, atomically publishes its PID to
+// child.pid, records every launch to launches.jsonl, and stays alive via open
+// stdin (no child timer), writing finished.marker only if stdin ends cleanly.
+const HANGING_SURROGATE_SOURCE = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { fileURLToPath } from 'node:url';",
+  'const dir = path.dirname(fileURLToPath(import.meta.url));',
+  "const pidFile = path.join(dir, 'child.pid');",
+  "const pidsFile = path.join(dir, 'all.pids');",
+  "const launchesFile = path.join(dir, 'launches.jsonl');",
+  "const markerFile = path.join(dir, 'finished.marker');",
+  "process.on('SIGTERM', () => {});",
+  'fs.appendFileSync(pidsFile, `${process.pid}\\n`);',
+  'fs.appendFileSync(launchesFile, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) })}\\n`);',
+  'const tmp = `${pidFile}.${process.pid}.tmp`;',
+  'fs.writeFileSync(tmp, `${process.pid}\\n`);',
+  'fs.renameSync(tmp, pidFile);',
+  'process.stdin.resume();',
+  "process.stdin.on('end', () => {",
+  "  fs.writeFileSync(markerFile, 'completed\\n');",
+  '  process.exit(0);',
+  '});',
+  '',
+].join('\n');
+
+const FAST_SURROGATE_SOURCE = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { fileURLToPath } from 'node:url';",
+  'const dir = path.dirname(fileURLToPath(import.meta.url));',
+  "const launchesFile = path.join(dir, 'launches.jsonl');",
+  "const doneFile = path.join(dir, 'done.pid');",
+  'fs.appendFileSync(launchesFile, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) })}\\n`);',
+  'const tmp = `${doneFile}.${process.pid}.tmp`;',
+  'fs.writeFileSync(tmp, `${process.pid}\\n`);',
+  'fs.renameSync(tmp, doneFile);',
+  'process.exit(0);',
+  '',
+].join('\n');
+
+// Static shell wrapper that exec's Node in-place (preserving PID) by reading
+// sibling data files node-path and script-path next to itself.
+const CODEX_WRAPPER_SCRIPT = [
+  '#!/bin/sh',
+  'dir=$(dirname "$0")',
+  'node_bin=$(cat "$dir/node-path")',
+  'script=$(cat "$dir/script-path")',
+  'exec "$node_bin" "$script" "$@"',
+  '',
+].join('\n');
+
+function writeCodexWrapper(dir, scriptPath) {
+  const codexDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.writeFileSync(path.join(codexDir, 'node-path'), process.execPath);
+  fs.writeFileSync(path.join(codexDir, 'script-path'), scriptPath);
+  const codexPath = path.join(codexDir, 'codex');
+  fs.writeFileSync(codexPath, CODEX_WRAPPER_SCRIPT);
+  fs.chmodSync(codexPath, 0o755);
+  return codexPath;
+}
+
 // Writes a harmless Node surrogate that traps SIGTERM, atomically publishes its
-// PID to pidFile, records every launch to launchesFile, and sleeps 20 s before
-// writing markerFile (never reached when killed). Also creates an executable
-// wrapper at <dir>/ChatGPT.app/Contents/Resources/codex-cli/codex that exec's
-// Node in-place (preserving PID) so Codex's default codexQueue runs it directly.
-function makeHangingSurrogate(t, s, name) {
+// PID to pidFile, records every launch to launchesFile, and stays alive on
+// stdin without any timer (never reaching markerFile when killed). Also creates
+// an executable wrapper at <dir>/ChatGPT.app/Contents/Resources/codex-cli/codex
+// that exec's Node in-place (preserving PID) so Codex's default codexQueue runs
+// it directly.
+function makeHangingSurrogate(s, name) {
   const dir = path.join(s.dir, name);
   fs.mkdirSync(dir, { recursive: true });
   const scriptPath = path.join(dir, 'hanging-surrogate.mjs');
@@ -142,34 +270,8 @@ function makeHangingSurrogate(t, s, name) {
   const launchesFile = path.join(dir, 'launches.jsonl');
   const markerFile = path.join(dir, 'finished.marker');
 
-  const source = [
-    "import fs from 'node:fs';",
-    `const pidFile = ${JSON.stringify(pidFile)};`,
-    `const pidsFile = ${JSON.stringify(pidsFile)};`,
-    `const launchesFile = ${JSON.stringify(launchesFile)};`,
-    `const markerFile = ${JSON.stringify(markerFile)};`,
-    "process.on('SIGTERM', () => {});",
-    'fs.appendFileSync(pidsFile, `${process.pid}\\n`);',
-    'fs.appendFileSync(launchesFile, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) })}\\n`);',
-    'const tmp = `${pidFile}.${process.pid}.tmp`;',
-    'fs.writeFileSync(tmp, `${process.pid}\\n`);',
-    'fs.renameSync(tmp, pidFile);',
-    'setTimeout(() => {',
-    "  fs.writeFileSync(markerFile, 'completed\\n');",
-    '  process.exit(0);',
-    '}, 20_000);',
-    '',
-  ].join('\n');
-  fs.writeFileSync(scriptPath, source);
-
-  const codexDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
-  fs.mkdirSync(codexDir, { recursive: true });
-  const codexPath = path.join(codexDir, 'codex');
-  fs.writeFileSync(
-    codexPath,
-    `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`,
-  );
-  fs.chmodSync(codexPath, 0o755);
+  fs.writeFileSync(scriptPath, HANGING_SURROGATE_SOURCE);
+  const codexPath = writeCodexWrapper(dir, scriptPath);
 
   const trackedPids = new Set();
   const trackPid = (pid) => {
@@ -194,15 +296,10 @@ function makeHangingSurrogate(t, s, name) {
       }
     }
   };
-  s.onCleanup(killAll);
-  t.after(async () => {
+  s.onCleanup(async () => {
     killAll();
     for (const pid of collectPids()) {
-      await waitFor(() => !isAlive(pid), {
-        timeoutMs: 2000,
-        intervalMs: 10,
-        what: `surrogate child ${pid} to exit`,
-      }).catch(() => {});
+      await realWork(() => !isAlive(pid), `surrogate child ${pid} to exit`).catch(() => {});
     }
   });
 
@@ -217,27 +314,8 @@ function makeFastExitSurrogate(s, name) {
   const launchesFile = path.join(dir, 'launches.jsonl');
   const doneFile = path.join(dir, 'done.pid');
 
-  const source = [
-    "import fs from 'node:fs';",
-    `const launchesFile = ${JSON.stringify(launchesFile)};`,
-    `const doneFile = ${JSON.stringify(doneFile)};`,
-    'fs.appendFileSync(launchesFile, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) })}\\n`);',
-    'const tmp = `${doneFile}.${process.pid}.tmp`;',
-    'fs.writeFileSync(tmp, `${process.pid}\\n`);',
-    'fs.renameSync(tmp, doneFile);',
-    'process.exit(0);',
-    '',
-  ].join('\n');
-  fs.writeFileSync(scriptPath, source);
-
-  const codexDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
-  fs.mkdirSync(codexDir, { recursive: true });
-  const codexPath = path.join(codexDir, 'codex');
-  fs.writeFileSync(
-    codexPath,
-    `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`,
-  );
-  fs.chmodSync(codexPath, 0o755);
+  fs.writeFileSync(scriptPath, FAST_SURROGATE_SOURCE);
+  const codexPath = writeCodexWrapper(dir, scriptPath);
 
   return { scriptPath, codexPath, launchesFile, doneFile };
 }
@@ -246,13 +324,15 @@ function makeFastExitSurrogate(s, name) {
 
 test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-srv-');
-  const surrogate = makeHangingSurrogate(t, s, 'codex-surrogate');
+  const clock = heldClock(t, NOW);
+  const killsFor = spyChildKills(t);
+  const surrogate = makeHangingSurrogate(s, 'codex-surrogate');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
   await setCodexIdentity(ctx.store, 'chat-ops', 'ops');
@@ -272,8 +352,10 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
 
   const logs = logRecorder();
   const errors = [];
+  const pubsub = google.client('codex');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   // No `queue` option passed: exercises the server's real default codexQueue(parentExecutable).
   const server = await startCodexToolServer({
     home: b.home,
@@ -281,7 +363,7 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
     parentExecutable: surrogate.codexPath,
     input,
     output,
-    pubsub: google.client('codex'),
+    pubsub,
     tokens: TOKENS,
     certs,
     wakeEveryMs: 20,
@@ -290,21 +372,32 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
   });
 
   let ended = false;
+  let closeDone = false;
   try {
     assert.equal(server.on, true, 'set-up: bundled codex path turns the Codex server on');
-    await client.initialize();
-    await waitFor(() => fs.existsSync(surrogate.pidFile), {
-      timeoutMs: 10_000,
-      what: 'default codexQueue to launch the surrogate child',
-    });
+    await clock.finish(client.initialize(), 'Codex initialize', CLOSE_LIMIT_MS);
+    await clock.until(
+      () => leaseHolder(ctx.store) !== null && claimedIds(ctx.store, 'chat-kq').length === 2,
+      'default codexQueue to claim chat-kq and start child',
+      500,
+    );
+    await realWork(() => fs.existsSync(surrogate.pidFile), 'default codexQueue to launch the surrogate child');
     const childPid = readPid(surrogate.pidFile);
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before stdin EOF');
     assert.ok(leaseHolder(ctx.store), 'set-up: server holds the lease while wake is in flight');
 
+    const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
     ended = true;
     client.end();
-    await within(server.closed, 5000, 'Codex server.closed after stdin EOF');
+    await clock.runDue();
+    assert.deepEqual(
+      killsFor(childPid),
+      ['SIGKILL'],
+      'stdin EOF must send SIGKILL to the in-flight wake child immediately',
+    );
+    await finishClose(clock, server.closed, outMs, 'Codex server.closed after stdin EOF');
+    closeDone = true;
 
     assert.equal(
       isAlive(childPid),
@@ -355,10 +448,14 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       secrets: [secretWake, secretPassive, secretOps],
     });
     assert.deepEqual(errors, [], 'no mailroom errors');
+    await watch(clock, 100, () => {
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after server.closed');
+    });
   } finally {
-    if (!ended) {
-      client.end();
-      await within(server.closed, 5000, 'Codex server cleanup close').catch(() => {});
+    if (!ended) client.end();
+    surrogate.killAll();
+    if (!closeDone) {
+      await finishClose(clock, server.closed, outMs, 'Codex server cleanup close').catch(() => {});
     }
   }
 });
@@ -367,13 +464,15 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
 
 test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-srv-');
-  const surrogate = makeHangingSurrogate(t, s, 'copilot-surrogate');
+  const clock = heldClock(t, NOW);
+  const killsFor = spyChildKills(t);
+  const surrogate = makeHangingSurrogate(s, 'copilot-surrogate');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = copilotStore(s, b.home, { base });
   await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
   await setCopilotIdentity(ctx.store, CHAT_2, 'ops');
@@ -400,15 +499,17 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
 
   const logs = logRecorder();
   const errors = [];
+  const pubsub = google.client('copilot');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCopilotToolServer({
     home: b.home,
     env: {},
     gate: () => true,
     input,
     output,
-    pubsub: google.client('copilot'),
+    pubsub,
     tokens: TOKENS,
     certs,
     send: copilotSend(APP_EXECUTABLE, { run }),
@@ -419,21 +520,29 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
   });
 
   let ended = false;
+  let closeDone = false;
   try {
     assert.equal(server.on, true, 'set-up: Copilot server is on');
-    await client.initialize();
-    await waitFor(() => fs.existsSync(surrogate.pidFile), {
-      timeoutMs: 10_000,
-      what: 'copilotSend to launch the surrogate child',
-    });
+    await clock.finish(client.initialize(), 'Copilot initialize', CLOSE_LIMIT_MS);
+    await clock.until(() => runCalls.length >= 1, 'copilotSend to invoke run', 500);
+    await realWork(() => fs.existsSync(surrogate.pidFile), 'copilotSend to launch the surrogate child');
     const childPid = readPid(surrogate.pidFile);
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before stdin EOF');
     assert.ok(leaseHolder(ctx.store), 'set-up: server holds the lease while wake is in flight');
 
+    const runCallsBeforeStop = runCalls.length;
+    const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
     ended = true;
     client.end();
-    await within(server.closed, 5000, 'Copilot server.closed after stdin EOF');
+    await clock.runDue();
+    assert.deepEqual(
+      killsFor(childPid),
+      ['SIGKILL'],
+      'stdin EOF must send SIGKILL to the in-flight wake child immediately',
+    );
+    await finishClose(clock, server.closed, outMs, 'Copilot server.closed after stdin EOF');
+    closeDone = true;
 
     assert.equal(
       isAlive(childPid),
@@ -483,10 +592,15 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       secrets: [secretWake, secretPassive, secretOps],
     });
     assert.deepEqual(errors, [], 'no mailroom errors');
+    await watch(clock, 100, () => {
+      assert.equal(runCalls.length, runCallsBeforeStop, 'no late copilotSend run after server.closed');
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after server.closed');
+    });
   } finally {
-    if (!ended) {
-      client.end();
-      await within(server.closed, 5000, 'Copilot server cleanup close').catch(() => {});
+    if (!ended) client.end();
+    surrogate.killAll();
+    if (!closeDone) {
+      await finishClose(clock, server.closed, outMs, 'Copilot server cleanup close').catch(() => {});
     }
   }
 });
@@ -495,9 +609,11 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
 
 test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-waker-');
-  const surrogate = makeHangingSurrogate(t, s, 'codex-direct');
+  const clock = heldClock(t, NOW);
+  const killsFor = spyChildKills(t);
+  const surrogate = makeHangingSurrogate(s, 'codex-direct');
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, home, { base });
   await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
   await setCodexIdentity(ctx.store, 'chat-ops', 'ops');
@@ -527,18 +643,26 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
     onError: (e) => errors.push(e),
   });
 
-  let stopped = false;
+  let stopPromise = null;
+  let stopDone = false;
   try {
-    await waitFor(() => fs.existsSync(surrogate.pidFile), {
-      timeoutMs: 10_000,
-      what: 'direct Codex waker to launch surrogate child',
-    });
+    await clock.until(() => claimedIds(ctx.store, 'chat-kq').length === 2, 'direct Codex waker to claim chat-kq', 500);
+    await realWork(() => fs.existsSync(surrogate.pidFile), 'direct Codex waker to launch surrogate child');
     const childPid = readPid(surrogate.pidFile);
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before waker.stop()');
 
-    stopped = true;
-    await within(Promise.resolve(waker.stop()), 5000, 'Codex waker.stop()');
+    const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
+    stopPromise = waker.stop();
+    stopPromise.catch(() => {});
+    await clock.runDue();
+    assert.deepEqual(
+      killsFor(childPid),
+      ['SIGKILL'],
+      'waker.stop() must send SIGKILL to the in-flight wake child immediately',
+    );
+    await finishClose(clock, stopPromise, () => 0, 'Codex waker.stop()');
+    stopDone = true;
 
     assert.equal(
       isAlive(childPid),
@@ -580,16 +704,24 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       }
     }
     assert.deepEqual(errors, [], 'no waker errors');
+    await watch(clock, 100, () => {
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after waker.stop()');
+    });
   } finally {
-    if (!stopped) await within(Promise.resolve(waker.stop()), 5000, 'Codex waker cleanup').catch(() => {});
+    surrogate.killAll();
+    if (!stopDone) {
+      await finishClose(clock, stopPromise ?? waker.stop(), () => 0, 'Codex waker cleanup').catch(() => {});
+    }
   }
 });
 
 test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-waker-');
-  const surrogate = makeHangingSurrogate(t, s, 'copilot-direct');
+  const clock = heldClock(t, NOW);
+  const killsFor = spyChildKills(t);
+  const surrogate = makeHangingSurrogate(s, 'copilot-direct');
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = copilotStore(s, home, { base });
   await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
   await setCopilotIdentity(ctx.store, CHAT_2, 'ops');
@@ -625,18 +757,27 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
     onError: (e) => errors.push(e),
   });
 
-  let stopped = false;
+  let stopPromise = null;
+  let stopDone = false;
   try {
-    await waitFor(() => fs.existsSync(surrogate.pidFile), {
-      timeoutMs: 10_000,
-      what: 'direct Copilot waker to launch surrogate child',
-    });
+    await clock.until(() => runCalls.length >= 1, 'direct Copilot waker to invoke run', 500);
+    await realWork(() => fs.existsSync(surrogate.pidFile), 'direct Copilot waker to launch surrogate child');
     const childPid = readPid(surrogate.pidFile);
     surrogate.trackPid(childPid);
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before waker.stop()');
 
-    stopped = true;
-    await within(Promise.resolve(waker.stop()), 5000, 'Copilot waker.stop()');
+    const runCallsBeforeStop = runCalls.length;
+    const launchesBeforeStop = readLaunches(surrogate.launchesFile).length;
+    stopPromise = waker.stop();
+    stopPromise.catch(() => {});
+    await clock.runDue();
+    assert.deepEqual(
+      killsFor(childPid),
+      ['SIGKILL'],
+      'waker.stop() must send SIGKILL to the in-flight wake child immediately',
+    );
+    await finishClose(clock, stopPromise, () => 0, 'Copilot waker.stop()');
+    stopDone = true;
 
     assert.equal(
       isAlive(childPid),
@@ -677,8 +818,15 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
       }
     }
     assert.deepEqual(errors, [], 'no waker errors');
+    await watch(clock, 100, () => {
+      assert.equal(runCalls.length, runCallsBeforeStop, 'no late copilotSend run after waker.stop()');
+      assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after waker.stop()');
+    });
   } finally {
-    if (!stopped) await within(Promise.resolve(waker.stop()), 5000, 'Copilot waker cleanup').catch(() => {});
+    surrogate.killAll();
+    if (!stopDone) {
+      await finishClose(clock, stopPromise ?? waker.stop(), () => 0, 'Copilot waker cleanup').catch(() => {});
+    }
   }
 });
 
@@ -686,13 +834,14 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
 
 test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-ok-');
+  const clock = heldClock(t, NOW);
   const surrogate = makeFastExitSurrogate(s, 'codex-fast');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
 
@@ -702,15 +851,17 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
 
   const logs = logRecorder();
   const errors = [];
+  const pubsub = google.client('codex');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCodexToolServer({
     home: b.home,
     env: {},
     parentExecutable: surrogate.codexPath,
     input,
     output,
-    pubsub: google.client('codex'),
+    pubsub,
     tokens: TOKENS,
     certs,
     wakeEveryMs: 20,
@@ -718,20 +869,20 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     mailroom: { ...FAST, onError: (e) => errors.push(e) },
   });
 
+  let launchesBeforeStop = 0;
   try {
     assert.equal(server.on, true);
-    await client.initialize();
-    await waitFor(() => fs.existsSync(surrogate.doneFile), {
-      timeoutMs: 10_000,
-      what: 'fast-exit Codex surrogate to run',
-    });
+    await clock.finish(client.initialize(), 'Codex contrast initialize', CLOSE_LIMIT_MS);
+    await clock.until(() => claimedIds(ctx.store, 'chat-kq').length === 1, 'Codex contrast waker to claim chat-kq', 500);
+    await realWork(() => fs.existsSync(surrogate.doneFile), 'fast-exit Codex surrogate to run');
     const childPid = readPid(surrogate.doneFile);
-    await waitFor(() => !isAlive(childPid), {
-      timeoutMs: 5000,
-      intervalMs: 10,
-      what: 'fast-exit Codex surrogate to be reaped',
+    await realWork(() => !isAlive(childPid), 'fast-exit Codex surrogate to be reaped');
+    await realWork(() => canRetry(codexRecords(ctx.store, 'chat-kq')).length === 1, 'Codex waker post-exit commit');
+
+    await watch(clock, 100, () => {
+      assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'no second launch across later wake rounds');
+      assert.deepEqual(logs.lines, [], '0 error log lines across later wake rounds');
     });
-    await sleep(100);
 
     const launches = readLaunches(surrogate.launchesFile);
     assert.equal(launches.length, 1, 'surrogate ran once');
@@ -752,22 +903,28 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
     );
     assert.deepEqual(logs.lines, [], '0 error log lines on clean wake');
     assert.deepEqual(errors, [], 'no mailroom errors');
+    launchesBeforeStop = launches.length;
   } finally {
     client.end();
-    await within(server.closed, 5000, 'Codex contrast server.closed');
+    await clock.runDue();
+    await clock.finish(server.closed, 'Codex contrast server.closed', Math.max(outMs(), CLOSE_LIMIT_MS));
   }
   assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
+  await watch(clock, 100, () => {
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Codex launch after clean shutdown');
+  });
 });
 
-test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', { timeout: 30_000 }, async (t) => {
+test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue103-copilot-ok-');
+  const clock = heldClock(t, NOW);
   const surrogate = makeFastExitSurrogate(s, 'copilot-fast');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
 
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = copilotStore(s, b.home, { base });
   await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
 
@@ -787,15 +944,17 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
 
   const logs = logRecorder();
   const errors = [];
+  const pubsub = google.client('copilot');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startCopilotToolServer({
     home: b.home,
     env: {},
     gate: () => true,
     input,
     output,
-    pubsub: google.client('copilot'),
+    pubsub,
     tokens: TOKENS,
     certs,
     send: copilotSend(APP_EXECUTABLE, { run }),
@@ -805,14 +964,21 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     mailroom: { ...FAST, onError: (e) => errors.push(e) },
   });
 
+  let launchesBeforeStop = 0;
   try {
     assert.equal(server.on, true);
-    await client.initialize();
-    await waitFor(() => settled === 2 && fs.existsSync(surrogate.doneFile), {
-      timeoutMs: 10_000,
-      what: 'fast-exit Copilot surrogate to complete the send and the read of the queue',
+    await clock.finish(client.initialize(), 'Copilot contrast initialize', CLOSE_LIMIT_MS);
+    await clock.until(() => claimedIds(ctx.store, CHAT_1).length === 1, 'Copilot contrast waker to claim CHAT_1', 500);
+    await realWork(
+      () => settled === 2 && fs.existsSync(surrogate.doneFile),
+      'fast-exit Copilot surrogate to complete the send and the read of the queue',
+    );
+    await realWork(() => canRetry(copilotRecords(ctx.store, CHAT_1)).length === 1, 'Copilot waker post-exit commit');
+
+    await watch(clock, 100, () => {
+      assert.equal(readLaunches(surrogate.launchesFile).length, 2, 'no extra launch across later wake rounds');
+      assert.deepEqual(logs.lines, [], '0 error log lines across later wake rounds');
     });
-    await sleep(50);
 
     const launches = readLaunches(surrogate.launchesFile);
     assert.equal(launches.length, 2, 'surrogate ran for one send, then for one read of the queue');
@@ -834,11 +1000,16 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     );
     assert.deepEqual(logs.lines, [], '0 error log lines on clean wake');
     assert.deepEqual(errors, [], 'no mailroom errors');
+    launchesBeforeStop = launches.length;
   } finally {
     client.end();
-    await within(server.closed, 5000, 'Copilot contrast server.closed');
+    await clock.runDue();
+    await clock.finish(server.closed, 'Copilot contrast server.closed', Math.max(outMs(), CLOSE_LIMIT_MS));
   }
   assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
+  await watch(clock, 100, () => {
+    assert.equal(readLaunches(surrogate.launchesFile).length, launchesBeforeStop, 'no late Copilot launch after clean shutdown');
+  });
 });
 
 // ============================================================ 5. Pre-aborted signal

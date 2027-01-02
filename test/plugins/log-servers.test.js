@@ -12,6 +12,12 @@
 // The homes are real setups with fake gcloud and Pub/Sub
 // (test/core/helpers/connect-home.js); the notices go with the real tools,
 // publisher and receiver before the tool server starts.
+//
+// Time (2027-01-01): each tool server runs on a held clock (fixtures/held-clock.js)
+// installed right before it starts, and the Orca write-lock check proves no
+// write lock is taken by combining SQLite's authorizer, a statement spy,
+// PRAGMA busy_timeout = 0, an Atomics.wait spy, and a real held write lock
+// with 0 ms of clock advance. The per-test timeout is only a safety limit.
 
 process.env.TZ = 'UTC';
 
@@ -19,18 +25,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync, StatementSync, constants } from 'node:sqlite';
 import { startToolServer, TOOL_DEFINITIONS } from '../../core/tool-server.js';
 import { startOrcaToolServer } from '../../plugins/orca/bin/server.js';
 import { startAntigravityToolServer } from '../../plugins/antigravity/scripts/server.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
-import { certs } from '../core/helpers/messages.js';
+import { certs, MINUTE, NOW } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { assertNotSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
+import { heldClock } from '../core/fixtures/held-clock.js';
+import { pullsOut, watch } from '../core/fixtures/held-watch.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
-import { DatabaseSync } from 'node:sqlite';
 import { issueTicket } from '../../core/chats.js';
 import {
   KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore,
@@ -38,25 +46,19 @@ import {
 
 const T = { timeout: 90_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+const CLOSE_LIMIT_MS = 200;
 const HARNESSES = ['claude-code', 'codex', 'copilot', 'orca', 'antigravity'];
 const OTHER = { 'claude-code': 'codex', codex: 'claude-code', copilot: 'codex', orca: 'claude-code', antigravity: 'codex' };
 const PROPERTIES = ['from', 'to', 'since', 'until', 'id'];
 const textOf = (result) => result.content.map((c) => c.text).join('');
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} still hangs after ${ms} ms`)), ms);
-    }),
-  ]);
-}
-
-// One tool server of `harness` on `home`, closed when the test ends.
-async function serve(t, harness, home, { pubsub, tokens = TOKENS } = {}) {
+// One tool server of `harness` on `home`, on a held clock installed right
+// before it starts and closed cleanly on that clock when the test ends.
+async function serve(t, s, now, harness, home, { pubsub, tokens = TOKENS, emptyWaitMs = 1 } = {}) {
+  const clock = heldClock(t, now);
+  const outMs = pubsub ? pullsOut(pubsub, emptyWaitMs) : () => 0;
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 20_000 });
+  const rawClient = mcpClient(input, output, { timeoutMs: null });
   let server;
   if (harness === 'orca') {
     server = await startOrcaToolServer({ home, env: {}, orca: async () => ({ ok: false }), input, output, submitTimeoutMs: 300 });
@@ -68,12 +70,23 @@ async function serve(t, harness, home, { pubsub, tokens = TOKENS } = {}) {
   } else {
     server = await startToolServer({ harness, home, input, output, pubsub, tokens, certs, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs: 300 });
   }
-  t.after(async () => {
-    client.end();
-    await within(server.closed, 10_000, `the ${harness} tool server to close`);
+  s.onCleanup(async () => {
+    const callsBefore = pubsub ? pubsub.calls.length : 0;
+    rawClient.end();
+    await clock.finish(server.closed, `the ${harness} tool server to close`, Math.max(outMs(), CLOSE_LIMIT_MS));
+    if (pubsub) {
+      await watch(clock, 50, () => {
+        assert.equal(pubsub.calls.length, callsBefore, `no Google call from ${harness} after close`);
+      });
+    }
   });
-  await client.initialize();
-  return client;
+  await clock.finish(rawClient.initialize(), `${harness} initialize`, CLOSE_LIMIT_MS);
+  await clock.runDue();
+  return {
+    ...rawClient,
+    call: (name, args) => clock.finish(rawClient.call(name, args), `${harness} tools/call ${name}`, 500),
+    request: (method, params, opts) => clock.finish(rawClient.request(method, params, opts), `${harness} ${method}`, 500),
+  };
 }
 
 function assertLogDefinition(tools, where) {
@@ -100,7 +113,7 @@ for (const harness of HARNESSES) {
     const home = path.join(s.dir, 'home');
     fs.mkdirSync(home);
     const google = fakeGoogle({ emptyWaitMs: 20 });
-    const client = await serve(t, harness, home, { pubsub: google.client(`${harness}-bare`) });
+    const client = await serve(t, s, NOW, harness, home, { pubsub: google.client(`${harness}-bare`), emptyWaitMs: 20 });
     assertNotSetUp(textOf(await client.call('inbox', {})), harness, 'set-up: the server is not set up');
     assertLogDefinition((await client.request('tools/list')).result.tools, harness);
     for (const args of [{}, { from: 'owner/mac-b/codex' }, { id: '0'.repeat(32) }]) {
@@ -121,7 +134,7 @@ for (const harness of HARNESSES) {
     await h.noticeGoes(harness, other); // sent from here
     const here = h.me(harness).address;
     const there = h.me(other).address;
-    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
+    const client = await serve(t, h.s, h.now(), harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens, emptyWaitMs: 1 });
     const friends = await client.call('friends', { action: 'list' });
     assert.ok(textOf(friends).includes(there), `set-up: the server runs on the set-up home: ${textOf(friends)}`);
 
@@ -193,10 +206,108 @@ function dumpFile(file) {
   }
 }
 
+// SQLite authorizer actions permitted for a read-only deferred transaction.
+const READ_AUTH_ACTIONS = new Set([
+  constants.SQLITE_SELECT,
+  constants.SQLITE_READ,
+  constants.SQLITE_FUNCTION,
+  constants.SQLITE_RECURSIVE,
+  constants.SQLITE_TRANSACTION,
+]);
+const WRITE_SQL = /\bBEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b|\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i;
+
+function notedAtFirstStep(inner, first) {
+  let stepped = false;
+  const methods = {
+    next(...args) {
+      if (!stepped) {
+        stepped = true;
+        first();
+      }
+      return inner.next(...args);
+    },
+  };
+  for (const name of ['return', 'throw']) {
+    if (typeof inner[name] === 'function') methods[name] = (...args) => inner[name](...args);
+  }
+  const own = Object.fromEntries(Object.entries(methods).map(([name, value]) => [name, { value, writable: true, configurable: true }]));
+  return Object.create(Object.create(Iterator.prototype, own));
+}
+
+// Captures every DatabaseSync connection and every SQL statement + SQLite
+// authorizer action executed in this process; restores prototypes in t.after.
+function spyStatements(t) {
+  const D = DatabaseSync.prototype;
+  const S = StatementSync.prototype;
+  const kept = { exec: D.exec, prepare: D.prepare, setAuthorizer: D.setAuthorizer, run: S.run, get: S.get, all: S.all, iterate: S.iterate };
+  const seen = [];
+  const connections = new Set();
+  const compiled = new WeakMap(); // statement -> { db, actions }
+  const theirs = new Map(); // connection -> its own authorizer
+  let actions = null;
+  const authorizer = (db) => (...args) => {
+    actions?.push([args[0], args[1]]);
+    const own = theirs.get(db);
+    return typeof own === 'function' ? own(...args) : constants.SQLITE_OK;
+  };
+  const observe = (db) => {
+    connections.add(db);
+    if (theirs.has(db)) return;
+    theirs.set(db, null);
+    kept.setAuthorizer.call(db, authorizer(db));
+  };
+  const note = (db, sql, of) => seen.push({ db, sql: String(sql), actions: of });
+  D.setAuthorizer = function setAuthorizer(own) {
+    connections.add(this);
+    theirs.set(this, own);
+    return kept.setAuthorizer.call(this, authorizer(this));
+  };
+  D.prepare = function prepare(sql, ...rest) {
+    observe(this);
+    const of = (actions = []);
+    try {
+      const statement = kept.prepare.call(this, sql, ...rest);
+      compiled.set(statement, { db: this, actions: of });
+      return statement;
+    } finally {
+      actions = null;
+    }
+  };
+  D.exec = function exec(sql, ...rest) {
+    observe(this);
+    const of = (actions = []);
+    try {
+      return kept.exec.call(this, sql, ...rest);
+    } finally {
+      actions = null;
+      note(this, sql, of);
+    }
+  };
+  for (const name of ['run', 'get', 'all']) {
+    S[name] = function (...args) {
+      const statement = compiled.get(this);
+      note(statement?.db, this.sourceSQL, statement?.actions ?? []);
+      return kept[name].apply(this, args);
+    };
+  }
+  S.iterate = function iterate(...args) {
+    const statement = compiled.get(this);
+    const sql = this.sourceSQL;
+    return notedAtFirstStep(kept.iterate.apply(this, args), () => note(statement?.db, sql, statement?.actions ?? []));
+  };
+  t.after(() => {
+    Object.assign(D, { exec: kept.exec, prepare: kept.prepare, setAuthorizer: kept.setAuthorizer });
+    Object.assign(S, { run: kept.run, get: kept.get, all: kept.all, iterate: kept.iterate });
+    for (const [db, own] of theirs) if (db.isOpen) kept.setAuthorizer.call(db, own ?? null);
+  });
+  return { seen, connections };
+}
+
 test('orca: log from the Home Chat of an Orca bot asks Orca nothing, writes no chats row, changes nothing, and answers at once while another connection holds a write lock', T, async (t) => {
   const s = scratch(t, 'log-orca-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - 60_000;
+  const base = NOW - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   await ctx.seed([{ n: 1, toBot: 'kq', body: 'a notice in the record' }], { now: base + 1000 });
   ctx.lease.release();
@@ -205,43 +316,95 @@ test('orca: log from the Home Chat of an Orca bot asks Orca nothing, writes no c
   const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
   assert.equal(ctx.store.db.prepare('SELECT count(*) AS n FROM chats').get().n, 0, 'set-up: no row in chats');
 
+  const spy = spyStatements(t);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 15_000 });
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startOrcaToolServer({ home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300 });
-  t.after(async () => {
+  s.onCleanup(async () => {
     client.end();
-    await within(server.closed, 10_000, 'the orca tool server to close');
+    await clock.finish(server.closed, 'the orca tool server to close', CLOSE_LIMIT_MS);
   });
-  await client.initialize();
+  await clock.finish(client.initialize(), 'the orca tool server to initialize', CLOSE_LIMIT_MS);
+
+  const serverDb = [...spy.connections].find((db) => db !== ctx.store.db && db.isOpen);
+  assert.ok(serverDb, 'set-up: captured the Orca tool server DatabaseSync connection');
+  assert.equal(serverDb.prepare('PRAGMA busy_timeout').get().timeout, 5000, 'set-up: server connection defaults to busy_timeout 5000');
 
   const before = dumpFile(ctx.file);
   const callsBefore = fake.calls.length;
-  const out = await client.call('log', {});
+  const out = await clock.finish(client.call('log', {}), 'unlocked log call', 0);
   assert.notEqual(out.isError, true, textOf(out));
   assert.ok(textOf(out).includes('a notice in the record'), textOf(out));
   assert.deepEqual(fake.calls.slice(callsBefore), [], 'log runs no orca command');
   assert.deepEqual(dumpFile(ctx.file).chats, [], 'log writes no row in chats');
   assert.deepEqual(dumpFile(ctx.file), before, 'log changes no table');
 
-  const other = new DatabaseSync(ctx.file, { timeout: 100 });
-  t.after(() => {
+  const other = new DatabaseSync(ctx.file, { timeout: 0 });
+  s.onCleanup(() => {
     if (other.isTransaction) other.exec('ROLLBACK');
     other.close();
   });
   other.exec('BEGIN IMMEDIATE');
+  let committed = false;
   try {
-    const started = Date.now();
-    const locked = await client.call('log', {});
-    const took = Date.now() - started;
-    assert.notEqual(locked.isError, true, textOf(locked));
-    assert.ok(textOf(locked).includes('a notice in the record'), textOf(locked));
-    assert.ok(took < 1000, `log answers at once while another connection holds a write lock (took ${took} ms)`);
-  } finally {
+    other.prepare("INSERT INTO state (key, value) VALUES ('log-test-lock', 'held')").run();
+    const probe = new DatabaseSync(ctx.file, { timeout: 0 });
+    try {
+      assert.throws(() => probe.exec('BEGIN IMMEDIATE'), /database is locked/i, 'set-up: another writer sees the held write lock');
+    } finally {
+      probe.close();
+    }
+
+    let atomicsWaits = 0;
+    const origAtomicsWait = Atomics.wait;
+    t.mock.method(Atomics, 'wait', (...args) => {
+      atomicsWaits += 1;
+      return origAtomicsWait.apply(Atomics, args);
+    });
+
+    serverDb.exec('PRAGMA busy_timeout = 0');
+    let serverSql;
+    try {
+      const sqlStart = spy.seen.length;
+      const clockBefore = Date.now();
+      const locked = await clock.finish(client.call('log', {}), 'locked log call', 0);
+      serverSql = spy.seen.slice(sqlStart).filter((entry) => entry.db === serverDb);
+      assert.equal(Date.now(), clockBefore, 'log resolves with 0 ms clock advance');
+      assert.equal(atomicsWaits, 0, 'Atomics.wait is never called during log');
+      assert.notEqual(locked.isError, true, textOf(locked));
+      assert.ok(textOf(locked).includes('a notice in the record'), textOf(locked));
+    } finally {
+      serverDb.exec('PRAGMA busy_timeout = 5000');
+    }
+
+    assert.ok(serverSql.length > 0, 'set-up: SQL statements were captured on the server connection');
+    const allActions = serverSql.flatMap((entry) => entry.actions);
+    assert.ok(allActions.some(([code]) => code === constants.SQLITE_READ), 'SQLITE_READ was observed by the authorizer');
+    assert.deepEqual(
+      serverSql.filter((entry) => WRITE_SQL.test(entry.sql)).map((entry) => entry.sql),
+      [],
+      'zero write SQL statements ran during locked log',
+    );
+    assert.deepEqual(
+      allActions.filter(([code]) => !READ_AUTH_ACTIONS.has(code)),
+      [],
+      'zero non-read SQLite authorizer actions ran during locked log',
+    );
+
     other.exec('COMMIT');
+    committed = true;
+  } finally {
+    if (!committed && other.isTransaction) other.exec('ROLLBACK');
   }
 
+  assert.equal(
+    ctx.store.db.prepare("SELECT value FROM state WHERE key = 'log-test-lock'").get()?.value,
+    'held',
+    'the held write transaction committed cleanly',
+  );
+
   // The contrast: whoami from the same chat does ask Orca, so the fake works.
-  const who = await client.call('whoami', {});
+  const who = await clock.finish(client.call('whoami', {}), 'whoami contrast', CLOSE_LIMIT_MS);
   assert.notEqual(who.isError, true, textOf(who));
   assert.ok(fake.calls.length > callsBefore, 'whoami asks Orca');
 });
@@ -251,7 +414,7 @@ for (const harness of ['claude-code', 'antigravity']) {
     const h = connectHome(t);
     await h.install(harness);
     const here = h.me(harness).address;
-    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
+    const client = await serve(t, h.s, h.now(), harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens, emptyWaitMs: 1 });
     const chat = 'chat-asking-for-the-record';
     const ticket = h.withStore(harness, (store) => issueTicket(store, { chat }));
     assert.equal(typeof ticket, 'string', 'set-up: a ticket');
