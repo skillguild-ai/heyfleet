@@ -21,8 +21,9 @@
 //
 // Nothing here runs the real orca, gcloud or Google. Terminals are shells in a
 // process group of their own (helpers terminals), ended when the test ends.
-// Where a test holds a wait to STOP_MS, the clock of this process is moved by
-// the test, never ahead of the real time: it stands still when the machine does.
+// Every in-process timer and clock reading runs on heldClock, and every child
+// stand-in stays alive on fs.watch without sleeping, so no test result depends
+// on real time or machine load (2027-01-01).
 
 process.env.TZ = 'UTC';
 
@@ -34,6 +35,8 @@ import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 // As a namespace, so the missing STOP_MS fails its own test and not the file.
 import * as deliverLib from '../../../plugins/orca/lib/deliver.js';
 import { orcaRunner } from '../../../plugins/orca/lib/orca-cli.js';
@@ -44,26 +47,32 @@ import { setChat } from '../../../core/chats.js';
 import { attemptCount } from '../../../core/notices.js';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
-import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import {
   A, KQ_ID, OPS_ID, OWN_S, HOME_S, FAST, TOKENS, pluginDir,
-  makeBotFolder, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, orcaDir, holdHome,
-  announcedRows, messageState, leaseHolder, listTree, within, ORCA_COMMAND,
+  makeBotFolder, psOf, botHome, ownChat, terminals, orcaStore, orcaDir, holdHome,
+  announcedRows, messageState, leaseHolder, listTree, ORCA_COMMAND,
 } from './helpers.js';
 import { snapshot, watchLease, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 
 const { deliverMail } = deliverLib;
 const POSIX = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
+const NOW = T0 + 5 * MINUTE;
+const EMPTY_WAIT_MS = 20;
 const STOP = 2000; // STOP_MS
-const MARGIN = 500; // on the clock that the test moves
-const SOON = 10_000; // well over STOP_MS, well under a send's time limit
 const LIMIT = 25_000; // the time limit given to a send that the test ends itself
 const TEXT = 'done, see PR #147';
 const OK = JSON.stringify({ ok: true, result: { messageId: 'msg-147' } }) + '\n';
 const REFUSED = JSON.stringify({ ok: false, error: { code: 'runtime_error', message: 'no chat' } }) + '\n';
 const DELIVERED = { outcome: 'delivered', messageId: 'msg-147' };
+
+// The real setImmediate, kept before any test puts timers on heldClock (2027-01-01).
+const realSetImmediate = setImmediate;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
 
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
@@ -105,25 +114,319 @@ function follow(promise) {
   return seen;
 }
 
+// Waits for a real OS child or file change one event-loop turn at a time,
+// with no timer of its own; stops if the test's own signal aborts (2027-01-01).
+async function lookUntil(t, look, what) {
+  for (;;) {
+    if (t.signal?.aborted) throw new Error(`aborted while waiting for ${what}`);
+    const value = look();
+    if (value) return value;
+    await turn();
+  }
+}
+
+// Tracks SQLite handles opened while body() runs so that if the test body or a
+// clean stop fails, any lease or DatabaseSync handle left behind by a hung or
+// delayed shutdown is closed before scratch removes the folder. Clean passing
+// runs skip this so an omitted product store.close() stays visible (2027-01-01).
+async function withFailureDbCleanup(body) {
+  const dbs = new Set();
+  const cleanups = [];
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.exec = function exec(...args) {
+    dbs.add(this);
+    return origExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function prepare(...args) {
+    dbs.add(this);
+    return origPrepare.apply(this, args);
+  };
+  let done = false;
+  try {
+    await body({ onFailure: (fn) => cleanups.push(fn) });
+    done = true;
+  } finally {
+    try {
+      if (!done) {
+        for (const fn of cleanups.reverse()) {
+          try {
+            await fn();
+          } catch {}
+        }
+        for (const db of dbs) {
+          try {
+            if (db.isOpen) db.close();
+          } catch {}
+        }
+      }
+    } finally {
+      DatabaseSync.prototype.exec = origExec;
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
+  }
+}
+
+// Static stand-in scripts: no test value is ever interpolated into shell or JS
+// source; paths and config come from files beside the executable or from env
+// variables (2027-01-01).
+const NODE_WRAPPER_SH = [
+  '#!/bin/sh',
+  'IFS= read -r node < "${0%/*}/node-path"',
+  'exec "$node" "${0%/*}/script.cjs" "$@"',
+  '',
+].join('\n');
+
+// Records argv atomically and copies --body-file, then either stays alive on
+// fs.watch until killed (hold: true) or writes configured output and exits.
+const STANDIN_ORCA_CJS = [
+  "const fs = require('node:fs');",
+  "const path = require('node:path');",
+  'const dir = __dirname;',
+  "const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));",
+  "const rec = path.join(dir, 'rec');",
+  'fs.mkdirSync(rec, { recursive: true });',
+  'const argv = process.argv.slice(2);',
+  'for (let i = 0; i < argv.length - 1; i += 1) {',
+  "  if (argv[i] === '--body-file') {",
+  '    try {',
+  "      fs.copyFileSync(argv[i + 1], path.join(rec, 'body'));",
+  '    } catch {}',
+  '  }',
+  '}',
+  "const part = path.join(rec, `argv.${process.pid}.part`);",
+  "fs.writeFileSync(part, argv.length ? `${argv.join('\\n')}\\n` : '');",
+  "fs.renameSync(part, path.join(rec, 'argv'));",
+  'if (cfg.hold) {',
+  '  fs.watch(dir, () => {});',
+  '} else {',
+  '  if (cfg.stdout) fs.writeSync(1, cfg.stdout);',
+  '  if (cfg.stderr) fs.writeSync(2, cfg.stderr);',
+  '  process.exit(cfg.code ?? 0);',
+  '}',
+  '',
+].join('\n');
+
+// Traps SIGTERM (recording it so a SIGTERM mutation fails fast), stays alive on
+// fs.watch without sleeping, and atomically writes its pid beside itself so the
+// test can confirm SIGKILL ended it (2027-01-01).
+const STUBBORN_ORCA_CJS = [
+  "const fs = require('node:fs');",
+  "const path = require('node:path');",
+  'const dir = __dirname;',
+  "process.on('SIGTERM', () => {",
+  "  const part = path.join(dir, `got-sigterm.${process.pid}.part`);",
+  "  fs.writeFileSync(part, '1\\n');",
+  "  fs.renameSync(part, path.join(dir, 'got-sigterm'));",
+  '});',
+  'fs.watch(dir, () => {});',
+  "const part = path.join(dir, `pid.${process.pid}.part`);",
+  "fs.writeFileSync(part, `${process.pid}\\n`);",
+  "fs.renameSync(part, path.join(dir, 'pid'));",
+  '',
+].join('\n');
+
+// Stand-in for `orca` on PATH of the real mailroom child: answers `worktree`,
+// and on `orchestration` records a send and watches for `finish` via fs.watch
+// without polling timers or sleep.
+const CHILD_ORCA_CJS = [
+  "const fs = require('node:fs');",
+  "const path = require('node:path');",
+  'const dir = __dirname;',
+  'const cmd = process.argv[2];',
+  "if (cmd === 'worktree') {",
+  "  fs.writeSync(1, fs.readFileSync(path.join(dir, 'ps.json'), 'utf8'));",
+  '  process.exit(0);',
+  "} else if (cmd === 'orchestration') {",
+  "  fs.appendFileSync(path.join(dir, 'sends'), 'run\\n');",
+  "  const finishFile = path.join(dir, 'finish');",
+  '  const done = () => {',
+  "    fs.writeSync(1, fs.readFileSync(path.join(dir, 'ok.json'), 'utf8'));",
+  '    process.exit(0);',
+  '  };',
+  '  if (fs.existsSync(finishFile)) {',
+  '    done();',
+  '  } else {',
+  '    const watcher = fs.watch(dir, () => {',
+  '      if (fs.existsSync(finishFile)) {',
+  '        watcher.close();',
+  '        done();',
+  '      }',
+  '    });',
+  '    if (fs.existsSync(finishFile)) {',
+  '      watcher.close();',
+  '      done();',
+  '    }',
+  '  }',
+  '} else {',
+  '  fs.writeSync(1, \'{"ok":false,"error":{"code":"unknown"}}\\n\');',
+  '  process.exit(1);',
+  '}',
+  '',
+].join('\n');
+
+const FAKE_GCLOUD_SH = [
+  '#!/bin/sh',
+  'echo "gcloud: not in this test" >&2',
+  'exit 1',
+  '',
+].join('\n');
+
+// Loaded via --import into the real mailroom child: anchors Date.now() to the
+// fixture clock so host clock skew never expires seeded notices, clears
+// positive execFile timeouts on the stand-in orca and gcloud executables, and
+// writes marker files after SIGTERM or an open reply is processed (2027-01-01).
+const CHILD_PRELOAD_MJS = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import cp from 'node:child_process';",
+  "import { syncBuiltinESMExports } from 'node:module';",
+  "import { promisify } from 'node:util';",
+  '',
+  'const startClock = Number(process.env.TEST_CLOCK_START);',
+  'if (Number.isFinite(startClock)) {',
+  '  const baseHr = process.hrtime.bigint();',
+  '  Date.now = () => startClock + Number((process.hrtime.bigint() - baseHr) / 1_000_000n);',
+  '}',
+  '',
+  'const targetBins = new Set(',
+  '  [process.env.TEST_ORCA_BIN, process.env.TEST_GCLOUD_BIN].filter(Boolean).map((p) => path.resolve(p)),',
+  ');',
+  'const targetNames = new Set(',
+  "  [process.env.TEST_ORCA_NAME, 'gcloud'].filter(Boolean),",
+  ');',
+  'const isTarget = (file) => {',
+  "  if (typeof file !== 'string') return false;",
+  '  return targetBins.has(path.resolve(file)) || targetNames.has(path.basename(file));',
+  '};',
+  'const normalize = (file, args, options, callback) => {',
+  '  let a = args;',
+  '  let o = options;',
+  '  let cb = callback;',
+  "  if (typeof a === 'function') {",
+  '    cb = a;',
+  '    a = [];',
+  '    o = {};',
+  "  } else if (typeof o === 'function') {",
+  '    cb = o;',
+  '    o = {};',
+  '  }',
+  '  if (a && !Array.isArray(a)) {',
+  '    o = a;',
+  '    a = [];',
+  '  }',
+  '  return { file, args: a ?? [], options: { ...(o ?? {}), timeout: 0 }, callback: cb };',
+  '};',
+  'const origExecFile = cp.execFile;',
+  'const origCustom = origExecFile[promisify.custom];',
+  'const wrappedExecFile = function execFile(file, args, options, callback) {',
+  '  if (!isTarget(file)) return Reflect.apply(origExecFile, this, arguments);',
+  '  const norm = normalize(file, args, options, callback);',
+  '  const callArgs = norm.callback !== undefined',
+  '    ? [norm.file, norm.args, norm.options, norm.callback]',
+  '    : [norm.file, norm.args, norm.options];',
+  '  return Reflect.apply(origExecFile, this, callArgs);',
+  '};',
+  "if (typeof origCustom === 'function') {",
+  '  wrappedExecFile[promisify.custom] = function execFilePromisified(file, args, options) {',
+  '    if (!isTarget(file)) return Reflect.apply(origCustom, this, arguments);',
+  '    const norm = normalize(file, args, options, undefined);',
+  '    const { promise, resolve, reject } = Promise.withResolvers();',
+  '    const child = origExecFile.call(this, norm.file, norm.args, norm.options, (err, stdout, stderr) => {',
+  '      if (err !== null) {',
+  '        err.stdout = stdout;',
+  '        err.stderr = stderr;',
+  '        reject(err);',
+  '      } else {',
+  '        resolve({ stdout, stderr });',
+  '      }',
+  '    });',
+  '    promise.child = child;',
+  '    return promise;',
+  '  };',
+  '}',
+  'cp.execFile = wrappedExecFile;',
+  'syncBuiltinESMExports();',
+  '',
+  'const markFile = (file) => {',
+  '  if (!file) return;',
+  '  try {',
+  '    const part = `${file}.${process.pid}.part`;',
+  "    fs.writeFileSync(part, '1\\n');",
+  '    fs.renameSync(part, file);',
+  '  } catch {}',
+  '};',
+  '',
+  'const sigtermFile = process.env.TEST_SIGTERM_SEEN_FILE;',
+  'if (sigtermFile) {',
+  "  process.on('SIGTERM', () => {",
+  '    setImmediate(() => markFile(sigtermFile));',
+  '  });',
+  '}',
+  '',
+  'const openAckedFile = process.env.TEST_OPEN_ACKED_FILE;',
+  'if (openAckedFile) {',
+  "  let buf = '';",
+  '  const onData = (chunk) => {',
+  "    buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');",
+  "    const lines = buf.split('\\n');",
+  '    buf = lines.pop();',
+  '    for (const line of lines) {',
+  '      try {',
+  '        const msg = JSON.parse(line);',
+  "        if (typeof msg?.terminalId === 'string' && msg.terminalId !== '') {",
+  '          setImmediate(() => markFile(openAckedFile));',
+  '        }',
+  '      } catch {}',
+  '    }',
+  '  };',
+  '  const onNew = (event) => {',
+  "    if (event !== 'data') return;",
+  "    process.stdin.off('newListener', onNew);",
+  "    process.nextTick(() => process.stdin.on('data', onData));",
+  '  };',
+  "  process.stdin.on('newListener', onNew);",
+  '}',
+  '',
+].join('\n');
+
+function standInOrca(dir, { stdout = '', stderr = '', code = 0, hold = false } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const rec = path.join(dir, 'rec');
+  fs.writeFileSync(path.join(dir, 'node-path'), `${process.execPath}\n`);
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ stdout, stderr, code, hold }));
+  fs.writeFileSync(path.join(dir, 'script.cjs'), STANDIN_ORCA_CJS);
+  const bin = path.join(dir, 'orca');
+  fs.writeFileSync(bin, NODE_WRAPPER_SH);
+  fs.chmodSync(bin, 0o755);
+  return {
+    bin,
+    ran: () => fs.existsSync(path.join(rec, 'argv')),
+    argv: () => fs.readFileSync(path.join(rec, 'argv'), 'utf8').split('\n').slice(0, -1),
+    body: () => (fs.existsSync(path.join(rec, 'body')) ? fs.readFileSync(path.join(rec, 'body'), 'utf8') : null),
+  };
+}
+
 // ------------------------------------------------------------ deliverMail
 
 // A bot folder, a mail folder and a fake orca. mail(options) starts one delivery.
 function deliverWorld(t, orcaOptions = { stdout: OK }) {
   const term = terminals(t); // before scratch: the shells end before their folder goes
   const s = scratch(t, 'issue147-deliver-');
+  const clock = heldClock(t, NOW);
   const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
-  const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
+  const fake = standInOrca(path.join(s.dir, 'fake-orca'), orcaOptions);
   const mail = (options) =>
     deliverMail({
       orcaBin: fake.bin, botId: KQ_ID, chatId: null, text: TEXT, path: botFolder, dir,
       openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: LIMIT, pollMs: 10, ...options,
     });
-  return { s, dir, fake, term, mail };
+  return { s, clock, dir, fake, term, mail };
 }
 
-const runCommand = (command) => spawnSync('/bin/sh', ['-c', command], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore', timeout: 20_000 });
+const runCommand = (command) => spawnSync('/bin/sh', ['-c', command], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
 
 test('deliver.js exports STOP_MS = 2000', () => {
   assert.equal(deliverLib.STOP_MS, 2000);
@@ -131,7 +434,7 @@ test('deliver.js exports STOP_MS = 2000', () => {
 
 test('deliverMail with a signal aborted before it starts: failed, no terminal opened, no file left', POSIX, async (t) => {
   const w = deliverWorld(t);
-  const result = await within(w.mail({ signal: AbortSignal.abort() }), SOON, 'the delivery');
+  const result = await w.clock.finish(w.mail({ signal: AbortSignal.abort() }), 'the delivery', 0);
   assert.deepEqual(pick(result), { outcome: 'failed' });
   assert.deepEqual(w.term.opened, [], 'no terminal');
   assert.deepEqual(w.term.closed, []);
@@ -140,12 +443,15 @@ test('deliverMail with a signal aborted before it starts: failed, no terminal op
 });
 
 test('deliverMail aborted while the send runs: uncertain soon, its terminal closed once, its files removed', POSIX, async (t) => {
-  const w = deliverWorld(t, { stdout: OK, sleepSeconds: 60 });
+  const w = deliverWorld(t, { stdout: OK, hold: true });
   const controller = new AbortController();
   const sending = w.mail({ signal: controller.signal });
-  await waitFor(() => w.fake.ran(), { timeoutMs: 15_000, what: 'the send to run' });
+  const seen = follow(sending);
+  await lookUntil(t, () => w.fake.ran(), 'the send to run');
   controller.abort();
-  assert.deepEqual(pick(await within(sending, SOON, 'the delivery to end after the abort')), { outcome: 'uncertain' });
+  await lookUntil(t, () => seen.settled, 'the delivery to end after the abort');
+  assert.equal(seen.error, undefined);
+  assert.deepEqual(pick(seen.value), { outcome: 'uncertain' });
   assert.deepEqual(w.term.closed, [w.term.opened[0].terminalId], 'its terminal is closed, once');
   assert.equal(w.term.opened.length, 1);
   assert.deepEqual(listTree(w.dir), [], 'no file left');
@@ -169,12 +475,12 @@ for (const [name, orcaOptions, expected] of [
       closeTerminal: async (id) => { closed.push(id); },
       pollMs: 20_000, // it looks once, then not again before the test has ended
     });
-    await waitFor(() => opened.length === 1, { what: 'the terminal to open' });
-    await sleep(100); // past its first look
+    await w.clock.until(() => opened.length === 1, 'the terminal to open', 0);
+    await w.clock.advance(1); // past its first look
     runCommand(opened[0]);
     assert.equal(w.fake.ran(), true, 'set-up: the send ran to its end');
     controller.abort();
-    assert.deepEqual(pick(await within(sending, SOON, 'the delivery to end after the abort')), expected);
+    assert.deepEqual(pick(await w.clock.finish(sending, 'the delivery to end after the abort', 0)), expected);
     assert.deepEqual(closed, ['term-1'], 'its terminal is closed, once');
     assert.deepEqual(listTree(w.dir), [], 'no file left');
   });
@@ -194,11 +500,14 @@ test('deliverMail aborted while openTerminal has not answered; the terminal id c
     },
     closeTerminal: async (id) => { closed.push(id); },
   });
-  await waitFor(() => asked.length === 1, { what: 'openTerminal to be asked' });
+  const seen = follow(sending);
+  await w.clock.until(() => asked.length === 1, 'openTerminal to be asked', 0);
   controller.abort();
-  await sleep(50);
+  await w.clock.runDue();
+  await w.clock.advance(50);
+  assert.equal(seen.settled, false, 'still waits for openTerminal at 50 ms');
   open.resolve({ terminalId: 'term-late' });
-  assert.deepEqual(pick(await within(sending, SOON, 'the delivery to end after the abort')), { outcome: 'uncertain' });
+  assert.deepEqual(pick(await w.clock.finish(sending, 'the delivery to end after the abort', 0)), { outcome: 'uncertain' });
   assert.deepEqual(closed, ['term-late'], 'the terminal that opened is closed, once');
   assert.deepEqual(listTree(w.dir), [], 'no file left');
 });
@@ -207,40 +516,28 @@ test('deliverMail with a signal that is not aborted delivers as today, and an ab
   const w = deliverWorld(t);
   const unhandled = trackUnhandled(t);
   const controller = new AbortController();
-  assert.deepEqual(pick(await within(w.mail({ signal: controller.signal }), 20_000, 'the delivery')), DELIVERED);
+  const sending = w.mail({ signal: controller.signal });
+  const seen = follow(sending);
+  await lookUntil(
+    t,
+    () => seen.settled || listTree(w.dir).some((entry) => entry.endsWith('/mail.exit')),
+    'the send to finish',
+  );
+  if (!seen.settled) await w.clock.advance(10); // pollMs = 10
+  await lookUntil(t, () => seen.settled, 'the delivery');
+  assert.deepEqual(pick(await sending), DELIVERED);
   assert.deepEqual(w.term.closed, ['term-1']);
   controller.abort();
-  await sleep(100);
-  assert.deepEqual(w.term.closed, ['term-1'], 'not closed again');
+  await watch(w.clock, 100, () => {
+    assert.deepEqual(w.term.closed, ['term-1'], 'not closed again');
+  });
   assert.deepEqual(unhandled, []);
 });
 
-// The clock of this process (Date and setTimeout) moved by the test only, and
-// never faster than the real time, so also a wait that runs on real time ends
-// in its number of these milliseconds. elapses(seen, ms) moves it until `seen`
-// is settled, at most by ms.
-const realSetTimeout = globalThis.setTimeout;
-const realSleep = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms));
-function heldClock(t) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
-  return {
-    async until(condition, what) {
-      for (let i = 0; i < 1500 && !condition(); i += 1) await realSleep(10);
-      assert.ok(condition(), `set-up: ${what}`);
-    },
-    async elapses(seen, ms) {
-      for (let passed = 0; passed < ms && !seen.settled; passed += 20) {
-        await realSleep(22);
-        t.mock.timers.tick(20);
-      }
-      await realSleep(30);
-    },
-  };
-}
 const never = () => new Promise(() => {});
 
 function assertEnded(w, seen, expected, what) {
-  assert.ok(seen.settled, `${what}: it ends within STOP_MS (${STOP} ms) and a small margin`);
+  assert.ok(seen.settled, `${what}: it ends at STOP_MS (${STOP} ms)`);
   assert.equal(seen.error, undefined, 'it resolves');
   assert.deepEqual(pick(seen.value), expected);
   assert.deepEqual(listTree(w.dir), [], 'no file left');
@@ -248,7 +545,6 @@ function assertEnded(w, seen, expected, what) {
 
 test('deliverMail aborted while openTerminal never answers: uncertain within STOP_MS, nothing closed', POSIX, async (t) => {
   const w = deliverWorld(t);
-  const clock = heldClock(t);
   const controller = new AbortController();
   let asked = 0;
   const closed = [];
@@ -261,16 +557,18 @@ test('deliverMail aborted while openTerminal never answers: uncertain within STO
     closeTerminal: async (id) => { closed.push(id); },
     timeoutMs: 60_000,
   }));
-  await clock.until(() => asked === 1, 'openTerminal was asked');
+  await w.clock.until(() => asked === 1, 'openTerminal was asked', 0);
   controller.abort();
-  await clock.elapses(seen, STOP + MARGIN);
+  await w.clock.runDue();
+  await w.clock.advance(STOP - 1);
+  assert.equal(seen.settled, false, `still waiting at ${STOP - 1} ms`);
+  await w.clock.advance(1);
   assertEnded(w, seen, { outcome: 'uncertain' }, 'an open with no answer');
   assert.deepEqual(closed, []);
 });
 
 test('deliverMail aborted while the send runs, and closeTerminal never answers: uncertain within STOP_MS', POSIX, async (t) => {
   const w = deliverWorld(t);
-  const clock = heldClock(t);
   const controller = new AbortController();
   let opened = 0;
   const closed = [];
@@ -286,17 +584,19 @@ test('deliverMail aborted while the send runs, and closeTerminal never answers: 
     },
     timeoutMs: 60_000,
   }));
-  await clock.until(() => opened === 1, 'the terminal opened');
-  await realSleep(50);
+  await w.clock.until(() => opened === 1, 'the terminal opened', 0);
+  await w.clock.advance(1);
   controller.abort();
-  await clock.elapses(seen, STOP + MARGIN);
+  await w.clock.runDue();
+  await w.clock.advance(STOP - 1);
+  assert.equal(seen.settled, false, `still waiting at ${STOP - 1} ms`);
+  await w.clock.advance(1);
   assertEnded(w, seen, { outcome: 'uncertain' }, 'a close with no answer');
   assert.deepEqual(closed, ['term-1'], 'the close was asked for, once');
 });
 
 test('deliverMail aborted while openTerminal has not answered; the id comes 1 s later and closeTerminal never answers: both together end within STOP_MS', POSIX, async (t) => {
   const w = deliverWorld(t);
-  const clock = heldClock(t);
   const controller = new AbortController();
   const open = deferred();
   let asked = 0;
@@ -313,19 +613,22 @@ test('deliverMail aborted while openTerminal has not answered; the id comes 1 s 
     },
     timeoutMs: 60_000,
   }));
-  await clock.until(() => asked === 1, 'openTerminal was asked');
+  await w.clock.until(() => asked === 1, 'openTerminal was asked', 0);
   controller.abort();
-  await clock.elapses(seen, 1000);
+  await w.clock.runDue();
+  await w.clock.advance(1000);
   assert.equal(seen.settled, false, 'after 1 s it still waits for the terminal id');
   open.resolve({ terminalId: 'term-late' });
-  await clock.elapses(seen, STOP - 1000 + MARGIN);
+  await w.clock.runDue();
+  await w.clock.advance(STOP - 1000 - 1);
+  assert.equal(seen.settled, false, `still waiting at ${STOP - 1} ms`);
+  await w.clock.advance(1);
   assertEnded(w, seen, { outcome: 'uncertain' }, 'an open and a close, one after the other');
   assert.deepEqual(closed, ['term-late']);
 });
 
 test('deliverMail aborted while the terminal of a finished send is being closed, and the close never answers: ends within STOP_MS, and the outcome stands', POSIX, async (t) => {
   const w = deliverWorld(t);
-  const clock = heldClock(t);
   const controller = new AbortController();
   const closed = [];
   const seen = follow(w.mail({
@@ -340,27 +643,41 @@ test('deliverMail aborted while the terminal of a finished send is being closed,
     },
     timeoutMs: 60_000,
   }));
-  await clock.until(() => closed.length === 1, 'the send ended and its terminal is being closed');
+  await w.clock.until(() => closed.length === 1, 'the send ended and its terminal is being closed', 0);
   assert.equal(seen.settled, false, 'set-up: it waits for the close');
   controller.abort();
-  await clock.elapses(seen, STOP + MARGIN);
+  await w.clock.runDue();
+  await w.clock.advance(STOP - 1);
+  assert.equal(seen.settled, false, `still waiting at ${STOP - 1} ms`);
+  await w.clock.advance(1);
   assertEnded(w, seen, DELIVERED, 'a close with no answer');
   assert.deepEqual(closed, ['term-1'], 'closed once');
 });
 
 // ------------------------------------------------------------ orcaRunner
 
-// A fake orca that ignores SIGTERM, writes its pid, and would run for a minute.
+// A fake orca that ignores SIGTERM, writes its pid, and stays alive without
+// sleeping until SIGKILL ends it (2027-01-01).
 function stubbornOrca(s) {
   const pidFile = path.join(s.dir, 'pid');
+  const sigtermFile = path.join(s.dir, 'got-sigterm');
+  fs.writeFileSync(path.join(s.dir, 'node-path'), `${process.execPath}\n`);
+  fs.writeFileSync(path.join(s.dir, 'script.cjs'), STUBBORN_ORCA_CJS);
   const bin = path.join(s.dir, 'orca');
-  fs.writeFileSync(bin, `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}.part'\nmv '${pidFile}.part' '${pidFile}'\nexec sleep 60\n`);
+  fs.writeFileSync(bin, NODE_WRAPPER_SH);
   fs.chmodSync(bin, 0o755);
   const pid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : null);
-  s.onCleanup(() => {
-    if (pid() && alive(pid())) process.kill(pid(), 'SIGKILL');
+  const gotSigterm = () => fs.existsSync(sigtermFile);
+  s.onCleanup(async () => {
+    const p = pid();
+    if (p && alive(p)) {
+      try {
+        process.kill(p, 'SIGKILL');
+      } catch {}
+      while (alive(p)) await turn();
+    }
   });
-  return { bin, pid };
+  return { bin, pid, gotSigterm };
 }
 const ENV = { PATH: '/usr/bin:/bin' };
 
@@ -368,28 +685,32 @@ test('a lookup aborted while its child runs: the child, which ignores SIGTERM, i
   const s = scratch(t, 'issue147-cli-');
   const orca = stubbornOrca(s);
   const controller = new AbortController();
-  const lookup = follow(orcaRunner({ bin: orca.bin, env: ENV, timeoutMs: LIMIT })(['worktree', 'ps'], { signal: controller.signal }));
-  const pid = await waitFor(orca.pid, { timeoutMs: 15_000, what: 'the child to run' });
+  const lookup = follow(orcaRunner({ bin: orca.bin, env: ENV, timeoutMs: 0 })(['worktree', 'ps'], { signal: controller.signal }));
+  const pid = await lookUntil(t, orca.pid, 'the child to run');
   assert.equal(lookup.settled, false, 'set-up: the lookup waits for its child');
   controller.abort();
-  await waitFor(() => lookup.settled, { timeoutMs: SOON, what: 'the lookup to end after the abort' });
+  await lookUntil(t, () => lookup.settled || orca.gotSigterm(), 'the lookup to end after the abort');
+  assert.equal(orca.gotSigterm(), false, 'abort must kill with SIGKILL, not SIGTERM');
+  assert.equal(lookup.settled, true, 'the lookup settled');
   assert.ok(lookup.error instanceof Error, 'it rejects');
-  await waitFor(() => !alive(pid), { timeoutMs: 5000, what: 'the child to be gone' });
+  await lookUntil(t, () => !alive(pid), 'the child to be gone');
 });
 
 test('a lookup whose signal is aborted before the call rejects and starts no child', POSIX, async (t) => {
   const s = scratch(t, 'issue147-cli-');
-  const fake = fakeOrcaBin(s.dir, { stdout: '{"ok":true}\n' });
-  const run = orcaRunner({ bin: fake.bin, env: ENV, timeoutMs: LIMIT });
-  await assert.rejects(within(run(['worktree', 'ps'], { signal: AbortSignal.abort() }), SOON, 'the lookup'));
-  await sleep(300); // an absence
-  assert.equal(fake.ran(), false, 'no child ran');
+  const clock = heldClock(t, NOW);
+  const fake = standInOrca(s.dir, { stdout: '{"ok":true}\n' });
+  const run = orcaRunner({ bin: fake.bin, env: ENV, timeoutMs: 0 });
+  await assert.rejects(clock.finish(run(['worktree', 'ps'], { signal: AbortSignal.abort() }), 'the lookup', 0));
+  await watch(clock, 300, () => {
+    assert.equal(fake.ran(), false, 'no child ran');
+  });
 });
 
 test('a lookup with a signal that is not aborted, or with none, resolves with the JSON as today', POSIX, async (t) => {
   const s = scratch(t, 'issue147-cli-');
-  const fake = fakeOrcaBin(s.dir, { stdout: '{"ok":true,"result":7}\n' });
-  const run = orcaRunner({ bin: fake.bin, env: ENV, timeoutMs: LIMIT });
+  const fake = standInOrca(s.dir, { stdout: '{"ok":true,"result":7}\n' });
+  const run = orcaRunner({ bin: fake.bin, env: ENV, timeoutMs: 0 });
   const controller = new AbortController();
   for (const options of [[], [{}], [{ signal: controller.signal }]]) {
     assert.deepEqual(await run(['worktree', 'ps'], ...options), { ok: true, result: 7 });
@@ -409,13 +730,14 @@ const bot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}`
 const BOTS = new Map([['kq', bot('kq', KQ_ID)], ['ops', bot('ops', OPS_ID)]]);
 
 // Two notices for kq's Home Chat, which comes first, and one for ops's.
-async function wakeWorld(t, { base = T0 } = {}) {
-  const s = scratch(t, 'issue147-wake-');
-  const ctx = orcaStore(s, path.join(s.dir, 'home'), { base });
+async function wakeWorld(t, { base = T0, now = base + 5 * MINUTE, s: existingScratch, clock: existingClock, homeName = 'home' } = {}) {
+  const s = existingScratch ?? scratch(t, 'issue147-wake-');
+  const clock = existingClock ?? heldClock(t, now);
+  const ctx = orcaStore(s, path.join(s.dir, homeName), { base });
   holdHome(ctx.store, 'kq');
   holdHome(ctx.store, 'ops');
   const made = await ctx.seed(NOTICES, { now: base + 1000 });
-  return { ...ctx, s, made };
+  return { ...ctx, s, clock, made };
 }
 const attempts = (store, id, chat = 'orca-home:kq') => attemptCount(store, { messageId: id, chat, channel: 'orca-mail' });
 
@@ -492,8 +814,12 @@ for (const [name, answer, check] of [
 }
 
 test('wakeDue gives deliver the signal when it has one, and only then', async (t) => {
+  const s = scratch(t, 'issue147-wake-');
+  const clock = heldClock(t, NOW);
+  let i = 0;
   for (const signal of [new AbortController().signal, undefined]) {
-    const w = await wakeWorld(t);
+    i += 1;
+    const w = await wakeWorld(t, { s, clock, homeName: `home-${i}` });
     const calls = [];
     const deliver = async (args) => {
       calls.push(args);
@@ -512,9 +838,9 @@ test('wakeDue gives deliver the signal when it has one, and only then', async (t
 
 const chatIds = (store) => store.db.prepare('SELECT chat_id FROM chats ORDER BY chat_id').all().map((r) => r.chat_id);
 
-// A waker over the three notices, on the real clock, with a round every 10 ms.
+// A waker over the three notices, on a held clock, with a round every 10 ms.
 async function runWaker(t, options) {
-  const w = await wakeWorld(t, { base: Date.now() - MINUTE });
+  const w = await wakeWorld(t, { base: NOW - MINUTE, now: NOW });
   const logged = logRecorder();
   const waker = startWaker({ store: w.store, lease: w.lease, everyMs: 10, getBots: async () => BOTS, log: logged.log, onError: () => {}, ...options });
   w.s.onCleanup(() => waker.stop());
@@ -543,26 +869,28 @@ test('startWaker.stop() during a delivery aborts its signal and waits for the ro
       return gate.promise;
     },
   });
-  await waitFor(() => calls.length === 1, { what: 'the first send' });
+  await w.clock.until(() => calls.length === 1, 'the first send', 0);
   assert.ok(calls[0].signal instanceof AbortSignal, 'deliver has a signal');
   assert.equal(calls[0].signal.aborted, false, 'which is not aborted yet');
   const askedBefore = asked;
 
   const { promise, seen } = stopping(w.waker);
   assert.equal(calls[0].signal.aborted, true, 'stop() aborts it');
-  await sleep(200);
-  assert.equal(seen.settled, false, 'stop() waits while the round has not ended');
+  await watch(w.clock, 200, () => {
+    assert.equal(seen.settled, false, 'stop() waits while the round has not ended');
+  });
   gate.resolve({ outcome: 'uncertain' });
-  await within(promise, 5000, 'stop() to end with the round');
+  await w.clock.finish(promise, 'stop() to end with the round', 0);
 
   // What the round wrote and logged is there when stop() has ended.
   assertOnlyFirstClaimed(w.store, w.made);
   assertOneLine(w.logged.lines, BODIES);
   const after = snapshot(w.store);
-  await sleep(200); // an absence: 20 rounds
-  assert.equal(calls.length, 1, 'one send in all');
-  assert.equal(asked, askedBefore, 'no new round');
-  assert.deepEqual(snapshot(w.store), after, 'nothing written after stop()');
+  await watch(w.clock, 200, () => {
+    assert.equal(calls.length, 1, 'one send in all');
+    assert.equal(asked, askedBefore, 'no new round');
+    assert.deepEqual(snapshot(w.store), after, 'nothing written after stop()');
+  });
 });
 
 test('startWaker.stop() while the bots are being read: getBots has a signal, which stop() aborts; the round claims and sends nothing', { timeout: 30_000 }, async (t) => {
@@ -580,14 +908,16 @@ test('startWaker.stop() while the bots are being read: getBots has a signal, whi
       return DELIVERED;
     },
   });
-  await waitFor(() => asked.length === 1, { what: 'getBots to be called' });
+  await w.clock.until(() => asked.length === 1, 'getBots to be called', 0);
   assert.ok(asked[0]?.signal instanceof AbortSignal, 'getBots({ signal })');
   assert.equal(asked[0].signal.aborted, false);
-  const { promise } = stopping(w.waker);
+  const { promise, seen } = stopping(w.waker);
   assert.equal(asked[0].signal.aborted, true, 'stop() aborts it');
-  await sleep(100);
+  await watch(w.clock, 100, () => {
+    assert.equal(seen.settled, false, 'stop() waits while getBots has not answered');
+  });
   gate.resolve(BOTS); // the list came all the same
-  await within(promise, 5000, 'stop() to end with the round');
+  await w.clock.finish(promise, 'stop() to end with the round', 0);
   assert.equal(sent, 0, 'nothing sent');
   assert.deepEqual(announcedRows(w.store), [], 'nothing claimed');
   assert.equal(asked.length, 1, 'no new round');
@@ -600,7 +930,7 @@ for (const stop of [true, false]) {
   test(what, { timeout: 30_000 }, async (t) => {
     const gate = deferred();
     t.after(() => gate.resolve(null));
-    const w = await wakeWorld(t, { base: Date.now() - MINUTE });
+    const w = await wakeWorld(t, { base: NOW - MINUTE, now: NOW });
     setChat(w.store, { chat: OWN_S, bot: 'old', name: 'review' });
     const counted = countCommits(w.lease);
     const asked = [];
@@ -615,18 +945,18 @@ for (const stop of [true, false]) {
       deliver: async () => ({ outcome: 'uncertain' }),
     });
     w.s.onCleanup(() => waker.stop());
-    await waitFor(() => asked.length === 1, { what: 'getBots to be called' });
+    await w.clock.until(() => asked.length === 1, 'getBots to be called', 0);
     const before = snapshot(w.store);
     // A home to add (new), a home to take (ops) and a named chat to take (old).
     const list = new Map([['kq', bot('kq', KQ_ID)], ['new', bot('new', OPS_ID)]]);
     if (!stop) {
       gate.resolve(list);
-      await waitFor(() => chatIds(w.store).join() === 'orca-home:kq,orca-home:new', { what: 'the rows to follow the list' });
+      await w.clock.until(() => chatIds(w.store).join() === 'orca-home:kq,orca-home:new', 'the rows to follow the list', 0);
       return;
     }
     const { promise } = stopping(waker);
     gate.resolve(list);
-    await within(promise, 5000, 'stop() to end with the round');
+    await w.clock.finish(promise, 'stop() to end with the round', 0);
     assert.deepEqual(snapshot(w.store), before, 'no home row added or taken, no named row taken, nothing claimed');
     assert.equal(counted.commits, 0, 'no write transaction');
     assert.deepEqual(errors, []);
@@ -643,12 +973,14 @@ test('startWaker.stop() with no round running ends at once, also a second time, 
     },
     deliver: async () => DELIVERED,
   });
-  await waitFor(() => w.made.every((m) => messageState(w.store, m.id) === 'read'), { what: 'all three to be delivered' });
-  await within(stopping(w.waker).promise, 5000, 'stop()');
+  await w.clock.until(() => w.made.every((m) => messageState(w.store, m.id) === 'read'), 'all three to be delivered', 0);
+  await w.clock.runDue();
   const askedBefore = asked;
-  await within(stopping(w.waker).promise, 5000, 'a second stop()');
-  await sleep(400);
-  assert.equal(asked, askedBefore, 'no new round');
+  await w.clock.finish(stopping(w.waker).promise, 'stop()', 0);
+  await w.clock.finish(stopping(w.waker).promise, 'a second stop()', 0);
+  await watch(w.clock, 400, () => {
+    assert.equal(asked, askedBefore, 'no new round');
+  });
 });
 
 test('startWaker.stop() never rejects: also when the round fails and onError throws', { timeout: 30_000 }, async (t) => {
@@ -666,33 +998,37 @@ test('startWaker.stop() never rejects: also when the round fails and onError thr
       throw new Error('the callback broke');
     },
   });
-  await waitFor(() => asked === 1, { what: 'getBots to be called' });
+  await w.clock.until(() => asked === 1, 'getBots to be called', 0);
   const { promise } = stopping(w.waker);
   gate.reject(new Error('aborted'));
-  await within(promise, 5000, 'stop()');
-  await sleep(50);
-  assert.deepEqual(unhandled, []);
+  await w.clock.finish(promise, 'stop()', 0);
+  await watch(w.clock, 50, () => {
+    assert.deepEqual(unhandled, []);
+  });
 });
 
 // ------------------------------------------------------------ the mailroom, in this process
 
 // startOrcaMailroom over a store in which two notices for kq wait.
-async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal } = {}) {
+async function mailroom(t, dbTrack, { hold = false, orca, openTerminal, closeTerminal } = {}) {
   const term = terminals(t);
   const s = scratch(t, 'issue147-stop-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const made = await ctx.seed(NOTICES.slice(0, 2), { now: base + 1000 });
   ctx.lease.release();
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
-  const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: OK, sleepSeconds });
+  const fake = standInOrca(path.join(s.dir, 'fake-orca'), { stdout: OK, hold });
   const ps = psOf([botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S)])]);
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
+  const pubsub = google.client('orca');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const logged = logRecorder();
   const errors = [];
   const unhandled = trackUnhandled(t);
@@ -702,115 +1038,161 @@ async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal
     orca: orca ?? (async () => structuredClone(ps)),
     openTerminal: openTerminal ?? term.openTerminal,
     closeTerminal: closeTerminal ? (id) => closeTerminal(id, { term, check }) : term.closeTerminal,
-    pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
+    pubsub, tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
     wakeEveryMs: 20, botsEveryMs: 50, deliverTimeoutMs: LIMIT, log: logged.log,
   });
   let stopped = null;
-  const stop = () => (stopped ??= running.stop());
-  s.onCleanup(() => stop());
+  let stopFinished = false;
+  const stop = () => {
+    stopped ??= running.stop().finally(() => { stopFinished = true; });
+    return stopped;
+  };
+  dbTrack.onFailure(async () => {
+    if (!stopFinished) {
+      try {
+        await clock.finish(stop(), 'mailroom cleanup stop', Math.min(200, Math.max(outMs(), 200)));
+      } catch {}
+    }
+    try { running.mailroom?.lease?.release(); } catch {}
+  });
   return {
-    check, fake, term, made, logged, errors, unhandled, stop,
+    clock, outMs, check, fake, term, made, logged, errors, unhandled, stop,
     mailDir: path.join(orcaDir(home), 'mail'),
-    holdsLease: () => waitFor(() => leaseHolder(check) !== null, { timeoutMs: 10_000, what: 'the mailroom to take the lease' }),
+    holdsLease: () => clock.until(() => leaseHolder(check) !== null, 'the mailroom to take the lease', 500),
   };
 }
 
 // After stop() has ended: nothing changes, throws or is logged any more.
-async function assertQuiet(w) {
+async function assertQuiet(w, extra = () => {}) {
   const rows = snapshot(w.check);
   const lines = [...w.logged.lines];
-  await sleep(500);
-  assert.deepEqual(snapshot(w.check), rows, 'no row changes after stop()');
-  assert.deepEqual(w.logged.lines, lines, 'nothing is logged after stop()');
-  assert.deepEqual(w.errors, [], 'no mailroom error');
-  assert.deepEqual(w.unhandled, [], 'nothing thrown');
+  await watch(w.clock, 500, () => {
+    assert.deepEqual(snapshot(w.check), rows, 'no row changes after stop()');
+    assert.deepEqual(w.logged.lines, lines, 'nothing is logged after stop()');
+    assert.deepEqual(w.errors, [], 'no mailroom error');
+    assert.deepEqual(w.unhandled, [], 'nothing thrown');
+    extra();
+  });
 }
 
 test('stop() of the mailroom during a send ends the send and waits for it with the lease still held; then the lease is free, the claim kept, one line logged, and nothing more happens', POSIX, async (t) => {
-  const holders = [];
-  const w = await mailroom(t, {
-    sleepSeconds: 60,
-    closeTerminal: async (id, { term, check }) => {
-      holders.push(leaseHolder(check));
-      await term.closeTerminal(id);
-      await sleep(100);
-      holders.push(leaseHolder(check));
-    },
-  });
-  await waitFor(() => w.fake.ran(), { timeoutMs: 20_000, what: 'the send to run' });
-  const holder = leaseHolder(w.check);
-  assert.notEqual(holder, null, 'set-up: the mailroom holds the lease');
+  await withFailureDbCleanup(async (dbTrack) => {
+    const holders = [];
+    const closing = deferred();
+    const releaseClose = deferred();
+    t.after(() => releaseClose.resolve());
+    const w = await mailroom(t, dbTrack, {
+      hold: true,
+      closeTerminal: async (id, { term, check }) => {
+        holders.push(leaseHolder(check));
+        await term.closeTerminal(id);
+        closing.resolve();
+        await releaseClose.promise;
+        holders.push(leaseHolder(check));
+      },
+    });
+    await w.clock.until(() => w.term.opened.length === 1, 'the send terminal to open', 500);
+    await lookUntil(t, () => w.fake.ran(), 'the send to run');
+    const holder = leaseHolder(w.check);
+    assert.notEqual(holder, null, 'set-up: the mailroom holds the lease');
+    const openedBefore = w.term.opened.length;
 
-  await within(w.stop(), SOON, 'stop()');
-  assert.deepEqual(w.term.closed, ['term-1'], 'the terminal of the send is closed when stop() has ended');
-  assert.deepEqual(holders, [holder, holder], 'while the round was ending, the lease was still held');
-  assert.equal(leaseHolder(w.check), null, 'then it is free');
-  assertOnlyFirstClaimed(w.check, w.made);
-  assertOneLine(w.logged.lines, BODIES);
-  assert.deepEqual(listTree(w.mailDir), [], 'no file left in the mail folder');
-  assert.equal(w.term.opened.length, 1, 'one terminal in all');
-  await assertQuiet(w);
+    const stopPromise = w.stop();
+    const stopSeen = follow(stopPromise);
+    await closing.promise;
+    assert.equal(leaseHolder(w.check), holder, 'while the round is ending, the lease is still held');
+    await watch(w.clock, 100, () => {
+      assert.equal(stopSeen.settled, false, 'stop() waits while closeTerminal is running');
+      assert.equal(leaseHolder(w.check), holder, 'lease stays held while closeTerminal is running');
+    });
+    releaseClose.resolve();
+    await w.clock.finish(stopPromise, 'stop()', w.outMs());
+    assert.deepEqual(w.term.closed, ['term-1'], 'the terminal of the send is closed when stop() has ended');
+    assert.deepEqual(holders, [holder, holder], 'while the round was ending, the lease was still held');
+    assert.equal(leaseHolder(w.check), null, 'then it is free');
+    assertOnlyFirstClaimed(w.check, w.made);
+    assertOneLine(w.logged.lines, BODIES);
+    assert.deepEqual(listTree(w.mailDir), [], 'no file left in the mail folder');
+    assert.equal(w.term.opened.length, openedBefore, 'one terminal in all');
+    await assertQuiet(w, () => {
+      assert.equal(w.term.opened.length, openedBefore, 'no terminal opened after stop()');
+    });
+  });
 });
 
 test('stop() of the mailroom while a terminal never opens: it ends all the same, the claim is kept, and a terminal that opens after it changes nothing', POSIX, async (t) => {
-  const open = deferred();
-  const asked = [];
-  const w = await mailroom(t, {
-    openTerminal: (options) => {
-      asked.push(options);
-      return open.promise;
-    },
-    closeTerminal: async () => {},
+  await withFailureDbCleanup(async (dbTrack) => {
+    const open = deferred();
+    const asked = [];
+    const w = await mailroom(t, dbTrack, {
+      openTerminal: (options) => {
+        asked.push(options);
+        return open.promise;
+      },
+      closeTerminal: async () => {},
+    });
+    await w.clock.until(() => asked.length === 1, 'a terminal to be asked for', 500);
+    const askedBefore = asked.length;
+    const stopPromise = w.stop();
+    await w.clock.runDue();
+    await w.clock.advance(STOP);
+    await w.clock.finish(stopPromise, 'stop()', w.outMs());
+    assert.equal(leaseHolder(w.check), null, 'the lease is free');
+    assertOnlyFirstClaimed(w.check, w.made);
+    assertOneLine(w.logged.lines, BODIES);
+    assert.deepEqual(listTree(w.mailDir), [], 'no file left in the mail folder');
+    open.resolve({ terminalId: 'term-late' });
+    await assertQuiet(w, () => {
+      assert.equal(asked.length, askedBefore, 'no terminal asked after stop()');
+    });
+    assert.equal(asked.length, 1);
   });
-  await waitFor(() => asked.length === 1, { timeoutMs: 20_000, what: 'a terminal to be asked for' });
-  await within(w.stop(), SOON, 'stop()');
-  assert.equal(leaseHolder(w.check), null, 'the lease is free');
-  assertOnlyFirstClaimed(w.check, w.made);
-  assertOneLine(w.logged.lines, BODIES);
-  assert.deepEqual(listTree(w.mailDir), [], 'no file left in the mail folder');
-  open.resolve({ terminalId: 'term-late' });
-  await assertQuiet(w);
-  assert.equal(asked.length, 1);
 });
 
 test('stop() of the mailroom while Orca\'s list is being read ends that lookup by its signal; nothing is claimed or sent', POSIX, async (t) => {
-  const signals = [];
-  const release = deferred();
-  t.after(() => release.reject(new Error('the test ended')));
-  const w = await mailroom(t, {
-    // As orcaRunner: it answers only when its signal is aborted, by rejecting.
-    orca: (args, { signal } = {}) => {
-      signals.push(signal);
-      return new Promise((resolve, reject) => {
-        release.promise.catch(reject);
-        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-      });
-    },
+  await withFailureDbCleanup(async (dbTrack) => {
+    const signals = [];
+    const release = deferred();
+    t.after(() => release.reject(new Error('the test ended')));
+    const w = await mailroom(t, dbTrack, {
+      // As orcaRunner: it answers only when its signal is aborted, by rejecting.
+      orca: (args, { signal } = {}) => {
+        signals.push(signal);
+        return new Promise((resolve, reject) => {
+          release.promise.catch(reject);
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+    });
+    await w.holdsLease();
+    await w.clock.until(() => signals.length === 1, 'Orca to be asked', 500);
+    assert.ok(signals[0] instanceof AbortSignal, 'the lookup has a signal');
+    const openedBefore = w.term.opened.length;
+    await w.clock.finish(w.stop(), 'stop()', w.outMs());
+    assert.equal(signals[0].aborted, true, 'which is aborted');
+    assert.equal(leaseHolder(w.check), null, 'the lease is free');
+    assert.deepEqual(announcedRows(w.check), [], 'nothing claimed');
+    assert.deepEqual(w.term.opened, [], 'nothing sent');
+    await assertQuiet(w, () => {
+      assert.equal(w.term.opened.length, openedBefore, 'no terminal opened after stop()');
+    });
   });
-  await w.holdsLease();
-  await waitFor(() => signals.length === 1, { what: 'Orca to be asked' });
-  assert.ok(signals[0] instanceof AbortSignal, 'the lookup has a signal');
-  await within(w.stop(), SOON, 'stop()');
-  assert.equal(signals[0].aborted, true, 'which is aborted');
-  assert.equal(leaseHolder(w.check), null, 'the lease is free');
-  assert.deepEqual(announcedRows(w.check), [], 'nothing claimed');
-  assert.deepEqual(w.term.opened, [], 'nothing sent');
-  await assertQuiet(w);
 });
 
 // ------------------------------------------------------------ the mailroom as a child process
 
 // A home with kq, two waiting notices, and on PATH a fake orca (its send says
-// that it runs and then waits, at least a minute or until finishSend(), after
-// which it says delivered) and a gcloud that fails.
+// that it runs and then watches for finishSend(), after which it says
+// delivered, with no sleep) and a gcloud that fails (2027-01-01).
 async function childWorld(t) {
   const term = terminals(t);
   const s = scratch(t, 'issue147-child-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
-  const made = await ctx.seed(NOTICES.slice(0, 2), { now: Date.now() });
+  const made = await ctx.seed(NOTICES.slice(0, 2), { now: NOW });
   ctx.lease.release();
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
@@ -818,30 +1200,40 @@ async function childWorld(t) {
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'ps.json'), JSON.stringify(psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])])));
   fs.writeFileSync(path.join(bin, 'ok.json'), OK);
-  const script = (name, lines) => {
-    fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...lines, ''].join('\n'));
-    fs.chmodSync(path.join(bin, name), 0o755);
-  };
-  script(ORCA_COMMAND, [
-    `d='${bin}'`,
-    'case "$1" in',
-    '  worktree) cat "$d/ps.json"; exit 0 ;;',
-    '  orchestration)',
-    '    echo run >> "$d/sends"',
-    '    i=0',
-    '    while [ ! -f "$d/finish" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done',
-    '    [ -f "$d/finish" ] && cat "$d/ok.json"',
-    '    exit 0 ;;',
-    'esac',
-    'echo \'{"ok":false,"error":{"code":"unknown"}}\'',
-    'exit 1',
-  ]);
-  script('gcloud', ['echo "gcloud: not in this test" >&2', 'exit 1']);
+  fs.writeFileSync(path.join(bin, 'node-path'), `${process.execPath}\n`);
+  fs.writeFileSync(path.join(bin, 'script.cjs'), CHILD_ORCA_CJS);
+  const orcaBin = path.join(bin, ORCA_COMMAND);
+  fs.writeFileSync(orcaBin, NODE_WRAPPER_SH);
+  fs.chmodSync(orcaBin, 0o755);
+  const gcloudBin = path.join(bin, 'gcloud');
+  fs.writeFileSync(gcloudBin, FAKE_GCLOUD_SH);
+  fs.chmodSync(gcloudBin, 0o755);
+  const preloadFile = path.join(s.dir, 'preload.mjs');
+  fs.writeFileSync(preloadFile, CHILD_PRELOAD_MJS);
+  const sigtermSeenFile = path.join(s.dir, 'sigterm-seen');
+  const openAckedFile = path.join(s.dir, 'open-acked');
   const sends = () => (fs.existsSync(path.join(bin, 'sends')) ? fs.readFileSync(path.join(bin, 'sends'), 'utf8').split('\n').filter(Boolean).length : 0);
   return {
     s, home, kq, made, check, term, sends,
-    finishSend: () => fs.writeFileSync(path.join(bin, 'finish'), ''),
-    env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, TZ: 'UTC' },
+    preloadUrl: pathToFileURL(preloadFile).href,
+    sigtermSeen: () => fs.existsSync(sigtermSeenFile),
+    openAcked: () => fs.existsSync(openAckedFile),
+    finishSend: () => {
+      const part = path.join(bin, 'finish.part');
+      fs.writeFileSync(part, '');
+      fs.renameSync(part, path.join(bin, 'finish'));
+    },
+    env: {
+      HOME: home,
+      PATH: `${bin}:/usr/bin:/bin`,
+      TZ: 'UTC',
+      TEST_CLOCK_START: String(NOW),
+      TEST_ORCA_BIN: orcaBin,
+      TEST_ORCA_NAME: ORCA_COMMAND,
+      TEST_GCLOUD_BIN: gcloudBin,
+      TEST_SIGTERM_SEEN_FILE: sigtermSeenFile,
+      TEST_OPEN_ACKED_FILE: openAckedFile,
+    },
     mailDir: path.join(orcaDir(home), 'mail'),
   };
 }
@@ -851,12 +1243,27 @@ async function childWorld(t) {
 // status bar item (op `status`, since 2026-12-23) is no part of a send, and it
 // waits for no answer: it is left out here.
 function startChild(t, w, onRequest) {
-  const child = spawn(process.execPath, [path.join(pluginDir, 'bin', 'mailroom.js')], { cwd: w.s.dir, env: w.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(
+    process.execPath,
+    ['--import', w.preloadUrl, path.join(pluginDir, 'bin', 'mailroom.js')],
+    { cwd: w.s.dir, env: w.env, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
   const out = { child, requests: [], stderr: '' };
+  const waiters = [];
+  let closedResult = null;
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { out.stderr += d; });
   child.stdin.on('error', () => {}); // an answer to a child that has gone
-  const closed = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
+  const closed = new Promise((resolve) => {
+    child.once('close', (code, signal) => {
+      closedResult = { code, signal };
+      while (waiters.length > 0) {
+        const waiter = waiters.pop();
+        waiter.reject(new Error(`child exited (${code}, ${signal}) before asking ${waiter.op}\nstderr: ${out.stderr.slice(0, 2000)}`));
+      }
+      resolve(closedResult);
+    });
+  });
   w.s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
@@ -865,15 +1272,43 @@ function startChild(t, w, onRequest) {
     const request = JSON.parse(line);
     if (request.op === 'status') return;
     out.requests.push(request);
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i].op === request.op) {
+        const [waiter] = waiters.splice(i, 1);
+        waiter.resolve(request);
+      }
+    }
     onRequest(request, (reply) => {
       if (!child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
     });
   });
-  out.asked = (op) => waitFor(() => out.requests.find((r) => r.op === op), { timeoutMs: 25_000, what: `an ${op} request from the child` }).catch((error) => {
-    error.message += `\nstderr: ${out.stderr.slice(0, 2000)}`;
-    throw error;
-  });
-  out.exit = () => within(closed, 20_000, 'the child to exit by itself');
+  out.asked = (op) => {
+    const found = out.requests.find((r) => r.op === op);
+    if (found) return Promise.resolve(found);
+    if (closedResult) {
+      return Promise.reject(new Error(`child already exited before asking ${op}\nstderr: ${out.stderr.slice(0, 2000)}`));
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new Error(`aborted while waiting for an ${op} request\nstderr: ${out.stderr.slice(0, 2000)}`));
+      t.signal?.addEventListener('abort', onAbort, { once: true });
+      const clean = (fn) => (value) => {
+        t.signal?.removeEventListener('abort', onAbort);
+        fn(value);
+      };
+      waiters.push({ op, resolve: clean(resolve), reject: clean(reject) });
+    });
+  };
+  out.exit = () => {
+    if (closedResult) return Promise.resolve(closedResult);
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new Error(`aborted while waiting for child exit\nstderr: ${out.stderr.slice(0, 2000)}`));
+      t.signal?.addEventListener('abort', onAbort, { once: true });
+      closed.then((value) => {
+        t.signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      });
+    });
+  };
   return out;
 }
 
@@ -907,7 +1342,8 @@ test('the mailroom child on SIGTERM during a send: it has the terminal closed, r
   const w = await childWorld(t);
   const run = startChild(t, w, playWorker(w));
   await run.asked('open');
-  await waitFor(() => w.sends() === 1, { timeoutMs: 20_000, what: 'the send to run' });
+  await lookUntil(t, () => w.sends() === 1, 'the send to run');
+  await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
   run.child.kill('SIGTERM');
   const exit = await run.exit();
   assertChildEnded(w, run.stderr, exit);
@@ -922,7 +1358,7 @@ test('the mailroom child on SIGTERM before its open is answered: the terminal th
   });
   const open = await run.asked('open');
   run.child.kill('SIGTERM');
-  await sleep(100);
+  await lookUntil(t, () => w.sigtermSeen(), 'the child to receive SIGTERM');
   run.child.stdin.write(JSON.stringify({ id: open.id, ok: true, terminalId: 'term-late' }) + '\n');
   const exit = await run.exit();
   assertChildEnded(w, run.stderr, exit);
@@ -933,7 +1369,8 @@ test('the mailroom child when its standard input ends during a send, so no answe
   const w = await childWorld(t);
   const run = startChild(t, w, playWorker(w));
   await run.asked('open');
-  await waitFor(() => w.sends() === 1, { timeoutMs: 20_000, what: 'the send to run' });
+  await lookUntil(t, () => w.sends() === 1, 'the send to run');
+  await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
   run.child.stdin.end();
   const exit = await run.exit();
   assertChildEnded(w, run.stderr, exit);
@@ -961,8 +1398,8 @@ test('the mailroom child when all its pipes close at once during a send: it rele
   const w = await childWorld(t);
   const run = startChild(t, w, playWorker(w));
   await run.asked('open');
-  await waitFor(() => w.sends() === 1, { timeoutMs: 20_000, what: 'the send to run' });
-  await sleep(300); // past the answer to open, so the child knows its terminal
+  await lookUntil(t, () => w.sends() === 1, 'the send to run');
+  await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
   closePipes(run.child, ['stdin', 'stdout', 'stderr']);
   assertChildLeft(w, await run.exit());
   assert.equal(w.sends(), 1, 'sent once');
@@ -983,8 +1420,8 @@ for (const during of ['a send', 'an open that is not answered']) {
     const run = startChild(t, w, during === 'a send' ? playWorker(w) : () => {});
     await run.asked('open');
     if (during === 'a send') {
-      await waitFor(() => w.sends() === 1, { timeoutMs: 20_000, what: 'the send to run' });
-      await sleep(300); // past the answer to open, so the child knows its terminal
+      await lookUntil(t, () => w.sends() === 1, 'the send to run');
+      await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
     }
     closePipes(run.child, ['stdin', 'stdout']);
     const exit = await run.exit();
@@ -999,8 +1436,8 @@ test('the mailroom child whose standard output has lost its reader while its inp
   const w = await childWorld(t);
   const run = startChild(t, w, playWorker(w));
   await run.asked('open');
-  await waitFor(() => w.sends() === 1, { timeoutMs: 20_000, what: 'the send to run' });
-  await sleep(300); // past the answer to open, so the child knows its terminal
+  await lookUntil(t, () => w.sends() === 1, 'the send to run');
+  await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
   closePipes(run.child, ['stdout']);
   w.finishSend(); // the child then asks for the close of its terminal
   const exit = await run.exit();
@@ -1021,21 +1458,24 @@ test('the mailroom child whose standard output has lost its reader while its inp
 
 // main() of bin/mailroom.js over an input and an output of the test, which
 // plays the worker. writes holds every chunk that main wrote to its output.
-async function mainWorld(t, { sleepSeconds }) {
+async function mainWorld(t, dbTrack, { hold }) {
   const term = terminals(t);
   const s = scratch(t, 'issue147-main-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
-  const made = await ctx.seed(NOTICES.slice(0, 2), { now: Date.now() });
+  const made = await ctx.seed(NOTICES.slice(0, 2), { now: NOW });
   ctx.lease.release();
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
-  const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: OK, sleepSeconds });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const fake = standInOrca(path.join(s.dir, 'fake-orca'), { stdout: OK, hold });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
+  const pubsub = google.client('orca');
+  const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
   const input = new PassThrough();
   const output = new PassThrough();
   const writes = [];
@@ -1048,19 +1488,26 @@ async function mainWorld(t, { sleepSeconds }) {
   const endedPromise = mailroomMain({
     home, input, output, orcaBin: fake.bin, tokens: TOKENS, certs,
     orca: async () => psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
-    makePubSub: () => google.client('orca'),
+    makePubSub: () => pubsub,
   });
   const ended = follow(endedPromise);
-  s.onCleanup(async () => {
-    t.mock.timers.reset();
-    input.end();
-    await endedPromise;
+  dbTrack.onFailure(async () => {
+    if (!ended.settled) {
+      input.end();
+      output.destroy();
+      try {
+        await clock.finish(endedPromise, 'main cleanup end', Math.min(200, Math.max(outMs(), 200)));
+      } catch {}
+    }
   });
   // The worker opens the terminal that is asked for.
-  const open = await waitFor(() => requests().find((r) => r.op === 'open'), { timeoutMs: 20_000, what: 'an open request' });
+  await clock.until(() => requests().some((r) => r.op === 'open'), 'an open request', 2000);
+  const open = requests().find((r) => r.op === 'open');
   input.write(JSON.stringify({ id: open.id, ok: true, ...(await term.openTerminal(open)) }) + '\n');
+  await clock.runDue();
+  await turn();
   return {
-    check, made, fake, writes, requests, ended,
+    clock, outMs, check, made, fake, writes, requests, ended, endedPromise,
     mailDir: path.join(orcaDir(home), 'mail'),
     closeChannel() {
       input.end();
@@ -1068,37 +1515,44 @@ async function mainWorld(t, { sleepSeconds }) {
     },
   };
 }
-const AT_ONCE = 1500; // well under STOP_MS, on the clock that the test moves
 
 test('the worker\'s channel, once closed, fails a close at once and writes nothing: the mailroom ends without waiting STOP_MS for it', POSIX, async (t) => {
-  const w = await mainWorld(t, { sleepSeconds: 60 });
-  await waitFor(() => w.fake.ran(), { timeoutMs: 15_000, what: 'the send to run' });
-  await sleep(300); // past the answer to open
-  const written = w.writes.length;
-  const clock = heldClock(t);
-  w.closeChannel();
-  await clock.elapses(w.ended, AT_ONCE);
-  assert.equal(w.writes.length, written, 'nothing is written to a closed channel');
-  assert.ok(w.ended.settled, 'the mailroom ends soon');
-  assert.equal(w.ended.error, undefined);
-  assert.equal(leaseHolder(w.check), null, 'the lease is released');
-  assertOnlyFirstClaimed(w.check, w.made);
-  assert.deepEqual(listTree(w.mailDir), [], 'nothing left in the mail folder');
+  await withFailureDbCleanup(async (dbTrack) => {
+    const w = await mainWorld(t, dbTrack, { hold: true });
+    await lookUntil(t, () => w.fake.ran(), 'the send to run');
+    await w.clock.runDue();
+    await turn();
+    const written = w.writes.length;
+    w.closeChannel();
+    await w.clock.finish(w.endedPromise, 'the mailroom to end soon', w.outMs());
+    assert.equal(w.writes.length, written, 'nothing is written to a closed channel');
+    assert.ok(w.ended.settled, 'the mailroom ends soon');
+    assert.equal(w.ended.error, undefined);
+    assert.equal(leaseHolder(w.check), null, 'the lease is released');
+    assertOnlyFirstClaimed(w.check, w.made);
+    assert.deepEqual(listTree(w.mailDir), [], 'nothing left in the mail folder');
+  });
 });
 
 test('a close request that waits for its answer when the worker\'s channel closes fails at once: the mailroom ends without waiting STOP_MS, and the outcome of the send stands', POSIX, async (t) => {
-  const w = await mainWorld(t, { sleepSeconds: 0 });
-  await waitFor(() => w.requests().some((r) => r.op === 'close'), { timeoutMs: 20_000, what: 'the close request after the send' });
-  const clock = heldClock(t);
-  w.closeChannel();
-  await clock.elapses(w.ended, AT_ONCE);
-  assert.ok(w.ended.settled, 'the mailroom ends soon');
-  assert.equal(w.ended.error, undefined);
-  assert.equal(leaseHolder(w.check), null, 'the lease is released');
-  assert.equal(messageState(w.check, w.made[0].id), 'read', 'the send had been accepted: read');
-  assert.equal(messageState(w.check, w.made[1].id), 'unread', 'the next notice is not tried');
-  assert.equal(attempts(w.check, w.made[1].id), 0);
-  assert.deepEqual(listTree(w.mailDir), [], 'nothing left in the mail folder');
+  await withFailureDbCleanup(async (dbTrack) => {
+    const w = await mainWorld(t, dbTrack, { hold: false });
+    await lookUntil(
+      t,
+      () => w.requests().some((r) => r.op === 'close') || listTree(w.mailDir).some((entry) => entry.endsWith('/mail.exit')),
+      'the send to finish',
+    );
+    await w.clock.until(() => w.requests().some((r) => r.op === 'close'), 'the close request after the send', 500);
+    w.closeChannel();
+    await w.clock.finish(w.endedPromise, 'the mailroom to end soon', w.outMs());
+    assert.ok(w.ended.settled, 'the mailroom ends soon');
+    assert.equal(w.ended.error, undefined);
+    assert.equal(leaseHolder(w.check), null, 'the lease is released');
+    assert.equal(messageState(w.check, w.made[0].id), 'read', 'the send had been accepted: read');
+    assert.equal(messageState(w.check, w.made[1].id), 'unread', 'the next notice is not tried');
+    assert.equal(attempts(w.check, w.made[1].id), 0);
+    assert.deepEqual(listTree(w.mailDir), [], 'nothing left in the mail folder');
+  });
 });
 
 // ------------------------------------------------------------ the worker
@@ -1106,6 +1560,7 @@ test('a close request that waits for its answer when the worker\'s channel close
 // startWorker over a child stand-in that does not end by itself on SIGTERM.
 function workerWorld(t, host) {
   const s = scratch(t, 'issue147-worker-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(orcaDir(home), { recursive: true });
   fs.writeFileSync(path.join(orcaDir(home), 'node-path'), `${process.execPath}\n`);
@@ -1140,7 +1595,7 @@ function workerWorld(t, host) {
     child.end(null, 'SIGKILL');
     await worker.stop();
   });
-  return { child, worker, spawned: () => spawned };
+  return { child, worker, clock, spawned: () => spawned };
 }
 
 test('the worker\'s stop() leaves the child\'s standard input open until the child has closed, so its open and close are still answered', { timeout: 30_000 }, async (t) => {
@@ -1156,38 +1611,39 @@ test('the worker\'s stop() leaves the child\'s standard input open until the chi
     },
   });
   w.child.stdout.write(JSON.stringify({ id: 1, op: 'open', path: BOT, title: 'Heyfleet', command: 'true' }) + '\n');
-  await waitFor(() => calls.some(([m]) => m === 'terminal.create'), { what: 'the worker to open the terminal' });
+  await w.clock.until(() => calls.some(([m]) => m === 'terminal.create'), 'the worker to open the terminal', 0);
 
+  const spawnedBefore = w.spawned();
   const { promise, seen } = stopping(w.worker);
-  await waitFor(() => w.child.kills.length > 0, { what: 'the child to be told to stop' });
+  await w.clock.until(() => w.child.kills.length > 0, 'the child to be told to stop', 0);
   assert.deepEqual(w.child.kills, ['SIGTERM']);
   assert.equal(w.child.stdin.writableEnded, false, 'its standard input stays open');
   opening.resolve({ terminalId: 'term-9' });
-  assert.deepEqual(await waitFor(() => w.child.answer(1), { what: 'the answer to open' }), { id: 1, ok: true, terminalId: 'term-9' });
+  await w.clock.until(() => w.child.answer(1), 'the answer to open', 0);
+  assert.deepEqual(w.child.answer(1), { id: 1, ok: true, terminalId: 'term-9' });
   w.child.stdout.write(JSON.stringify({ id: 2, op: 'close', terminalId: 'term-9' }) + '\n');
-  assert.deepEqual(await waitFor(() => w.child.answer(2), { what: 'the answer to close' }), { id: 2, ok: true });
+  await w.clock.until(() => w.child.answer(2), 'the answer to close', 0);
+  assert.deepEqual(w.child.answer(2), { id: 2, ok: true });
   assert.deepEqual(calls.at(-1), ['terminal.close', 'term-9']);
   assert.equal(w.child.stdin.writableEnded, false, 'still open');
   assert.equal(seen.settled, false, 'stop() waits for the child');
   w.child.end(0, null);
-  await within(promise, 5000, 'stop()');
+  await w.clock.finish(promise, 'stop()', 0);
   assert.deepEqual(w.child.kills, ['SIGTERM'], 'no kill was needed');
-  await sleep(200);
-  assert.equal(w.spawned(), 1, 'no other child');
+  await watch(w.clock, 200, () => {
+    assert.equal(w.spawned(), spawnedBefore, 'no other child');
+  });
 });
 
 test('the worker\'s stop() still kills a child that does not end, after 6 s and not before', { timeout: 30_000 }, async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = workerWorld(t, { call: async () => ({}) });
   const seen = follow(w.worker.stop());
-  await realSleep(50);
+  await w.clock.runDue();
   assert.deepEqual(w.child.kills, ['SIGTERM']);
-  t.mock.timers.tick(5999);
-  await realSleep(20);
+  await w.clock.advance(5999);
   assert.deepEqual(w.child.kills, ['SIGTERM'], 'not before 6 s');
   assert.equal(seen.settled, false);
-  t.mock.timers.tick(1);
-  await realSleep(50);
+  await w.clock.advance(1);
   assert.deepEqual(w.child.kills, ['SIGTERM', 'SIGKILL']);
   assert.equal(seen.settled, true, 'and stop() ends');
 });
@@ -1209,20 +1665,30 @@ test('the worker and the real mailroom child: stop() during a send has Orca clos
     },
     // The real child, on the scratch home and with the fake orca and gcloud.
     spawn: (node, args, options) => {
-      const child = spawn(node, args, { ...options, env: w.env });
+      const spawnArgs = args[0]?.endsWith('mailroom.js') ? ['--import', w.preloadUrl, ...args] : args;
+      const child = spawn(node, spawnArgs, { ...options, env: w.env });
       child.gone = new Promise((resolve) => child.once('close', resolve));
       children.push(child);
-      w.s.onCleanup(async () => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        await child.gone;
-      });
       return child;
     },
     log: (line) => logs.push(line),
   });
-  w.s.onCleanup(() => worker.stop());
-  await waitFor(() => w.sends() === 1, { timeoutMs: 30_000, what: 'the send to run' });
-  await within(worker.stop(), 20_000, 'the worker to stop');
+  let stopped = false;
+  w.s.onCleanup(async () => {
+    const killChildren = async () => {
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+      await Promise.all(children.map((child) => child.gone));
+    };
+    if (!stopped) await killChildren();
+    await worker.stop();
+    await killChildren();
+  });
+  await lookUntil(t, () => w.sends() === 1, 'the send to run');
+  await lookUntil(t, () => w.openAcked(), 'the child to read the answer to open');
+  await worker.stop();
+  stopped = true;
   assert.deepEqual(w.term.closed, ['term-1'], 'Orca closed the terminal of the send');
   assert.equal(children.length, 1, 'one child in all');
   assertChildEnded(w, logs.join('\n'), { code: children[0].exitCode, signal: children[0].signalCode });

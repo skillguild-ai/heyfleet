@@ -13,9 +13,10 @@
 // fakes for every Mac function, with a hook into each call. "The last
 // screen()" is the screen() call made with the new attempt in the store and
 // before the open. The bin/reopen.js helpers are loaded in a child process
-// with a scratch HOME and no PATH, as in worker-reopen.test.js; they run only
-// this Node, /bin/echo, /bin/sh and /bin/sleep, with a sleep time unique to
-// this run, and every such process left is killed when the test ends.
+// with a scratch HOME and no PATH; they run only static Node stand-ins (and
+// /bin/echo or /bin/sh where tested) with a unique tag per run, and every
+// process left is killed when the test ends. No real-time waits or wall-clock
+// assertions decide a verdict (2027-01-01).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { scratch, repoRoot, requireProcessList, pgrepPids } from '../../core/helpers/procs.js';
-import { within } from './helpers.js';
+import { follow, turn } from '../../core/helpers/held-google.js';
 import {
   world, lib, assertNothing, assertOpened, CLAUDE, CHROME, TERMINAL, MIN, HOUR, GAP, RESTORE, T0,
   reopenKey, linkOf, localOf,
@@ -325,41 +326,212 @@ test('after a pass abandoned for a clock jump, the chat is opened once by the ne
 const REOPEN_BIN = path.join(repoRoot, 'plugins', 'orca', 'bin', 'reopen.js');
 const PROCS_HELPER = path.join(repoRoot, 'test', 'core', 'helpers', 'procs.js');
 let seq = 0;
-const tag = () => `41.${process.pid}${(seq += 1)}`; // a sleep time unique to this run
+const tag = () => `reopen-r1-tag-${process.pid}-${(seq += 1)}`;
 
 function pids(pattern) {
   return pgrepPids(pattern);
 }
 
-// Runs `body` (module code with `m` = bin/reopen.js and `tools.pgrep`) in a
-// child with a scratch HOME and no PATH; resolves what it prints after
-// "RESULT ". Every process matching one of `tags` is killed when the test ends.
-async function inChild(t, body, tags = []) {
+// Static stand-in child scripts (no dynamic interpolation, no timers): each
+// writes its PID atomically to argv[2] and stays alive on stdin until killed
+// (2027-01-01).
+const PLAIN_CHILD_SCRIPT = [
+  '"use strict";',
+  'const fs = require("node:fs");',
+  'const readyFile = process.argv[2];',
+  'const tmp = `${readyFile}.tmp`;',
+  'fs.writeFileSync(tmp, `${process.pid}\\n`);',
+  'fs.renameSync(tmp, readyFile);',
+  'process.stdin.resume();',
+  '',
+].join('\n');
+
+const STUBBORN_CHILD_SCRIPT = [
+  '"use strict";',
+  'const fs = require("node:fs");',
+  'process.on("SIGTERM", () => {});',
+  'const readyFile = process.argv[2];',
+  'const tmp = `${readyFile}.tmp`;',
+  'fs.writeFileSync(tmp, `${process.pid}\\n`);',
+  'fs.renameSync(tmp, readyFile);',
+  'process.stdin.resume();',
+  '',
+].join('\n');
+
+// Static scenario runner for inChild: reads its configuration from
+// process.env.TEST_SCENARIO_CONFIG so zero test values are interpolated into
+// script source (2027-01-01).
+const SCENARIO_SCRIPT = [
+  'import assert from "node:assert/strict";',
+  'import childProcess from "node:child_process";',
+  'import fs from "node:fs";',
+  'import { syncBuiltinESMExports } from "node:module";',
+  '',
+  'const cfg = JSON.parse(fs.readFileSync(process.env.TEST_SCENARIO_CONFIG, "utf8"));',
+  'const { pgrepPids } = await import(cfg.procsUrl);',
+  '',
+  'const turn = () => new Promise((resolve) => setImmediate(resolve));',
+  'const settle = (p) => p.then((v) => ({ ok: true, value: v }), (e) => ({ ok: false, error: String(e?.message ?? e) }));',
+  '',
+  'function isAlive(pid) {',
+  '  try {',
+  '    process.kill(pid, 0);',
+  '    return true;',
+  '  } catch (err) {',
+  '    return err?.code === "EPERM";',
+  '  }',
+  '}',
+  '',
+  'function holdLoopUntil(file, what) {',
+  '  const cell = new Int32Array(new SharedArrayBuffer(4));',
+  '  for (let i = 0; i < 2000; i += 1) {',
+  '    if (fs.existsSync(file)) return;',
+  '    Atomics.wait(cell, 0, 0, 5);',
+  '  }',
+  '  throw new Error(`${what}: child never wrote ready file ${file}`);',
+  '}',
+  '',
+  'const origExecFile = childProcess.execFile;',
+  'let hook = null;',
+  'const tracked = [];',
+  'childProcess.execFile = function wrappedExecFile(file, args, options, callback) {',
+  '  if (hook) return hook(origExecFile, this, file, args, options, callback);',
+  '  return origExecFile.call(this, file, args, options, callback);',
+  '};',
+  'syncBuiltinESMExports();',
+  '',
+  'const m = await import(cfg.reopenUrl);',
+  '',
+  'async function run() {',
+  '  if (cfg.mode === "args") {',
+  '    if (typeof m.runTool !== "function") return "no runTool export";',
+  '    hook = (orig, ctx, file, args, options, cb) => orig.call(ctx, file, args, { ...(options ?? {}), timeout: 0 }, cb);',
+  '    return settle(m.runTool(process.execPath, cfg.args));',
+  '  }',
+  '  if (cfg.mode === "rejects") {',
+  '    if (typeof m.runTool !== "function") return "no runTool export";',
+  '    hook = (orig, ctx, file, args, options, cb) => orig.call(ctx, file, args, { ...(options ?? {}), timeout: 0 }, cb);',
+  '    return [',
+  '      (await settle(m.runTool("/bin/sh", ["-c", "exit 3"]))).ok,',
+  '      (await settle(m.runTool("/no/such/tool-r1", []))).ok,',
+  '    ];',
+  '  }',
+  '  if (cfg.mode === "timeout") {',
+  '    if (typeof m.runTool !== "function") return "no runTool export";',
+  '    async function runOne(script, readyFile, tagValue, label) {',
+  '      let child = null;',
+  '      let closed = null;',
+  '      let hookError = null;',
+  '      hook = (orig, ctx, file, args, options, cb) => {',
+  '        try {',
+  '          assert.equal(options?.timeout, 1, `${label}: execFile gets timeout: 1`);',
+  '          assert.equal(options?.killSignal, "SIGKILL", `${label}: execFile gets killSignal: SIGKILL`);',
+  '        } catch (err) {',
+  '          hookError = err;',
+  '          throw err;',
+  '        }',
+  '        child = orig.call(ctx, file, args, options, cb);',
+  '        tracked.push(child);',
+  '        closed = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));',
+  '        holdLoopUntil(readyFile, label);',
+  '        return child;',
+  '      };',
+  '      const res = await settle(m.runTool(process.execPath, [script, readyFile, tagValue], { timeoutMs: 1 }));',
+  '      if (hookError) throw hookError;',
+  '      assert.ok(child !== null, `${label}: execFile started a child`);',
+  '      const closeInfo = await closed;',
+  '      const pid = Number(fs.readFileSync(readyFile, "utf8").trim());',
+  '      while (pgrepPids(tagValue).length > 0) await turn();',
+  '      return { ok: res.ok, signal: closeInfo.signal, alive: isAlive(pid), left: pgrepPids(tagValue).length };',
+  '    }',
+  '    const a = await runOne(cfg.plainScript, cfg.ready1, cfg.tag1, "plain");',
+  '    const b = await runOne(cfg.stubbornScript, cfg.ready2, cfg.tag2, "stubborn");',
+  '    return { a: a.ok, b: b.ok, signalA: a.signal, signalB: b.signal, aliveA: a.alive, aliveB: b.alive, left: a.left + b.left };',
+  '  }',
+  '  if (cfg.mode === "killTools") {',
+  '    if (typeof m.runTool !== "function" || typeof m.killTools !== "function") return "no runTool or killTools export";',
+  '    hook = (orig, ctx, file, args, options, cb) => orig.call(ctx, file, args, { ...(options ?? {}), timeout: 0 }, cb);',
+  '    await m.runTool("/bin/echo", ["done"]);',
+  '    const before = await m.killTools();',
+  '    const entries = [];',
+  '    hook = (orig, ctx, file, args, options, cb) => {',
+  '      assert.equal(options?.timeout, 60000, "execFile gets timeout: 60000");',
+  '      assert.equal(options?.killSignal, "SIGKILL", "execFile gets killSignal: SIGKILL");',
+  '      const child = orig.call(ctx, file, args, { ...(options ?? {}), timeout: 0 }, cb);',
+  '      tracked.push(child);',
+  '      const kills = [];',
+  '      const origKill = child.kill.bind(child);',
+  '      child.kill = (sig) => { kills.push(sig); return origKill(sig); };',
+  '      const entry = { child, kills, exited: false, closed: null };',
+  '      entry.closed = new Promise((resolve) => child.once("close", (code, signal) => { entry.exited = true; resolve({ code, signal }); }));',
+  '      entries.push(entry);',
+  '      return child;',
+  '    };',
+  '    const p1 = settle(m.runTool(process.execPath, [cfg.plainScript, cfg.ready1, cfg.tag1], { timeoutMs: 60000 }));',
+  '    const p2 = settle(m.runTool(process.execPath, [cfg.stubbornScript, cfg.ready2, cfg.tag2], { timeoutMs: 60000 }));',
+  '    assert.equal(entries.length, 2, "both stand-in children started");',
+  '    while (!(fs.existsSync(cfg.ready1) && fs.existsSync(cfg.ready2) && pgrepPids(cfg.tag1).length === 1 && pgrepPids(cfg.tag2).length === 1)) {',
+  '      assert.equal(entries.some((e) => e.exited), false, "stand-in child exited before killTools");',
+  '      await turn();',
+  '    }',
+  '    const pid1 = Number(fs.readFileSync(cfg.ready1, "utf8").trim());',
+  '    const pid2 = Number(fs.readFileSync(cfg.ready2, "utf8").trim());',
+  '    const killed = await m.killTools();',
+  '    assert.equal(killed, 2, "killTools must report 2 killed children before awaiting them");',
+  '    assert.ok(entries.length === 2 && entries.every((e) => e.kills.includes("SIGKILL")), "killTools must send SIGKILL to both children");',
+  '    const [r1, r2] = await Promise.all([p1, p2]);',
+  '    const [c1, c2] = await Promise.all(entries.map((e) => e.closed));',
+  '    while (pgrepPids(cfg.tag1).length > 0 || pgrepPids(cfg.tag2).length > 0) await turn();',
+  '    const left = pgrepPids(cfg.tag1).length + pgrepPids(cfg.tag2).length;',
+  '    const after = await m.killTools();',
+  '    return {',
+  '      before, started: true, killed, r1: r1.ok, r2: r2.ok,',
+  '      signal1: c1.signal, signal2: c2.signal, alive1: isAlive(pid1), alive2: isAlive(pid2), left, after,',
+  '    };',
+  '  }',
+  '  throw new Error(`unknown scenario mode: ${cfg.mode}`);',
+  '}',
+  '',
+  'try {',
+  '  const result = await run();',
+  '  process.stdout.write("RESULT " + JSON.stringify(result) + "\\n");',
+  '} finally {',
+  '  for (const child of tracked) {',
+  '    if (child.exitCode === null && child.signalCode === null) {',
+  '      try { child.kill("SIGKILL"); } catch {}',
+  '    }',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+// Runs a static scenario in a child with a scratch HOME and no PATH; resolves
+// what it prints after "RESULT ". Every process matching one of `tags` is
+// killed when the test ends.
+async function inChild(t, config, tags = []) {
   const s = scratch(t, 'issue65-r1-tools-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
-  const file = path.join(s.dir, 'scenario.mjs');
-  fs.writeFileSync(file, `
-import { pgrepPids } from ${JSON.stringify(pathToFileURL(PROCS_HELPER).href)};
-const m = await import(${JSON.stringify(pathToFileURL(REOPEN_BIN).href)});
-const tools = {
-  pgrep(pattern) {
-    return pgrepPids(pattern).length;
-  },
-  async until(fn, ms = 3000) {
-    const end = Date.now() + ms;
-    while (!fn()) { if (Date.now() > end) return false; await new Promise((r) => setTimeout(r, 20)); }
-    return true;
-  },
-  settle: (p) => p.then((v) => ({ ok: true, value: v }), (e) => ({ ok: false, error: String(e?.message ?? e) })),
-};
-const result = await (async () => { ${body} })();
-process.stdout.write('RESULT ' + JSON.stringify(result) + '\\n');
-process.exit(0);
-`);
-  const child = spawn(process.execPath, [file], {
+  const plainScript = path.join(s.dir, 'plain.cjs');
+  const stubbornScript = path.join(s.dir, 'stubborn.cjs');
+  fs.writeFileSync(plainScript, PLAIN_CHILD_SCRIPT);
+  fs.writeFileSync(stubbornScript, STUBBORN_CHILD_SCRIPT);
+  const scenarioFile = path.join(s.dir, 'scenario.mjs');
+  fs.writeFileSync(scenarioFile, SCENARIO_SCRIPT);
+  const configFile = path.join(s.dir, 'config.json');
+  fs.writeFileSync(configFile, JSON.stringify({
+    reopenUrl: pathToFileURL(REOPEN_BIN).href,
+    procsUrl: pathToFileURL(PROCS_HELPER).href,
+    plainScript,
+    stubbornScript,
+    ready1: path.join(s.dir, 'ready-1'),
+    ready2: path.join(s.dir, 'ready-2'),
+    ...config,
+  }));
+
+  const child = spawn(process.execPath, [scenarioFile], {
     cwd: s.dir,
-    env: { HOME: home, PATH: path.join(s.dir, 'no-bin') },
+    env: { HOME: home, PATH: path.join(s.dir, 'no-bin'), TEST_SCENARIO_CONFIG: configFile },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -370,13 +542,18 @@ process.exit(0);
   s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
-    for (const x of tags) for (const pid of pids(`sleep ${x}`)) {
+    for (const x of tags) for (const pid of pids(x)) {
       try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
     }
   });
-  const done = await within(exited, 20_000, 'the scenario child to exit');
+  const seen = follow(exited);
+  while (!seen.settled) {
+    await turn();
+    t.signal.throwIfAborted();
+  }
+  const done = seen.value;
   const line = stdout.split('\n').find((l) => l.startsWith('RESULT '));
-  assert.ok(line, `the scenario printed its result (code ${done.code}, stderr ${JSON.stringify(stderr)})`);
+  assert.ok(line, `the scenario printed its result (code ${done.code}, signal ${done.signal}, stderr ${JSON.stringify(stderr)})`);
   return JSON.parse(line.slice('RESULT '.length));
 }
 
@@ -386,21 +563,12 @@ test('runTool runs the file with its arguments and no shell, and resolves its st
   // split "a b" shows too.
   const print = "const a = process.argv.slice(1); process.stdout.write((a.length === 4 ? a.join(' ') : JSON.stringify(a)) + '\\n')";
   const args = ['-e', print, 'hello', '$HOME;', '`x`', 'a b'];
-  const out = await inChild(t, `
-    if (typeof m.runTool !== 'function') return 'no runTool export';
-    return tools.settle(m.runTool(process.execPath, ${JSON.stringify(args)}));
-  `);
+  const out = await inChild(t, { mode: 'args', args });
   assert.deepEqual(out, { ok: true, value: 'hello $HOME; `x` a b\n' });
 });
 
 test('runTool rejects on a non-zero exit and on a spawn error', T, async (t) => {
-  const out = await inChild(t, `
-    if (typeof m.runTool !== 'function') return 'no runTool export';
-    return [
-      (await tools.settle(m.runTool('/bin/sh', ['-c', 'exit 3']))).ok,
-      (await tools.settle(m.runTool('/no/such/tool-r1', []))).ok,
-    ];
-  `);
+  const out = await inChild(t, { mode: 'rejects' });
   assert.deepEqual(out, [false, false]);
 });
 
@@ -412,56 +580,34 @@ test('runTool at its time limit kills the process and rejects soon, also one tha
   requireProcessList({ tool: 'pgrep' });
   const plain = tag();
   const stubborn = tag();
-  const out = await inChild(t, `
-    if (typeof m.runTool !== 'function') return 'no runTool export';
-    const t0 = Date.now();
-    const a = await tools.settle(m.runTool('/bin/sleep', [${JSON.stringify(plain)}], { timeoutMs: 300 }));
-    const ta = Date.now() - t0;
-    const t1 = Date.now();
-    const b = await tools.settle(m.runTool('/bin/sh', ['-c', 'trap "" TERM; exec /bin/sleep ${stubborn}'], { timeoutMs: 300 }));
-    const tb = Date.now() - t1;
-    await tools.until(() => tools.pgrep('sleep ${plain}') === 0 && tools.pgrep('sleep ${stubborn}') === 0, 1000);
-    return { a: a.ok, ta, b: b.ok, tb, left: tools.pgrep('sleep ${plain}') + tools.pgrep('sleep ${stubborn}') };
-  `, [plain, stubborn]);
+  const out = await inChild(t, { mode: 'timeout', tag1: plain, tag2: stubborn }, [plain, stubborn]);
   assert.notEqual(typeof out, 'string', out);
-  assert.equal(out.a, false, 'the plain sleep: rejected');
+  assert.equal(out.a, false, 'the plain child: rejected');
   assert.equal(out.b, false, 'the one that ignores SIGTERM: rejected');
-  assert.ok(out.ta < 3000, `rejected soon after the limit (${out.ta} ms)`);
-  assert.ok(out.tb < 3000, `rejected soon after the limit, not after its 41 s (${out.tb} ms)`);
+  assert.equal(out.signalA, 'SIGKILL', 'the plain child was killed with SIGKILL');
+  assert.equal(out.signalB, 'SIGKILL', 'the one that ignores SIGTERM was killed with SIGKILL');
+  assert.equal(out.aliveA, false, 'the plain child is no longer alive');
+  assert.equal(out.aliveB, false, 'the stubborn child is no longer alive');
   assert.equal(out.left, 0, 'neither process is left running');
-  assert.deepEqual([...pids(`sleep ${plain}`), ...pids(`sleep ${stubborn}`)], [], 'none left after the child ended');
+  assert.deepEqual([...pids(plain), ...pids(stubborn)], [], 'none left after the child ended');
 });
 
 test('killTools kills every process runTool started that still runs, returns how many, and their promises reject', WITH_PGREP, async (t) => {
   requireProcessList({ tool: 'pgrep' });
   const one = tag();
   const two = tag();
-  const out = await inChild(t, `
-    if (typeof m.runTool !== 'function' || typeof m.killTools !== 'function') return 'no runTool or killTools export';
-    await m.runTool('/bin/echo', ['done']);
-    const before = await m.killTools();
-    const p1 = tools.settle(m.runTool('/bin/sleep', [${JSON.stringify(one)}], { timeoutMs: 60000 }));
-    const p2 = tools.settle(m.runTool('/bin/sh', ['-c', 'trap "" TERM; exec /bin/sleep ${two}'], { timeoutMs: 60000 }));
-    const started = await tools.until(() => tools.pgrep('sleep ${one}') === 1 && tools.pgrep('sleep ${two}') === 1);
-    const killed = await m.killTools();
-    const t0 = Date.now();
-    const [r1, r2] = await Promise.race([
-      Promise.all([p1, p2]),
-      new Promise((r) => setTimeout(() => r([{ ok: 'pending' }, { ok: 'pending' }]), 3000)),
-    ]);
-    const settledMs = Date.now() - t0;
-    await tools.until(() => tools.pgrep('sleep ${one}') === 0 && tools.pgrep('sleep ${two}') === 0, 1000);
-    const left = tools.pgrep('sleep ${one}') + tools.pgrep('sleep ${two}');
-    const after = await m.killTools();
-    return { before, started, killed, r1: r1.ok, r2: r2.ok, settledMs, left, after };
-  `, [one, two]);
+  const out = await inChild(t, { mode: 'killTools', tag1: one, tag2: two }, [one, two]);
   assert.notEqual(typeof out, 'string', out);
   assert.equal(out.before, 0, 'a finished runTool is not counted');
   assert.equal(out.started, true, 'set-up: both processes ran');
   assert.equal(out.killed, 2, 'killTools returns 2');
   assert.equal(out.r1, false, 'the first runTool rejects');
   assert.equal(out.r2, false, 'the one that ignores SIGTERM rejects too');
+  assert.equal(out.signal1, 'SIGKILL', 'the first child died from SIGKILL');
+  assert.equal(out.signal2, 'SIGKILL', 'the stubborn child died from SIGKILL');
+  assert.equal(out.alive1, false, 'the first child is gone');
+  assert.equal(out.alive2, false, 'the stubborn child is gone');
   assert.equal(out.left, 0, 'both processes are gone');
   assert.equal(out.after, 0, 'nothing left to kill');
-  assert.deepEqual([...pids(`sleep ${one}`), ...pids(`sleep ${two}`)], []);
+  assert.deepEqual([...pids(one), ...pids(two)], []);
 });
