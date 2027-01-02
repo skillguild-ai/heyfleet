@@ -62,6 +62,7 @@ import {
   hasServiceToken,
   PLAIN_SETUP_RETRY,
 } from './helpers/cli-diagnostics.js';
+import { withoutCheckoutPath } from './helpers/checkout-path.js';
 
 const rotateMod = () => import('../../core/rotate.js');
 const D = peer(0x41, 'owner/mac-d/codex');
@@ -85,7 +86,7 @@ function assertInOrder(text, words) {
 }
 
 function assertDeletesNothing(text) {
-  assert.doesNotMatch(text, /delet|remov|\brm\b|erase/i, `must tell nobody to delete anything: ${text}`);
+  assert.doesNotMatch(withoutCheckoutPath(text), /delet|remov|\brm\b|erase/i, `must tell nobody to delete anything: ${text}`);
 }
 
 async function setUpCodex(t, extra = {}) {

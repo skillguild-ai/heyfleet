@@ -25,6 +25,7 @@ import { B, ACCOUNT_B, REPLY_TO, befriend, storeCardOf, hex, mid } from './helpe
 import { idText } from './helpers/peers.js';
 import { MISSING } from './helpers/damaged-config.js';
 import { assertNoCliOrder, hasServiceToken, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import { withoutCheckoutPath } from './helpers/checkout-path.js';
 
 const T = { timeout: 60_000 };
 const NO_ROOT = process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a user whom file modes bind' : false;
@@ -54,7 +55,7 @@ function assertInOrder(text, words) {
 }
 
 function assertDeletesNothing(text) {
-  assert.doesNotMatch(text, /delet|remov|\brm\b|erase/i, `tells nobody to delete anything: ${text}`);
+  assert.doesNotMatch(withoutCheckoutPath(text), /delet|remov|\brm\b|erase/i, `tells nobody to delete anything: ${text}`);
 }
 
 function assertSetUpAgain(text, label = 'setup-again advice') {
