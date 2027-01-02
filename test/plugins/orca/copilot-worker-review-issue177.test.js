@@ -10,6 +10,11 @@
 // copilot-worker-world.js. C runs in a Node process of its own, because an
 // uncaught error there ends the process. The real program on a replaced set-up
 // is in copilot-program-issue177.test.js.
+//
+// Time (2027-01-01): each test holds the clock after world() and before
+// w.start() (fixtures/held-clock.js), and section C holds the clock inside its
+// child process too, so no timer or absence window relies on real time.
+// Per-test timeouts are only safety limits.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,11 +22,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { waitFor, sleep } from '../../core/helpers/procs.js';
-import { pluginDir, within } from './helpers.js';
-import { CHECK, MANY, LONG, executable, turns, world } from './copilot-worker-world.js';
+import { NOW } from '../../core/helpers/messages.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch } from '../../core/fixtures/held-watch.js';
+import { pluginDir } from './helpers.js';
+import { CHECK, MANY, executable, world } from './copilot-worker-world.js';
 
 const T = { timeout: 60_000 };
+const HELD_CLOCK_URL = new URL('../../core/fixtures/held-clock.js', import.meta.url).href;
+const HELD_WATCH_URL = new URL('../../core/fixtures/held-watch.js', import.meta.url).href;
+
+function heldWorld(t, opts) {
+  const w = world(t, opts);
+  const clock = heldClock(t, NOW);
+  return {
+    ...w,
+    clock,
+    childs: (n, what = `${n} Copilot child(ren)`) => clock.until(() => w.of('copilot').length >= n, what),
+  };
+}
 
 // The rest of a set-up beside setUp()'s files.
 function fullSetUp(w) {
@@ -36,37 +55,32 @@ function replace(w, name, text) {
 }
 const moveAside = (w, name) => fs.renameSync(path.join(w.dir, name), path.join(w.dir, `${name}.aside`));
 
-const mockClock = (t) => t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
-async function pass(t, ms, step = 100) {
-  for (let done = 0; done < ms; done += step) {
-    t.mock.timers.tick(Math.min(step, ms - done));
-    await turns(5);
-  }
-}
-
 // ============================================================ A. its own look
 
 test('A by default the worker looks at Copilot every 5 s: switched on just after a look, the child starts within 5 s; switched off, it is stopped within 5 s (mock clock)', T, async (t) => {
-  mockClock(t);
-  const w = world(t);
+  const w = heldWorld(t);
   w.off();
   w.start({ copilotEveryMs: undefined, checkEveryMs: undefined, restartMs: undefined, reopenEveryMs: undefined });
-  await turns();
+  await w.clock.runDue();
   for (const looks of [1, 2]) {
-    await pass(t, 5000);
-    assert.equal(w.of('copilot').length, 0, `off at look ${looks}`);
+    await watch(w.clock, 5000, () => {
+      assert.equal(w.of('copilot').length, 0, `off at look ${looks}`);
+    });
   }
-  await pass(t, 100);
+  await w.clock.advance(100);
   w.on();
-  await pass(t, 4800);
-  assert.equal(w.of('copilot').length, 0, 'not before the next look');
-  await pass(t, 200);
+  await watch(w.clock, 4899, () => {
+    assert.equal(w.of('copilot').length, 0, 'not before the next look');
+  });
+  await w.clock.advance(1);
   assert.equal(w.of('copilot').length, 1, 'within 5 s');
   w.off();
-  await pass(t, 5000);
+  await watch(w.clock, 4999, () => {
+    assert.deepEqual(w.of('copilot')[0].child.kills, [], 'not stopped before the next look');
+  });
+  await w.clock.advance(1);
   assert.deepEqual(w.of('copilot')[0].child.kills, ['SIGTERM']);
   assert.equal(w.copilotLines().length, 1);
-  t.mock.timers.reset();
 });
 
 test('A copilotEveryMs is for Copilot, checkEveryMs for Orca\'s own missing node-path: neither moves the other (mock clock)', T, async (t) => {
@@ -75,22 +89,19 @@ test('A copilotEveryMs is for Copilot, checkEveryMs for Orca\'s own missing node
     ['Copilot seldom, Orca often', { copilotEveryMs: 3000, checkEveryMs: 100 }, 3000, 100],
   ]) {
     await t.test(what, async (st) => {
-      mockClock(st);
-      const w = world(st);
+      const w = heldWorld(st);
       w.off();
       w.start(options);
-      await turns();
+      await w.clock.runDue();
       w.on();
       const orcaFile = path.join(w.home, '.heyfleet', 'orca', 'node-path');
       fs.mkdirSync(path.dirname(orcaFile), { recursive: true });
       fs.writeFileSync(orcaFile, `${w.orcaNode}\n`);
       const seen = {};
-      for (let ms = 100; ms <= 3000; ms += 100) {
-        await pass(st, 100);
+      await watch(w.clock, 3000, (ms) => {
         for (const kind of ['copilot', 'mailroom']) if (w.of(kind).length > 0) seen[kind] ??= ms;
-      }
+      });
       assert.deepEqual(seen, { copilot: copilotAt, mailroom: orcaAt });
-      st.mock.timers.reset();
     });
   }
 });
@@ -115,29 +126,37 @@ const CHANGES = [
 test('B each part of the set-up that changes under a running child ends it (SIGTERM) and, restartMs after its end, starts one new child on the new set-up; nothing is logged and it is calm after that', T, async (t) => {
   for (const [what, change, node, before] of CHANGES) {
     await t.test(what, async (st) => {
-      const w = world(st, { orca: true });
+      const w = heldWorld(st, { orca: true });
       fullSetUp(w);
       before?.(w);
       w.start({ restartMs: 150 });
       await w.childs(1);
-      await sleep(5 * CHECK); // a few looks at the set-up as it was
       const [{ child }] = w.of('copilot');
-      assert.deepEqual(child.kills, [], 'set-up: left alone while nothing changes');
+      await watch(w.clock, 5 * CHECK, () => {
+        assert.deepEqual(child.kills, [], 'set-up: left alone while nothing changes');
+      });
       child.obeys = [];
       change(w);
-      await waitFor(() => child.kills.length > 0, { timeoutMs: LONG, what: 'SIGTERM' });
-      await sleep(10 * CHECK);
-      assert.deepEqual(child.kills, ['SIGTERM'], 'told once');
-      assert.equal(w.of('copilot').length, 1, 'no second child while the first runs');
+      await w.clock.until(() => child.kills.length > 0, 'SIGTERM');
+      await watch(w.clock, 10 * CHECK, () => {
+        assert.deepEqual(child.kills, ['SIGTERM'], 'told once');
+        assert.equal(w.of('copilot').length, 1, 'no second child while the first runs');
+      });
       const endedAt = Date.now();
       child.close(0);
-      await w.childs(2, 'the new child');
+      await w.clock.runDue();
+      await watch(w.clock, 149, () => {
+        assert.equal(w.of('copilot').length, 1, 'not before restartMs');
+      });
+      await w.clock.advance(1);
+      assert.equal(w.of('copilot').length, 2, 'the new child');
       const next = w.of('copilot')[1];
-      assert.ok(next.at - endedAt >= 130, `restartMs after the end (${next.at - endedAt} ms)`);
+      assert.equal(next.at - endedAt, 150, `restartMs after the end (${next.at - endedAt} ms)`);
       assert.equal(next.command, node ? node(w) : w.copilotNode);
-      await sleep(MANY);
-      assert.equal(w.of('copilot').length, 2, 'one new child');
-      assert.deepEqual(next.child.kills, [], 'the new set-up is what it was started on');
+      await watch(w.clock, MANY, () => {
+        assert.equal(w.of('copilot').length, 2, 'one new child');
+        assert.deepEqual(next.child.kills, [], 'the new set-up is what it was started on');
+      });
       assert.equal(w.of('mailroom').length, 1);
       assert.deepEqual(w.of('mailroom')[0].child.kills, [], 'Orca\'s mailroom goes on');
       assert.deepEqual(w.logs, []);
@@ -146,7 +165,7 @@ test('B each part of the set-up that changes under a running child ends it (SIGT
 });
 
 test('B what does not make another set-up leaves the child alone', T, async (t) => {
-  const w = world(t, { orca: true });
+  const w = heldWorld(t, { orca: true });
   fullSetUp(w);
   w.start();
   await w.childs(1);
@@ -168,51 +187,57 @@ test('B what does not make another set-up leaves the child alone', T, async (t) 
   ];
   for (const [what, change] of changes) {
     change();
-    await sleep(10 * CHECK); // an absence: about ten looks
-    assert.deepEqual(w.of('copilot').map((x) => x.child.kills), [[]], what);
+    await watch(w.clock, 10 * CHECK, () => {
+      assert.deepEqual(w.of('copilot').map((x) => x.child.kills), [[]], what);
+    });
   }
   assert.deepEqual(w.logs, []);
 });
 
 test('B a set-up with no store.db yet, which the child then makes: no endless restarts', T, async (t) => {
-  const w = world(t);
+  const w = heldWorld(t);
   w.onSpawn.copilot = () => {
     if (!fs.existsSync(path.join(w.dir, 'store.db'))) setTimeout(() => w.write('store.db', 'made by the child'), 3 * CHECK);
   };
   w.start();
   await w.childs(1);
-  await waitFor(() => fs.existsSync(path.join(w.dir, 'store.db')), { timeoutMs: LONG, what: 'the store' });
-  await sleep(2 * MANY);
-  assert.ok(w.of('copilot').length <= 2, `at most one restart: ${w.of('copilot').length} children`);
+  await w.clock.until(() => fs.existsSync(path.join(w.dir, 'store.db')), 'the store');
+  await watch(w.clock, 2 * MANY, () => {
+    assert.ok(w.of('copilot').length <= 2, `at most one restart: ${w.of('copilot').length} children`);
+  });
   assert.deepEqual(w.of('copilot').at(-1).child.kills, [], 'the last one stays');
 });
 
 test('B the set-up is compared with the one the child was started on, not with the first look after it; a child that ignores SIGTERM gets SIGKILL 6 s later, though the set-up changes again meanwhile (mock clock)', T, async (t) => {
-  mockClock(t);
-  const w = world(t);
+  const w = heldWorld(t);
   fullSetUp(w);
   w.start({ copilotEveryMs: 1000, restartMs: 500 });
   w.write('identity.json', '{"id":"another"}\n'); // before any look
-  await turns();
+  await w.clock.runDue();
   assert.equal(w.of('copilot').length, 1, 'set-up: started at once');
   const [{ child }] = w.of('copilot');
   child.obeys = ['SIGKILL'];
-  await pass(t, 1000);
+  await watch(w.clock, 999, () => {
+    assert.deepEqual(child.kills, [], 'not before first look');
+  });
+  await w.clock.advance(1);
   assert.deepEqual(child.kills, ['SIGTERM'], 'at the first look');
-  await pass(t, 2000);
+  await w.clock.advance(2000);
   replace(w, 'store.db', 'a third store');
-  await pass(t, 3900);
-  assert.deepEqual(child.kills, ['SIGTERM'], 'not before 6 s, and told once');
-  await pass(t, 100);
+  await watch(w.clock, 3999, () => {
+    assert.deepEqual(child.kills, ['SIGTERM'], 'not before 6 s, and told once');
+  });
+  await w.clock.advance(1);
   assert.deepEqual(child.kills, ['SIGTERM', 'SIGKILL']);
-  await pass(t, 400);
-  assert.equal(w.of('copilot').length, 1, 'not before restartMs');
-  await pass(t, 1100);
+  await watch(w.clock, 499, () => {
+    assert.equal(w.of('copilot').length, 1, 'not before restartMs');
+  });
+  await w.clock.advance(1);
   assert.equal(w.of('copilot').length, 2);
-  await pass(t, 20_000, 500);
-  assert.equal(w.of('copilot').length, 2, 'started on the newest set-up, so it stays');
-  assert.deepEqual(w.of('copilot')[1].child.kills, []);
-  t.mock.timers.reset();
+  await watch(w.clock, 20_000, () => {
+    assert.equal(w.of('copilot').length, 2, 'started on the newest set-up, so it stays');
+    assert.deepEqual(w.of('copilot')[1].child.kills, []);
+  });
 });
 
 test('B more changes while the child is being stopped, or between its end and the next start: one new child, on the newest set-up', T, async (t) => {
@@ -224,58 +249,66 @@ test('B more changes while the child is being stopped, or between its end and th
   const cases = [
     ['while it is being stopped', async (w, child) => {
       const node = last(w);
-      await sleep(10 * CHECK);
+      await watch(w.clock, 10 * CHECK, () => {
+        assert.equal(w.of('copilot').length, 1);
+      });
       child.close(0);
       return node;
     }],
     ['between its end and the next start', async (w, child) => {
       child.close(0);
-      await sleep(3 * CHECK);
+      await w.clock.advance(3 * CHECK);
       return last(w);
     }],
     ['back to what it was, while it is being stopped', async (w, child) => {
       w.write('identity.json', '{}\n');
-      await sleep(10 * CHECK);
+      await watch(w.clock, 10 * CHECK, () => {
+        assert.equal(w.of('copilot').length, 1);
+      });
       child.close(0);
       return w.copilotNode;
     }],
   ];
   for (const [what, act] of cases) {
     await t.test(what, async (st) => {
-      const w = world(st);
+      const w = heldWorld(st);
       fullSetUp(w);
       w.start({ restartMs: 200 });
       await w.childs(1);
       const [{ child }] = w.of('copilot');
       child.obeys = [];
       w.write('identity.json', '{"id":"another"}\n');
-      await waitFor(() => child.kills.length > 0, { timeoutMs: LONG, what: 'SIGTERM' });
+      await w.clock.until(() => child.kills.length > 0, 'SIGTERM');
       const node = await act(w, child);
       await w.childs(2, 'the new child');
-      await sleep(MANY);
-      assert.equal(w.of('copilot').length, 2, 'one new child');
+      await watch(w.clock, MANY, () => {
+        assert.equal(w.of('copilot').length, 2, 'one new child');
+        assert.deepEqual(w.of('copilot')[1].child.kills, []);
+      });
       assert.equal(w.of('copilot')[1].command, node);
-      assert.deepEqual(w.of('copilot')[1].child.kills, []);
       assert.deepEqual(child.kills, ['SIGTERM']);
     });
   }
 });
 
 test('B Copilot switched off while its child is being stopped for another set-up: no new child, one line; switched on again: one', T, async (t) => {
-  const w = world(t);
+  const w = heldWorld(t);
   fullSetUp(w);
   w.start();
   await w.childs(1);
   const [{ child }] = w.of('copilot');
   child.obeys = [];
   replace(w, 'store.db', 'another store');
-  await waitFor(() => child.kills.length > 0, { timeoutMs: LONG, what: 'SIGTERM' });
+  await w.clock.until(() => child.kills.length > 0, 'SIGTERM');
   w.off();
-  await sleep(5 * CHECK);
+  await watch(w.clock, 5 * CHECK, () => {
+    assert.equal(w.of('copilot').length, 1);
+  });
   child.close(0);
-  await sleep(MANY);
-  assert.equal(w.of('copilot').length, 1);
-  assert.deepEqual(child.kills, ['SIGTERM']);
+  await watch(w.clock, MANY, () => {
+    assert.equal(w.of('copilot').length, 1);
+    assert.deepEqual(child.kills, ['SIGTERM']);
+  });
   assert.equal(w.copilotLines().length, 1);
   w.on();
   await w.childs(2);
@@ -283,18 +316,20 @@ test('B Copilot switched off while its child is being stopped for another set-up
 
 // ============================================================ C. the log pipe
 
-// The worker in a Node process of its own, with fake children. It prints one
-// JSON line about what it saw; an uncaught error ends it with exit code 1.
+// The worker in a Node process of its own, with fake children and a held clock
+// (static script; dynamic paths/URLs arrive via process.argv and process.env,
+// 2027-01-01). It prints one JSON line about what it saw; an uncaught error
+// ends it with exit code 1.
 const LOG_PIPE_SCRIPT = `
+import { mock } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-const [workerUrl, home, mailroomScript, copilotScript] = process.argv.slice(1);
+const [workerUrl, heldClockUrl, heldWatchUrl, home, mailroomScript, copilotScript] = process.argv.slice(1);
 const { startWorker } = await import(workerUrl);
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (fn, what) => {
-  for (let i = 0; i < 500; i += 1) { if (fn()) return; await wait(10); }
-  throw new Error('no ' + what);
-};
+const { heldClock } = await import(heldClockUrl);
+const { watch } = await import(heldWatchUrl);
+const afterHooks = [];
+const clock = heldClock({ mock, after: (fn) => afterHooks.push(fn) }, Number(process.env.TEST_NOW));
 const children = { mailroom: [], copilot: [], other: [] };
 const logs = [];
 const spawn = (command, args, { stdio }) => {
@@ -321,26 +356,31 @@ const worker = startWorker({
   host: { call: async () => ({}) }, home, mailroomScript, copilotScript, spawn,
   restartMs: 50, copilotEveryMs: 10, checkEveryMs: 600000, reopenEveryMs: 600000, log: (line) => logs.push(line),
 });
-await until(() => children.mailroom.length && children.copilot.length, 'children');
+await clock.until(() => children.mailroom.length && children.copilot.length, 'children');
 const [mailroom] = children.mailroom;
 const [copilot] = children.copilot;
 const ask = async (id) => {
   mailroom.stdout.write(JSON.stringify({ id, op: 'close', terminalId: 'term-1' }) + '\\n');
-  await until(() => mailroom.input.includes('"id":' + id), 'answer ' + id);
+  await clock.until(() => mailroom.input.includes('"id":' + id), 'answer ' + id);
 };
 await ask(1);
 copilot.stderr.write('before\\n');
-await until(() => logs.includes('before'), 'line');
+await clock.until(() => logs.includes('before'), 'line');
 copilot.stderr.destroy(new Error('read EIO'));
-await wait(50);
+await clock.advance(50);
 await ask(2);
-await wait(250); // an absence: about 25 looks
+await watch(clock, 250, () => {
+  if (copilot.kills.length !== 0 || children.copilot.length !== 1 || children.mailroom.length !== 1) {
+    throw new Error('unexpected worker activity during calm span');
+  }
+});
 const calm = { kills: copilot.kills, copilots: children.copilot.length, mailrooms: children.mailroom.length };
 copilot.end(1, null); // its real end still counts
-await until(() => children.copilot.length === 2, 'new child after the real end');
+await clock.until(() => children.copilot.length === 2, 'new child after the real end');
 children.copilot[1].stderr.write('after\\n');
-await until(() => logs.includes('after'), 'line of the new child');
-await worker.stop();
+await clock.until(() => logs.includes('after'), 'line of the new child');
+await clock.finish(worker.stop(), 'worker.stop()', 100);
+for (const hook of afterHooks.reverse()) hook();
 console.log(JSON.stringify({ answers: mailroom.input.trim().split('\\n').map((l) => JSON.parse(l)), calm }));
 process.exit(0);
 `;
@@ -349,8 +389,16 @@ test('C the child\'s log pipe fails: the worker\'s process lives, the mailroom s
   const w = world(t, { orca: true });
   const program = spawn(
     process.execPath,
-    ['--input-type=module', '-e', LOG_PIPE_SCRIPT, '--', pathToFileURL(path.join(pluginDir, 'worker.mjs')).href, w.home, w.scripts.mailroom, w.scripts.copilot],
-    { stdio: ['ignore', 'pipe', 'pipe'], env: { HOME: w.home, PATH: '' } },
+    [
+      '--input-type=module', '-e', LOG_PIPE_SCRIPT, '--',
+      pathToFileURL(path.join(pluginDir, 'worker.mjs')).href,
+      HELD_CLOCK_URL,
+      HELD_WATCH_URL,
+      w.home,
+      w.scripts.mailroom,
+      w.scripts.copilot,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'], env: { HOME: w.home, PATH: '', TEST_NOW: String(NOW) } },
   );
   let stdout = '';
   let stderr = '';
@@ -361,7 +409,7 @@ test('C the child\'s log pipe fails: the worker\'s process lives, the mailroom s
     if (program.exitCode === null && program.signalCode === null) program.kill('SIGKILL');
     await ended;
   });
-  assert.deepEqual(await within(ended, 20_000, 'the end of the worker\'s process'), { code: 0, signal: null }, `stderr: ${stderr}`);
+  assert.deepEqual(await ended, { code: 0, signal: null }, `stderr: ${stderr}`);
   assert.deepEqual(JSON.parse(stdout), {
     answers: [{ id: 1, ok: true }, { id: 2, ok: true }],
     calm: { kills: [], copilots: 1, mailrooms: 1 },
@@ -371,62 +419,80 @@ test('C the child\'s log pipe fails: the worker\'s process lives, the mailroom s
 // ============================================================ D. the end of the child
 
 test('D stop() resolves when the child has exited, though a helper keeps its standard error open and `close` never comes; no signal follows (mock clock)', T, async (t) => {
-  mockClock(t);
-  const w = world(t);
+  const w = heldWorld(t);
   const worker = w.start();
-  await turns();
+  await w.clock.runDue();
   const [{ child }] = w.of('copilot');
   child.obeys = [];
+  const total = w.spawned.length;
   let settled = false;
-  worker.stop().then(() => { settled = true; });
-  await turns();
+  const stopped = worker.stop().then(() => { settled = true; });
+  await w.clock.runDue();
   assert.deepEqual(child.kills, ['SIGTERM']);
   assert.equal(settled, false, 'it still runs');
   child.exit(0);
-  await turns();
+  await w.clock.finish(stopped, 'stop()', 0);
   assert.equal(settled, true, 'resolved at its exit');
-  await pass(t, 7000);
-  assert.deepEqual(child.kills, ['SIGTERM'], 'no SIGKILL to a pid that may be another\'s by now');
-  t.mock.timers.reset();
+  await w.clock.runDue();
+  assert.equal(w.spawned.length, total);
+  await watch(w.clock, 7000, () => {
+    assert.deepEqual(child.kills, ['SIGTERM'], 'no SIGKILL to a pid that may be another\'s by now');
+    assert.equal(w.spawned.length, total);
+  });
 });
 
 test('D the same for a child stopped because Copilot was removed or replaced: no signal after its exit, and the next child starts without `close` (mock clock)', T, async (t) => {
-  mockClock(t);
-  const w = world(t);
+  const w = heldWorld(t);
   fullSetUp(w);
   w.start({ copilotEveryMs: 1000, restartMs: 500 });
-  await turns();
+  await w.clock.runDue();
   const [{ child }] = w.of('copilot');
   child.obeys = [];
   replace(w, 'store.db', 'another store');
-  await pass(t, 1000);
+  await watch(w.clock, 999, () => {
+    assert.deepEqual(child.kills, [], 'not before copilotEveryMs');
+  });
+  await w.clock.advance(1);
   assert.deepEqual(child.kills, ['SIGTERM']);
   child.exit(0);
-  await pass(t, 1500);
+  await w.clock.runDue();
+  await watch(w.clock, 499, () => {
+    assert.equal(w.of('copilot').length, 1, 'not before restartMs');
+  });
+  await w.clock.advance(1);
   assert.equal(w.of('copilot').length, 2);
-  await pass(t, 7000);
-  assert.deepEqual(child.kills, ['SIGTERM']);
-  assert.deepEqual(w.of('copilot')[1].child.kills, []);
-  t.mock.timers.reset();
+  await watch(w.clock, 7000, () => {
+    assert.deepEqual(child.kills, ['SIGTERM']);
+    assert.deepEqual(w.of('copilot')[1].child.kills, []);
+  });
 });
 
 test('D a child that exits but never closes is started again, restartMs after its exit; its late lines are still logged, and its late `close` touches nothing', T, async (t) => {
-  const w = world(t, { orca: true });
+  const w = heldWorld(t, { orca: true });
   const worker = w.start({ restartMs: 200 });
   await w.childs(1);
   const [{ child }] = w.of('copilot');
   const exitedAt = Date.now();
   child.exit(1);
   child.say('the last words');
-  await waitFor(() => w.logs.includes('the last words'), { timeoutMs: LONG, what: 'the line after the exit' });
-  await w.childs(2, 'the new child');
+  await w.clock.until(() => w.logs.includes('the last words'), 'the line after the exit');
+  const elapsed = Date.now() - exitedAt;
+  await watch(w.clock, 199 - elapsed, () => {
+    assert.equal(w.of('copilot').length, 1, 'not before restartMs');
+  });
+  await w.clock.advance(1);
+  assert.equal(w.of('copilot').length, 2, 'the new child');
   const next = w.of('copilot')[1];
-  assert.ok(next.at - exitedAt >= 180, `restartMs after the exit (${next.at - exitedAt} ms)`);
+  assert.equal(next.at - exitedAt, 200, `restartMs after the exit (${next.at - exitedAt} ms)`);
   child.close();
-  await sleep(300); // an absence: more than restartMs, many looks
-  assert.equal(w.of('copilot').length, 2, 'no third child');
-  assert.deepEqual(next.child.kills, []);
-  await within(worker.stop(), 5000, 'stop()');
+  await watch(w.clock, 300, () => {
+    assert.equal(w.of('copilot').length, 2, 'no third child');
+    assert.deepEqual(next.child.kills, []);
+  });
+  const beforeStop = w.of('copilot').length;
+  await w.clock.finish(worker.stop(), 'stop()', 0);
+  await w.clock.runDue();
+  assert.equal(w.of('copilot').length, beforeStop);
   assert.deepEqual(next.child.kills, ['SIGTERM'], 'the worker still knew the second child');
   assert.deepEqual(w.logs, ['the last words']);
 });
@@ -434,40 +500,47 @@ test('D a child that exits but never closes is started again, restartMs after it
 test('D a child that never started ended with its error event: it is tried again and stop() resolves, though `close` never comes', T, async (t) => {
   const failToStart = ({ child }) => child.failToStart(Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' }), { close: false });
   await t.test('tried again and stop() resolves', async (st) => {
-    const w = world(st);
+    const w = heldWorld(st);
     w.onSpawn.copilot = failToStart;
     const worker = w.start();
     await w.childs(3, 'three tries');
-    await within(worker.stop(), 2000, 'stop()');
+    await w.clock.finish(worker.stop(), 'stop()', 0);
   });
 
   // stop() before Node has told of the failure.
   await t.test('stop() before the error event', async (st) => {
-    const early = world(st);
+    const early = heldWorld(st);
     early.onSpawn.copilot = failToStart;
     const second = early.start();
     assert.equal(early.of('copilot').length, 1, 'set-up: spawned at once');
-    await within(second.stop(), 2000, 'stop() before the error event');
-    await sleep(MANY);
-    assert.equal(early.of('copilot').length, 1);
+    const beforeStop = early.of('copilot').length;
+    await early.clock.finish(second.stop(), 'stop() before the error event', 0);
+    await early.clock.runDue();
+    assert.equal(early.of('copilot').length, beforeStop);
+    await watch(early.clock, MANY, () => {
+      assert.equal(early.of('copilot').length, beforeStop);
+    });
   });
 });
 
 test('D an error event of a child that runs (a signal that could not be sent) is not its end: no second child, stop() waits for its exit', T, async (t) => {
-  const w = world(t);
+  const w = heldWorld(t);
   const worker = w.start();
   await w.childs(1);
   const [{ child }] = w.of('copilot');
   child.obeys = [];
   const fail = () => child.emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' }));
   fail();
-  await sleep(MANY);
-  assert.equal(w.of('copilot').length, 1);
+  await watch(w.clock, MANY, () => {
+    assert.equal(w.of('copilot').length, 1);
+  });
   let settled = false;
   const stopped = worker.stop().then(() => { settled = true; });
   fail();
-  await sleep(100);
-  assert.equal(settled, false, 'the child still runs');
+  await watch(w.clock, 100, () => {
+    assert.equal(settled, false, 'the child still runs');
+  });
   child.exit(0);
-  await within(stopped, 2000, 'stop() after the exit');
+  await w.clock.finish(stopped, 'stop() after the exit', 0);
+  assert.equal(settled, true);
 });
