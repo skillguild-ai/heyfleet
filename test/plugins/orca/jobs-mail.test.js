@@ -26,7 +26,8 @@ import { setChat } from '../../../core/chats.js';
 import { createTools } from '../../../core/tools.js';
 import { localTime } from '../../../core/sent.js';
 import { receiveBatch } from '../../../core/receive.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import { A, B, T0, SECOND, MINUTE, HOUR, DAY, ADDRESS, ACCOUNT_A, ACCOUNT_B, REPLY_TO, SUBSCRIPTION, certs, notice, fakePubSub } from '../../core/helpers/messages.js';
 import { jobFrom, messageRow, outboxOf } from '../../core/helpers/ends.js';
 import {
@@ -48,8 +49,10 @@ const jobFirst = (id, created) =>
   `[heyfleet notice — job ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 const waitsBody = (id, chat) => `Your job ${id} waits for the user's answer there, in Orca, in the chat ${chat}.`;
 
-function world(t) {
+function world(t, { heldAt } = {}) {
   const s = scratch(t, 'orca-jobs-');
+  // Held before the lease is made, which takes Date.now as it is then (2027-01-02).
+  const held = heldAt === undefined ? null : heldClock(t, heldAt);
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
   holdHome(ctx.store, 'kq');
   const bots = new Map([['kq', { name: 'kq', id: KQ_ID, path: path.join(s.dir, 'bots', 'kq') }]]);
@@ -57,7 +60,7 @@ function world(t) {
   const kicked = [];
   const clock = { now: NOW };
   const tools = createTools({ store: ctx.store, identity: A, address: OWN, account: ACCOUNT_A, submitTimeoutMs: 200, pollMs: 10, clock: () => clock.now, kick: () => {} });
-  const w = { s, ctx, store: ctx.store, bots, mails, kicked, clock, tools };
+  const w = { s, held, ctx, store: ctx.store, bots, mails, kicked, clock, tools };
   // Each mail is recorded; `answer` is what Orca gives (or a function of the mail).
   w.deliverer = (answer = { outcome: 'delivered', messageId: 'orca-mail' }) => async (call) => {
     mails.push(call);
@@ -225,16 +228,30 @@ test('Orca mail of a message that is no job carries the closing line with the se
 });
 
 test('startWaker hands the own address and the kick on to each round', T, async (t) => {
-  const w = world(t);
+  // The waker reads Date.now and repeats its round on setInterval: the test
+  // holds both, at the time for which the job is seeded (2027-01-02).
+  const w = world(t, { heldAt: NOW });
   const id = await w.arrive();
   const errors = [];
+  let rounds = 0; // every round asks for the bots once
   const running = startWaker({
-    store: w.store, lease: w.ctx.lease, deliver: w.deliverer(), getBots: async () => w.bots, everyMs: 10, log: () => {},
+    store: w.store, lease: w.ctx.lease, deliver: w.deliverer(), getBots: async () => { rounds += 1; return w.bots; }, everyMs: 10, log: () => {},
     onError: (e) => errors.push(e), address: OWN, kick: (requestId) => w.kicked.push(requestId),
   });
-  w.s.onCleanup(() => running.stop());
-  await waitFor(() => w.waits(id).length === 1, { timeoutMs: 5000, what: 'the notice that the job waits' });
-  await running.stop();
+  const stop = () => w.held.finish(running.stop(), 'stop()', 5000);
+  w.s.onCleanup(stop);
+  // Waited on the held clock, so that no real time decides: when no round
+  // queues it, the test fails at once by assertion (2027-01-02).
+  await w.held.until(() => w.waits(id).length === 1, 'the notice that the job waits', 5000);
+  await w.held.until(() => rounds > 1, 'a round after everyMs');
+  // To 1 ms before the next interval round, so that it is due right after stop()
+  // is called and a stop() that takes effect late lets it start (2027-01-02).
+  await w.held.advance(9);
+  // Counted before the call: a round that stop() itself starts counts too (2027-01-02).
+  const atStop = rounds;
+  await stop();
+  await w.held.advance(100);
+  assert.equal(rounds, atStop, 'no round after stop()');
   assert.equal(w.waits(id)[0].payload.replyTo, `${OWN}/kq/home`);
   assert.ok(w.kicked.includes(w.waits(id)[0].request_id));
   assert.deepEqual(errors, []);
