@@ -34,6 +34,16 @@ import {
 const NOW = T0 + 5 * MINUTE;
 const codexConfig = () => import(pathToFileURL(path.join(scriptsDir, 'config.js')).href);
 
+// Release and close a server's mailroom lease/store on failed shutdown before
+// scratch removes the temp directory; clean closes are left untouched (2027-01-01).
+function closeServerOnFailure(s, server, isClosedCleanly) {
+  s.onCleanup(() => {
+    if (isClosedCleanly()) return;
+    try { server.mailroom?.lease?.release?.(); } catch {}
+    try { server.mailroom?.lease?.store?.close?.(); } catch {}
+  });
+}
+
 function writeConfig(home, patch) {
   const dir = path.join(home, '.heyfleet', 'codex');
   fs.mkdirSync(dir, { recursive: true });
@@ -207,6 +217,8 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     log: () => {},
     mailroom: FAST_LONG_LEASE,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(s, server, () => closedCleanly);
   const other = openStore(ctx.file);
   s.onCleanup(() => other.close());
   const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
@@ -288,6 +300,7 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     intruder.release();
     client.end();
     await clock.finish(server.closed, 'closed', Math.max(200, pulls() + 200));
+    closedCleanly = true;
   }
   await clock.runDue();
   assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');

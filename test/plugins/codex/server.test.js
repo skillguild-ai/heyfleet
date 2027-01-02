@@ -32,13 +32,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { startToolServer } from '../../../core/tool-server.js';
 import { openStore } from '../../../core/store.js';
 import { getCard } from '../../../core/directory.js';
 import { keptHellos } from '../../../core/friends.js';
 import { listUnread, attemptCount } from '../../../core/notices.js';
-import { scratch } from '../../core/helpers/procs.js';
+import { scratch, repoRoot } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -46,44 +47,219 @@ import { heldClock } from '../../core/fixtures/held-clock.js';
 import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import { assertNotSetUpResult } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
+import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject, envWithoutOrca } from './helpers.js';
 
-// Saved before any test puts timers on heldClock, for the real OS child script poll fallback.
-const realSetTimeout = setTimeout;
-const realClearTimeout = clearTimeout;
 const NOW = T0 + 5 * MINUTE;
 
-// Wait for a real OS child script to create `file` without advancing mock time
-// and without a verdict-deciding real deadline (2027-01-01).
-function waitForFile(file, dir, s) {
-  return new Promise((resolve) => {
-    if (fs.existsSync(file)) return resolve();
-    let done = false;
-    let watcher = null;
-    let timer = null;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      watcher?.close();
-      if (timer) realClearTimeout(timer);
-      resolve();
-    };
-    const poll = () => {
-      if (done) return;
-      if (fs.existsSync(file)) finish();
-      else timer = realSetTimeout(poll, 10);
-    };
-    try {
-      watcher = fs.watch(dir, () => {
-        if (fs.existsSync(file)) finish();
-      });
-      watcher.on('error', () => {});
-    } catch {
-      // Fallback poll handles filesystems where fs.watch is unavailable.
-    }
-    s.onCleanup(finish);
-    poll();
+// Release and close a server's mailroom lease/store on failed shutdown before
+// scratch removes the temp directory; clean closes are left untouched (2027-01-01).
+function closeServerOnFailure(s, server, isClosedCleanly) {
+  s.onCleanup(() => {
+    if (isClosedCleanly()) return;
+    try { server.mailroom?.lease?.release?.(); } catch {}
+    try { server.mailroom?.lease?.store?.close?.(); } catch {}
   });
+}
+
+// Preload for the default-queue child process (written into scratch and loaded
+// with --import before waker.js captures promisify(execFile)). Only calls to
+// TEST_CODEX_PATH are intercepted: positive execFile timeout is cleared so no
+// real deadline kills the fake script, and each spawned child is tracked until
+// its 'close' event (2027-01-01).
+function codexExecPreload() {
+  const cp = process.getBuiltinModule('node:child_process');
+  const path = process.getBuiltinModule('node:path');
+  const { syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+  const { promisify } = process.getBuiltinModule('node:util');
+  const target = path.resolve(process.env.TEST_CODEX_PATH);
+  const registry = {
+    live: new Set(),
+    runs: [],
+    async killAll() {
+      const pending = [];
+      for (const entry of [...registry.live]) {
+        if (entry.child.exitCode === null && entry.child.signalCode === null) {
+          try { entry.child.kill('SIGKILL'); } catch {}
+        }
+        pending.push(entry.closed);
+      }
+      await Promise.allSettled(pending);
+    },
+  };
+  globalThis[Symbol.for('heyfleet.test.codexExec')] = registry;
+
+  const isTarget = (file) => typeof file === 'string' && path.resolve(file) === target;
+  const normalize = (file, args, options, callback) => {
+    let a = args;
+    let o = options;
+    let cb = callback;
+    if (typeof a === 'function') {
+      cb = a;
+      a = [];
+      o = {};
+    } else if (typeof o === 'function') {
+      cb = o;
+      o = {};
+    }
+    if (a && !Array.isArray(a)) {
+      o = a;
+      a = [];
+    }
+    return { file, args: a ?? [], options: { ...(o ?? {}), timeout: 0 }, callback: cb };
+  };
+  const track = (child) => {
+    const entry = { child, closed: null };
+    entry.closed = new Promise((resolve) => {
+      child.once('close', (code, signal) => {
+        registry.live.delete(entry);
+        resolve({ code, signal });
+      });
+    });
+    registry.live.add(entry);
+    registry.runs.push(entry);
+    return child;
+  };
+
+  const origExecFile = cp.execFile;
+  const origCustom = origExecFile[promisify.custom];
+  const wrappedExecFile = function execFile(file, args, options, callback) {
+    if (!isTarget(file)) return Reflect.apply(origExecFile, this, arguments);
+    const norm = normalize(file, args, options, callback);
+    const callArgs = norm.callback !== undefined
+      ? [norm.file, norm.args, norm.options, norm.callback]
+      : [norm.file, norm.args, norm.options];
+    return track(Reflect.apply(origExecFile, this, callArgs));
+  };
+  if (typeof origCustom === 'function') {
+    wrappedExecFile[promisify.custom] = function execFilePromisified(file, args, options) {
+      if (!isTarget(file)) return Reflect.apply(origCustom, this, arguments);
+      const norm = normalize(file, args, options, undefined);
+      const { promise, resolve, reject } = Promise.withResolvers();
+      const child = origExecFile.call(this, norm.file, norm.args, norm.options, (err, stdout, stderr) => {
+        if (err !== null) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+        } else {
+          resolve({ stdout, stderr });
+        }
+      });
+      promise.child = track(child);
+      return promise;
+    };
+  }
+  cp.execFile = wrappedExecFile;
+  syncBuiltinESMExports();
+}
+
+// Child runner for the default-queue test: runs startCodexToolServer under
+// heldClock with no queue option and observes the fake codex exit through the
+// preload registry (2027-01-01).
+async function defaultQueueRunner() {
+  const assert = process.getBuiltinModule('node:assert/strict');
+  const fs = process.getBuiltinModule('node:fs');
+  const path = process.getBuiltinModule('node:path');
+  const { pathToFileURL } = process.getBuiltinModule('node:url');
+  const { mock } = await import('node:test');
+
+  const repoRoot = process.env.TEST_REPO_ROOT;
+  const mod = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
+  const { startCodexToolServer } = await mod('plugins/codex/scripts/server.js');
+  const { attemptCount } = await mod('core/notices.js');
+  const { certs, MINUTE } = await mod('test/core/helpers/messages.js');
+  const { fakeGoogle } = await mod('test/core/helpers/google.js');
+  const { mcpStreams, mcpClient } = await mod('test/core/helpers/mcp-client.js');
+  const { heldClock } = await mod('test/core/fixtures/held-clock.js');
+  const { watch, pullsOut } = await mod('test/core/fixtures/held-watch.js');
+  const { FAST, TOKENS, makeHome, codexStore, setIdentity, unreadLine } = await mod('test/plugins/codex/helpers.js');
+
+  const registry = globalThis[Symbol.for('heyfleet.test.codexExec')];
+  const afterHooks = [];
+  const closers = [];
+  const shim = { mock, after: (fn) => afterHooks.push(fn) };
+  const s = { dir: process.env.TEST_DIR, onCleanup: (fn) => closers.push(fn) };
+  const NOW = Number(process.env.TEST_NOW);
+  const codex = process.env.TEST_CODEX_PATH;
+  const argsFile = process.env.TEST_ARGS_FILE;
+
+  s.onCleanup(() => registry.killAll());
+  try {
+    const clock = heldClock(shim, NOW);
+    const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+    const google = fakeGoogle({ emptyWaitMs: 20 });
+    google.addSubscription(`inbox-${b.id}`);
+    google.addSubscription(`dir-${b.id}`);
+    const pubsub = google.client('codex');
+    const pulls = pullsOut(pubsub, 20);
+    const base = NOW - MINUTE;
+    const ctx = codexStore(s, b.home, { base });
+    await setIdentity(ctx.store, 'chat-kq', 'kq');
+    const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the secret body' }], { now: base + 1000 });
+    ctx.lease.release();
+
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output, { timeoutMs: null });
+    const server = await startCodexToolServer({
+      home: b.home, env: {}, parentExecutable: codex, input, output, pubsub, tokens: TOKENS, certs,
+      wakeEveryMs: 20, log: () => {}, mailroom: FAST,
+    });
+    let closedCleanly = false;
+    s.onCleanup(() => {
+      if (closedCleanly) return;
+      try { server.mailroom?.lease?.release?.(); } catch {}
+      try { server.mailroom?.lease?.store?.close?.(); } catch {}
+    });
+    let pullsBeforeStop = 0;
+    try {
+      assert.equal(server.on, true, 'set-up: the scratch path is inside ChatGPT.app/Contents/');
+      await clock.finish(client.initialize(), 'initialize', 200);
+      await clock.until(() => server.mailroom.state === 'active', 'mailroom active');
+      await clock.until(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, 'the waker to spawn the fake codex');
+      await clock.until(() => registry.runs.length >= 1, 'the fake codex process to be spawned', 500);
+      const exit = await registry.runs[0].closed;
+      assert.equal(exit.signal, null, `fake codex exited on signal ${exit.signal}`);
+      assert.equal(exit.code, 0, `fake codex exited with code ${exit.code}`);
+      const args = fs.readFileSync(argsFile, 'utf8').split('\n').slice(0, -1);
+      assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'chat-kq', '--message']);
+      const message = args.slice(4).join('\n');
+      assert.ok(message.startsWith(unreadLine(1, 'kq')), message);
+      assert.ok(!message.includes('the secret body'), 'no notice text');
+      // Let the mailroom's startup directory publish settle before snapshotting post-stop baseline.
+      await clock.until(() => pubsub.calls.some((c) => c.op === 'publish' && c.topic === 'directory'), 'initial directory publish', 500);
+      pullsBeforeStop = pubsub.calls.length;
+    } finally {
+      client.end();
+      await clock.finish(server.closed, 'closed', Math.max(200, pulls() + 200));
+      closedCleanly = true;
+    }
+    await clock.runDue();
+    assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
+    await watch(clock, 100, (passed) => {
+      assert.equal(pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+    });
+  } catch (err) {
+    process.stderr.write(`${err?.stack || String(err)}\n`);
+    process.exitCode = 1;
+  } finally {
+    while (closers.length > 0) {
+      const close = closers.pop();
+      try {
+        await close();
+      } catch (err) {
+        process.stderr.write(`${err?.stack || String(err)}\n`);
+        process.exitCode = 1;
+      }
+    }
+    while (afterHooks.length > 0) {
+      const after = afterHooks.pop();
+      try {
+        await after();
+      } catch (err) {
+        process.stderr.write(`${err?.stack || String(err)}\n`);
+        process.exitCode = 1;
+      }
+    }
+  }
 }
 // Since the panel of an app (2026-12-25) and the choice on in Codex after the
 // first round of live checks (2026-12-26), Codex lists the three panel tools
@@ -169,6 +345,8 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
     home: set.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: onPubsub, tokens: TOKENS, certs,
     queue: onQueue.queue, wakeEveryMs: 20, mailroom: FAST,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(s, server, () => closedCleanly);
   let wakeBeforeStop = 0;
   let pullsBeforeStop = 0;
   try {
@@ -181,6 +359,7 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
   } finally {
     client.end();
     await clock.finish(server.closed, 'on: closed', Math.max(200, onPulls() + 200));
+    closedCleanly = true;
   }
   await clock.runDue();
   assert.equal(onQueue.calls.length, wakeBeforeStop, 'on: no late wake immediately after close');
@@ -304,7 +483,9 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     const { input, output } = mcpStreams();
     const client = mcpClient(input, output, { timeoutMs: null });
     const server = await start({ input, output });
-    ends.push({ end: () => client.end(), closed: server.closed });
+    const entry = { end: () => client.end(), closed: server.closed, closedCleanly: false };
+    closeServerOnFailure(s, server, () => entry.closedCleanly);
+    ends.push(entry);
     await clock.finish(client.initialize(), `${label} initialize`, 200);
     return { client, server };
   };
@@ -420,7 +601,11 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
   } finally {
     // End both inputs before advancing the clock so neither server keeps pulling while the other closes.
     for (const closer of ends) closer.end();
-    await clock.finish(Promise.all(ends.map((closer) => closer.closed)), 'A and B closed', Math.max(200, pullsA() + 200, pullsB() + 200));
+    await clock.finish(
+      Promise.all(ends.map((closer) => closer.closed.then(() => { closer.closedCleanly = true; }))),
+      'A and B closed',
+      Math.max(200, pullsA() + 200, pullsB() + 200),
+    );
   }
   await clock.runDue();
   assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
@@ -443,13 +628,6 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
 // arguments to a file) sits at a path inside a scratch ChatGPT.app/Contents/.
 test('with no queue option the server runs the parent codex as `codex queue --thread <chat> --message <text>`', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
-  const clock = heldClock(t, NOW);
-  const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
-  google.addSubscription(`inbox-${b.id}`);
-  google.addSubscription(`dir-${b.id}`);
-  const pubsub = google.client('codex');
-  const pulls = pullsOut(pubsub, 20);
   const codexDir = path.join(s.dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
   fs.mkdirSync(codexDir, { recursive: true });
   const codex = path.join(codexDir, 'codex');
@@ -457,46 +635,38 @@ test('with no queue option the server runs the parent codex as `codex queue --th
   fs.writeFileSync(codex, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${argsFile}.part"\nmv "${argsFile}.part" "${argsFile}"\nexit 0\n`);
   fs.chmodSync(codex, 0o755);
 
-  const base = NOW - MINUTE;
-  const ctx = codexStore(s, b.home, { base });
-  await setIdentity(ctx.store, 'chat-kq', 'kq');
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the secret body' }], { now: base + 1000 });
-  ctx.lease.release();
+  const preloadFile = path.join(s.dir, 'codex-exec-preload.mjs');
+  const runnerFile = path.join(s.dir, 'default-queue-runner.mjs');
+  fs.writeFileSync(preloadFile, `(${codexExecPreload})();\n`);
+  fs.writeFileSync(runnerFile, `(${defaultQueueRunner})();\n`);
 
-  const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: null });
-  const server = await startCodexToolServer({
-    home: b.home, env: {}, parentExecutable: codex, input, output, pubsub, tokens: TOKENS, certs,
-    wakeEveryMs: 20, log: () => {}, mailroom: FAST,
+  // Run in a fresh Node process so the preload intercepts waker.js's
+  // promisify(execFile) before module load without editing production code (2027-01-01).
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preloadFile).href, runnerFile], {
+    env: envWithoutOrca({
+      TEST_DIR: s.dir,
+      TEST_CODEX_PATH: codex,
+      TEST_ARGS_FILE: argsFile,
+      TEST_REPO_ROOT: repoRoot,
+      TEST_NOW: String(NOW),
+    }),
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let pullsBeforeStop = 0;
-  try {
-    assert.equal(server.on, true, 'set-up: the scratch path is inside ChatGPT.app/Contents/');
-    await clock.finish(client.initialize(), 'initialize', 200);
-    await clock.until(() => server.mailroom.state === 'active', 'mailroom active');
-    await clock.until(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, 'the waker to spawn the fake codex');
-    // Wait for the real shell script without ticking mock clock past codexQueue's timeout (2027-01-01).
-    await waitForFile(argsFile, s.dir, s);
-    const args = fs.readFileSync(argsFile, 'utf8').split('\n').slice(0, -1);
-    assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'chat-kq', '--message']);
-    const message = args.slice(4).join('\n');
-    assert.ok(message.startsWith(unreadLine(1, 'kq')), message);
-    assert.ok(!message.includes('the secret body'), 'no notice text');
-    // Let the mailroom's startup directory publish settle before snapshotting post-stop baseline.
-    await clock.until(() => pubsub.calls.some((c) => c.op === 'publish' && c.topic === 'directory'), 'initial directory publish', 500);
-    pullsBeforeStop = pubsub.calls.length;
-  } finally {
-    client.end();
-    const need = pulls();
-    if (need > 0) await clock.advance(need);
-    await clock.runDue();
-    await server.closed;
-  }
-  await clock.runDue();
-  assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');
-  await watch(clock, 100, (passed) => {
-    assert.equal(pubsub.calls.length, pullsBeforeStop, `no late pull ${passed} ms after close`);
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const stdoutClosed = new Promise((resolve) => child.stdout.once('close', resolve));
+  const stderrClosed = new Promise((resolve) => child.stderr.once('close', resolve));
+  const done = Promise.all([exited, stdoutClosed, stderrClosed]).then(([exit]) => exit);
+  s.onCleanup(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await done;
   });
+  const { code, signal } = await done;
+  assert.equal(signal, null, `default queue child exited on signal ${signal}\nstderr: ${stderr}`);
+  assert.equal(code, 0, `default queue child exited with code ${code}\nstderr: ${stderr}`);
+  assert.equal(fs.existsSync(argsFile), true, 'fake codex wrote its args file');
 });
 
 // codexQueue runs only the bundled Codex
@@ -534,6 +704,8 @@ test('with the app executable as parent the default queue launches nothing, and 
     home: b.home, env: {}, parentExecutable: app, input, output, pubsub, tokens: TOKENS, certs,
     wakeEveryMs: 20, log: (...a) => logged.push(a), mailroom: FAST,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(s, server, () => closedCleanly);
   let pullsBeforeStop = 0;
   try {
     assert.equal(server.on, true, 'set-up: the gate accepts the app executable as parent');
@@ -558,6 +730,7 @@ test('with the app executable as parent the default queue launches nothing, and 
   } finally {
     client.end();
     await clock.finish(server.closed, 'closed', Math.max(200, pulls() + 200));
+    closedCleanly = true;
   }
   await clock.runDue();
   assert.equal(pubsub.calls.length, pullsBeforeStop, 'no late pull immediately after close');

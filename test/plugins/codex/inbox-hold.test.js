@@ -54,6 +54,16 @@ const HOLD = 600_000;
 
 const NOW = T0 + 5 * MINUTE;
 
+// Release and close a server's mailroom lease/store on failed shutdown before
+// scratch removes the temp directory; clean closes are left untouched (2027-01-01).
+function closeServerOnFailure(s, server, isClosedCleanly) {
+  s.onCleanup(() => {
+    if (isClosedCleanly()) return;
+    try { server.mailroom?.lease?.release?.(); } catch {}
+    try { server.mailroom?.lease?.store?.close?.(); } catch {}
+  });
+}
+
 // A Codex home, its store seeded under the test's lease, chat-1 holding
 // kq/home and a wake already queued for it (notice 1: hold present).
 async function heldWorld(t, prefix) {
@@ -148,6 +158,8 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
     },
     onCall: seen.onCall,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(w.s, server, () => closedCleanly);
   let wakeBeforeStop = 0;
   let pullsBeforeStop = 0;
   try {
@@ -161,6 +173,7 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
   } finally {
     w.client.end();
     await w.clock.finish(server.closed, 'the server to close', Math.max(200, w.pulls() + 200));
+    closedCleanly = true;
   }
   await w.clock.runDue();
   assert.equal(w.q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
@@ -180,6 +193,8 @@ test('startCodexToolServer: an inbox call ends the hold present at its read; a n
     queue: serverQueue.queue, wakeEveryMs: 20, log: () => {}, mailroom: QUIET,
     onCall: seen.onCall,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(w.s, server, () => closedCleanly);
   let wakeBeforeStop = 0;
   let serverWakeBeforeStop = 0;
   let pullsBeforeStop = 0;
@@ -199,6 +214,7 @@ test('startCodexToolServer: an inbox call ends the hold present at its read; a n
   } finally {
     w.client.end();
     await w.clock.finish(server.closed, 'the server to close', Math.max(200, w.pulls() + 200));
+    closedCleanly = true;
   }
   await w.clock.runDue();
   assert.equal(w.q.calls.length, wakeBeforeStop, 'no late wake immediately after close');

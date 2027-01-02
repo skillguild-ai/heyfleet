@@ -34,6 +34,16 @@ import { APP_CODEX, FAST, FAST_LONG_LEASE, TOKENS, makeHome, codexStore, setIden
 
 const NOW = T0 + 5 * MINUTE;
 
+// Release and close a server's mailroom lease/store on failed shutdown before
+// scratch removes the temp directory; clean closes are left untouched (2027-01-01).
+function closeServerOnFailure(s, server, isClosedCleanly) {
+  s.onCleanup(() => {
+    if (isClosedCleanly()) return;
+    try { server.mailroom?.lease?.release?.(); } catch {}
+    try { server.mailroom?.lease?.store?.close?.(); } catch {}
+  });
+}
+
 // Another connection to the store file, and a Lease on it that takes the lease
 // from a live holder (takeoverMs 0) and keeps it fresh (renewMs 20).
 function intruderOn(s, file) {
@@ -183,6 +193,8 @@ test('a server whose lease was taken over while its pull is outstanding queues n
     home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: slow.client, tokens: TOKENS, certs,
     queue: q.queue, wakeEveryMs: 25, log: (...a) => logged.push(a), mailroom: FAST_LONG_LEASE,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(s, server, () => closedCleanly);
   const { other, intruder } = intruderOn(s, ctx.file);
   let wakeBeforeStop = 0;
   let pullsBeforeStop = 0;
@@ -207,8 +219,8 @@ test('a server whose lease was taken over while its pull is outstanding queues n
     const [ops] = await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now(), seedLease: intruder });
     assert.equal(server.mailroom.state, 'active', 'set-up: stored inside the window');
 
-    // Across 8 waker rounds (25 ms each) while pulls stay held, nothing is queued or attempted.
-    await watch(clock, 200, (passed) => {
+    // Across 36 waker rounds (25 ms each) while pulls stay held, nothing is queued or attempted.
+    await watch(clock, 900, (passed) => {
       assert.equal(server.mailroom.state, 'active', `still active while pull is held at ${passed} ms`);
       assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], `the old server never queued for ops at ${passed} ms`);
       assert.equal(attemptCount(other, { messageId: ops.id, chat: 'chat-ops', channel: 'queue' }), 0, `no queue attempt at ${passed} ms`);
@@ -231,6 +243,7 @@ test('a server whose lease was taken over while its pull is outstanding queues n
     intruder.release();
     client.end();
     await clock.finish(server.closed, 'closed', Math.max(300, pulls() + 200));
+    closedCleanly = true;
   }
   await clock.runDue();
   assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
@@ -267,6 +280,8 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
     home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens: TOKENS, certs,
     queue: q.queue, wakeEveryMs, log: () => {}, mailroom: FAST,
   });
+  let closedCleanly = false;
+  closeServerOnFailure(s, server, () => closedCleanly);
   const { intruder } = intruderOn(s, ctx.file);
   let wakeBeforeStop = 0;
   let pullsBeforeStop = 0;
@@ -303,6 +318,7 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
     intruder.release();
     client.end();
     await clock.finish(server.closed, 'closed', Math.max(300, pulls() + 200));
+    closedCleanly = true;
   }
   await clock.runDue();
   assert.equal(q.calls.length, wakeBeforeStop, 'no late wake immediately after close');
