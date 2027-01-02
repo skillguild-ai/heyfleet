@@ -23,6 +23,15 @@
 // published": neither a card nor a notice carries the harness's chat id.
 // Tickets are issued here with core/chats.js issueTicket, as the plugins'
 // PreToolUse hooks do.
+//
+// Time (2027-01-01): no real time decides a result here. Each test that starts
+// a server puts Date, setTimeout, setInterval and performance.now on a clock
+// that only it moves (fixtures/held-clock.js) before any store, lease or
+// server exists. Every reply and every close is waited for on that clock, up
+// to the time it may take, and one that does not come by then is an assertion.
+// The real command runs in a child process whose timers never fire, so no
+// deadline of its own decides either. The only real time left is the safety
+// limit of each test.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
@@ -31,13 +40,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { TOOL_DEFINITIONS, startToolServer } from '../../core/tool-server.js';
 import { loadOrCreateIdentity } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { getCard, cardKeys } from '../../core/directory.js';
 import { keptHellos, idText } from '../../core/friends.js';
 import { friendCode } from '../../core/friend-code.js';
-import { scratch, repoRoot, waitFor, sleep } from './helpers/procs.js';
+import { scratch, repoRoot } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
@@ -46,8 +56,10 @@ import { open as openSealed } from '../../core/seal.js';
 import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
 import { runOutbox } from '../../core/outbox.js';
-import { A, B, DAY, HOUR, ACCOUNT_A, hex, notice, fakePubSub } from './helpers/messages.js';
+import { A, B, NOW, DAY, HOUR, ACCOUNT_A, hex, notice, fakePubSub } from './helpers/messages.js';
 import { befriendOn } from './helpers/peers.js';
+import { heldClock } from './fixtures/held-clock.js';
+import { pullsOut, watch } from './fixtures/held-watch.js';
 
 const chats = () => import('../../core/chats.js');
 
@@ -72,14 +84,34 @@ const TOKENS = {
 // panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
 const NAMES = ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami'];
 
-function within(promise, ms, what) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-    }),
-  ]);
+// How long the fake Google holds an empty pull, on the test's clock.
+const EMPTY_WAIT_MS = 20;
+// A send waits for its result by looking again this often (core/outbox.js
+// waitForResult, with the pollMs of core/tools.js), so a reply that needs the
+// mailroom comes that much later on the test's clock.
+const SEND_POLL_MS = 50;
+
+// An MCP client whose replies are waited for on the test's clock. A reply
+// needs none of it, unless the caller says how much, and one that has not come
+// by then is an assertion.
+function onClock(clock, client) {
+  const wait = (promise, what, ms = 0) => clock.finish(promise, what, ms);
+  return {
+    initialize: () => wait(client.initialize(), 'initialize'),
+    request: (method, params) => wait(client.request(method, params), method),
+    call: (name, args, ms) => wait(client.call(name, args), `the answer to ${name}`, ms),
+    text: (name, args, ms) => wait(client.text(name, args), `the answer to ${name}`, ms),
+    end: () => client.end(),
+    checkOnlyJsonLines: () => client.checkOnlyJsonLines(),
+  };
+}
+
+// Ends the server's input and waits for its close on the test's clock. The
+// close waits for the pulls that are out, so it may take `ms` of the clock and
+// no more: a later close, and one that never ends, is an assertion.
+function close(clock, server, client, what = 'closed', ms = 0) {
+  client.end();
+  return clock.finish(server.closed, what, ms);
 }
 
 // A home folder with one identity set up for `harness`, as setup leaves it.
@@ -121,12 +153,13 @@ test('notSetUpText gives one sentence starting with "not set up:", naming the ap
 
 test('not set up: five tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const google = fakeGoogle();
   const pubsub = google.client('server');
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
   const server = await startToolServer({ harness: 'claude-code', home, input, output, pubsub, tokens: TOKENS, certs, mailroom: FAST });
   try {
     assert.equal(server.mailroom, null);
@@ -178,20 +211,20 @@ test('not set up: five tools listed, every call answers "not set up", nothing cr
     assert.deepEqual(fs.readdirSync(home), [], 'nothing created in the home folder');
     assert.equal(pubsub.calls.length, 0, 'no Google call');
   } finally {
-    client.end();
-    await within(server.closed, 5000, 'closed');
+    await close(clock, server, client);
   }
   assert.deepEqual(client.checkOnlyJsonLines(), []);
 });
 
 test('not set up when config.json is missing: no mailroom, and nothing written', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const dir = path.join(home, '.heyfleet', 'codex');
   loadOrCreateIdentity(dir);
   const before = fs.readdirSync(dir).sort();
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
   const server = await startToolServer({ harness: 'codex', home, input, output, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: FAST });
   try {
     assert.equal(server.mailroom, null);
@@ -199,13 +232,13 @@ test('not set up when config.json is missing: no mailroom, and nothing written',
     assertNotSetUpResult(result, 'codex', 'missing config.json');
     assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
   } finally {
-    client.end();
-    await within(server.closed, 5000, 'closed');
+    await close(clock, server, client);
   }
 });
 
 test('not set up when identity.json is missing on first install: answers notSetUpText (not damaged-identity diagnostic), no mailroom, nothing written', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const dir = path.join(home, '.heyfleet', 'codex');
   fs.mkdirSync(dir, { recursive: true });
@@ -215,7 +248,7 @@ test('not set up when identity.json is missing on first install: answers notSetU
   );
   const before = fs.readdirSync(dir).sort();
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
   const server = await startToolServer({ harness: 'codex', home, input, output, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: FAST });
   try {
     assert.equal(server.mailroom, null);
@@ -224,8 +257,7 @@ test('not set up when identity.json is missing on first install: answers notSetU
     assert.ok(!result.content[0].text.includes('identity.json'), result.content[0].text);
     assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
   } finally {
-    client.end();
-    await within(server.closed, 5000, 'closed');
+    await close(clock, server, client);
   }
 });
 
@@ -233,11 +265,12 @@ test('not set up when identity.json is missing on first install: answers notSetU
 
 test('Claude Code to Codex through the tools: whoami, add both ways, send, and the exact text in inbox', { timeout: 90_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const clock = heldClock(t, NOW);
   const SESSION_A = '7d3c1e0a-5b2f-4e19-8c6d-0000000000a1';
   const SESSION_B = '019b2e3a-thread-b';
   const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
   const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
   for (const x of [a, b]) {
     google.addSubscription(`inbox-${x.id}`);
     google.addSubscription(`dir-${x.id}`);
@@ -250,28 +283,39 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
   s.onCleanup(() => checkB.close());
 
   const ends = [];
+  const pubsubs = [];
   const start = async (who) => {
     const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: 20_000 });
+    const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
     const errors = [];
+    const pubsub = google.client(who.harness);
+    const out = pullsOut(pubsub, EMPTY_WAIT_MS);
+    pubsubs.push(pubsub);
     const server = await startToolServer({
       harness: who.harness,
       home: who.home,
       input,
       output,
-      pubsub: google.client(who.harness),
+      pubsub,
       tokens: TOKENS,
       certs,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
     });
     ends.push(async () => {
+      // The lease is given up as soon as the input ends; the close then waits
+      // for the pulls that are out, and no longer.
+      const left = out();
       client.end();
-      await within(server.closed, 10_000, `${who.harness} closed`);
+      await clock.runDue();
+      const check = who === a ? checkA : checkB;
+      assert.equal(check.db.prepare('SELECT holder FROM lease WHERE one = 1').get().holder, null, `${who.harness}: the lease is released at once`);
+      await clock.finish(server.closed, `${who.harness} closed`, left);
     });
     await client.initialize();
     return { client, server, errors };
   };
 
+  let failure = null;
   try {
     const A = await start(a);
     const B = await start(b);
@@ -285,35 +329,34 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.ok(setB.includes(`${b.address}/kq/home`) && setB.includes(b.code), setB);
 
     // Each mailroom publishes its card; each reads the other's from the directory.
-    await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 30_000, what: "B's card on A" });
-    await waitFor(() => getCard(checkB, { code: a.code }) !== null, { timeoutMs: 30_000, what: "A's card on B" });
+    await clock.until(() => getCard(checkA, { code: b.code }) !== null, "B's card on A", 30_000);
+    await clock.until(() => getCard(checkB, { code: a.code }) !== null, "A's card on B", 30_000);
 
     // The tool server gave the mailroom config.json's project: the card record names it.
-    await waitFor(() => checkA.getState('card-published') !== null, { timeoutMs: 10_000, what: "A's card record" });
+    await clock.until(() => checkA.getState('card-published') !== null, "A's card record", 10_000);
     assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code, takes: 'long,jobs', version: VERSION });
 
     // Exact whole text for `friends add` with status `added`.
     assert.equal(
-      await A.client.text('friends', { action: 'add', code: b.code }),
+      await A.client.text('friends', { action: 'add', code: b.code }, SEND_POLL_MS),
       `added ${b.address}; their card names account ${b.account}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
     );
     // A's hello reaches B first, so B's add makes them friends at once.
-    await waitFor(() => keptHellos(checkB, a.identity.id).length === 1, { timeoutMs: 30_000, what: "A's hello kept on B" });
+    await clock.until(() => keptHellos(checkB, a.identity.id).length === 1, "A's hello kept on B", 30_000);
     assert.equal(
-      await B.client.text('friends', { action: 'add', code: a.code }),
+      await B.client.text('friends', { action: 'add', code: a.code }, SEND_POLL_MS),
       `friends with ${a.address} now; their card names account ${a.account}`,
     );
     // B's accept reaches A.
     const friendLine = `${b.address} — friend — ${b.code} — account ${b.account} — jobs: ask`;
-    await waitFor(async () => (await A.client.text('friends', { action: 'list' })) === friendLine, {
-      timeoutMs: 30_000,
-      intervalMs: 100,
-      what: 'A to list B as a friend',
-    });
+    for (let waited = 0; (await A.client.text('friends', { action: 'list' })) !== friendLine; waited += 100) {
+      assert.ok(waited < 30_000, "A to list B as a friend: not within 30000 ms of the test's clock");
+      await clock.advance(100);
+    }
     assert.equal(await B.client.text('friends', {}), `${a.address} — friend — ${a.code} — account ${a.account} — jobs: ask`);
 
     const sendTicket = await ticket(checkA, SESSION_A);
-    const sent = await A.client.call('send', { to: `${b.address}/kq`, body: 'tests pass, see PR #4', chat_ticket: sendTicket });
+    const sent = await A.client.call('send', { to: `${b.address}/kq`, body: 'tests pass, see PR #4', chat_ticket: sendTicket }, SEND_POLL_MS);
     assert.equal(sent.isError, false);
     const match = new RegExp(`^published; Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn\\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\\.\\nreceiver version: Heyfleet ${VERSION.replaceAll('.', '\\.')} \\(unverified, as far as Heyfleet knows\\)\\nid: ([0-9a-f]{32})$`).exec(sent.content[0].text);
     assert.ok(match, `published text: ${sent.content[0].text}`);
@@ -325,11 +368,11 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.deepEqual(notices[0].message.attributes, { v: '1', k: 'notice', to: b.id, heyfleet: VERSION });
 
     // The notice is stored on B; the chat holding kq/home reads it with its ticket.
-    await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1, {
-      timeoutMs: 30_000,
-      intervalMs: 100,
-      what: 'the notice stored on B',
-    });
+    await clock.until(
+      () => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1,
+      'the notice stored on B',
+      30_000,
+    );
     const text = await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) });
     // spec "Default reply-to": the reply-to is the sending chat's own bot and chat.
     assert.equal(
@@ -341,13 +384,13 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.ok(!(await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).includes('tests pass'), 'read once');
 
     // spec "For information": the same road with fyi, and the line in the receiver's inbox.
-    const info = await A.client.text('send', { to: `${b.address}/kq`, body: 'merged, all done', fyi: true, chat_ticket: await ticket(checkA, SESSION_A) });
+    const info = await A.client.text('send', { to: `${b.address}/kq`, body: 'merged, all done', fyi: true, chat_ticket: await ticket(checkA, SESSION_A) }, SEND_POLL_MS);
     assert.match(info, /^published; /);
-    await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 2, {
-      timeoutMs: 30_000,
-      intervalMs: 100,
-      what: 'the notice for information stored on B',
-    });
+    await clock.until(
+      () => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 2,
+      'the notice for information stored on B',
+      30_000,
+    );
     const infoLines = (await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).split('\n');
     assert.deepEqual(infoLines.slice(1), [FYI, WRAP, LAST, 'merged, all done', CLOSE]);
     assert.match(infoLines[0], /^\[heyfleet notice — for information, id [0-9a-f]{32}, from /);
@@ -373,23 +416,53 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     for (const bytes of seen) {
       for (const secret of secrets) assert.ok(!bytes.includes(Buffer.from(secret)), 'a published message or an outbox row carries a chat id or ticket');
     }
-  } finally {
-    for (const end of ends) await end().catch(() => {});
+  } catch (error) {
+    failure = error;
   }
+  for (const end of ends) {
+    try {
+      await end();
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
   // Input ended: each mailroom stopped and released its lease.
   for (const check of [checkA, checkB]) {
     const lease = check.db.prepare('SELECT holder, heartbeat FROM lease WHERE one = 1').get();
     assert.equal(lease.holder, null, 'the lease was released');
   }
+  // And neither calls Google again.
+  const calls = pubsubs.map((p) => p.calls.length);
+  await watch(clock, 2 * FAST.takeoverMs, (ms) => {
+    assert.deepEqual(pubsubs.map((p) => p.calls.length), calls, `${ms} ms after the closes: no Google call`);
+  });
 });
 
 // ------------------------------------------------------------ the real command
+
+// The exit code of a program that ran out of things to do and did not end
+// itself.
+const LEFT_WAITING = 42;
+// Preloaded into the real command. Its timers, the one that ends it 5 s after
+// its input among them, run on a clock that nothing moves. The command ends
+// itself with process.exit once its server has closed; when it does not, and
+// nothing is left for it to run, the exit code says so, at once (2027-01-01).
+const HELD_PROGRAM = `
+import { syncBuiltinESMExports } from 'node:module';
+import { mock } from 'node:test';
+mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+syncBuiltinESMExports();
+process.on('beforeExit', () => { process.exitCode = ${LEFT_WAITING}; });
+`;
 
 test('node core/tool-server.js with no setup answers initialize and tools/list over stdio, and exits 0 when stdin closes', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
-  const child = spawn(process.execPath, ['core/tool-server.js', '--harness', 'claude-code', '--home', home], {
+  const preload = path.join(s.dir, 'held-program.mjs');
+  fs.writeFileSync(preload, HELD_PROGRAM);
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, 'core/tool-server.js', '--harness', 'claude-code', '--home', home], {
     cwd: repoRoot,
     env: { ...process.env, HOME: home, USERPROFILE: home },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -397,28 +470,31 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  // 'close' comes once the process has ended and all it wrote has arrived.
+  const ended = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
+    await ended;
   });
-  const client = mcpClient(child.stdin, child.stdout, { timeoutMs: 10_000 });
+  // No timer in the client: a reply is an event, and an output that ends
+  // without it is an assertion.
+  const client = mcpClient(child.stdin, child.stdout, { timeoutMs: null });
+  const reply = (promise) => promise.catch((error) => assert.fail(`${error.message}\nstderr: ${stderr}`));
   try {
-    const init = await client.initialize();
+    const init = await reply(client.initialize());
     assert.deepEqual(init.result.serverInfo, { name: 'heyfleet', version: VERSION });
-    const list = (await client.request('tools/list')).result.tools;
+    const list = (await reply(client.request('tools/list'))).result.tools;
     assert.deepEqual(list.map((x) => x.name).sort(), NAMES);
-    const result = await client.call('whoami', {});
+    const result = await reply(client.call('whoami', {}));
     assertNotSetUpResult(result, 'claude-code', 'cli tool-server whoami');
   } catch (error) {
     error.message += `\nstderr: ${stderr}`;
     throw error;
   }
   child.stdin.end();
-  const { code, signal } = await within(exited, 10_000, 'the process to exit');
+  const { code, signal } = await ended;
   assert.equal(signal, null);
-  assert.equal(code, 0, `exit code; stderr: ${stderr}`);
-  await sleep(20);
+  assert.equal(code, 0, `exit code (${LEFT_WAITING}: left waiting after its input ended); stderr: ${stderr}`);
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on stdout');
   assert.deepEqual(fs.readdirSync(home), [], 'nothing created');
 });
@@ -429,10 +505,11 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
 // the code author's; what they say is checked.
 test('the send tool says that every notice wakes its receiver, that this is a turn there, and when to set fyi; it offers no wake', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
+  const client = onClock(clock, mcpClient(input, output, { timeoutMs: null }));
   const server = await startToolServer({ harness: 'claude-code', home, input, output, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: FAST });
   try {
     const send = (await client.request('tools/list')).result.tools.find((x) => x.name === 'send');
@@ -445,8 +522,7 @@ test('the send tool says that every notice wakes its receiver, that this is a tu
     assert.match(fyi.description, /\bnothing\b|\bno\s+(?:answer|reply)\b/i, `when to set it, that nothing is expected back: ${fyi.description}`);
     assert.doesNotMatch(text, /`wake`|\bwake:|\bwake (?:on|off|true|false)\b|\bnext prompt\b/i, text);
   } finally {
-    client.end();
-    await within(server.closed, 5000, 'closed');
+    await close(clock, server, client);
   }
 });
 
@@ -466,9 +542,11 @@ const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, po
 
 // A home set up with identity A (so notices built by helpers/messages.js are
 // sealed for it), B a friend, and the test's own connection and lease on its
-// store. `config` is merged into config.json.
+// store. `config` is merged into config.json. The clock is held from before
+// the lease, whose renewal is a timer.
 function homeA(t, { harness = 'codex', config = {} } = {}) {
   const s = scratch(t, 'issue43-srv-');
+  const clock = heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const dir = path.join(home, '.heyfleet', harness);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -485,7 +563,7 @@ function homeA(t, { harness = 'codex', config = {} } = {}) {
   const lease = new Lease(store, { holder: 'test', takeoverMs: 600_000, renewMs: 60_000 });
   assert.equal(lease.tryAcquire(), true, 'set-up: the test holds the lease');
   s.onCleanup(() => lease.release());
-  return { s, home, dir, harness, store, lease, address: `owner/mac-a/${harness}` };
+  return { s, clock, home, dir, harness, store, lease, address: `owner/mac-a/${harness}` };
 }
 
 // Stores notices from B on the home's store (the real receive path).
@@ -505,7 +583,8 @@ async function seedNotices(h, list) {
 
 async function serve(t, h, { onCall } = {}) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 15_000 });
+  const raw = mcpClient(input, output, { timeoutMs: null });
+  const client = onClock(h.clock, raw);
   const server = await startToolServer({
     harness: h.harness,
     home: h.home,
@@ -517,12 +596,11 @@ async function serve(t, h, { onCall } = {}) {
     mailroom: QUIET,
     ...(onCall ? { onCall } : {}),
   });
-  t.after(async () => {
-    client.end();
-    await within(server.closed, 5000, 'closed');
-  });
+  // Closed at the end while the clock is still held, and before the store and
+  // the lease of the test go: h.s cleans up last first.
+  h.s.onCleanup(() => close(h.clock, server, client));
   await client.initialize();
-  return { client, server };
+  return { client, server, raw };
 }
 
 const S1 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s1';
@@ -681,13 +759,15 @@ for (const [what, change] of [['removed', { fallback: undefined }], ['emptied', 
 // wake is answered as one without it.
 test('over MCP, send with wake true or false works as if it was not there, also beside fyi', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
-  const { client } = await serve(t, h);
+  const { raw } = await serve(t, h);
+  const pending = h.store.db.prepare(`SELECT count(*) AS n FROM outbox WHERE status = 'pending'`);
   // The test's own lease carries the row out, as a mailroom would.
   const sent = async (over) => {
     const args = { from: 'kq', reply_to: `${h.address}/kq/home`, to: 'owner/mac-b/codex/kq', body: 'hi', ...over };
-    const answer = client.call('send', args);
-    await waitFor(async () => (await runOutbox(h.lease, (row) => ({ status: 'published', messageId: row.payload.messageId }))) === 1, { what: 'the row of the send' });
-    const { isError, content } = await answer;
+    const answer = raw.call('send', args);
+    await h.clock.until(() => pending.get().n === 1, 'the row of the send', SEND_POLL_MS);
+    assert.equal(await runOutbox(h.lease, (row) => ({ status: 'published', messageId: row.payload.messageId })), 1, 'the row of the send');
+    const { isError, content } = await h.clock.finish(answer, 'the answer of the send', SEND_POLL_MS);
     const row = h.store.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq DESC LIMIT 1`).get();
     const { messageId, created, expires, ...payload } = JSON.parse(row.payload);
     return { isError, text: content[0].text.replaceAll(messageId, '<id>'), payload };

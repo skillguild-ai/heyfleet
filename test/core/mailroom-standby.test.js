@@ -17,18 +17,18 @@
 // Time (2026-12-29): no real time decides a result here. Until then these
 // tests slept and polled on the real clock, and one failed on a busy machine:
 // during a real wait of twice takeoverMs the holder's renewals came late and
-// the second runner took the lease. Now each test puts Date, setTimeout and
-// setInterval on a clock of its own (Node's mock timers) before any runner
-// starts, and moves it one millisecond at a time. After each millisecond the
-// event loop gets a few real turns, so that what a timer started has run
-// before the next look; a turn is not time. This rests on the timing
+// the second runner took the lease. Now each test puts Date, setTimeout,
+// setInterval and performance.now on a clock of its own (Node's mock timers)
+// before any runner starts, and moves it one millisecond at a time. After each
+// millisecond the event loop gets a few real turns, so that what a timer
+// started has run before the next look; a turn is not time. This rests on the timing
 // interface of the runner and its lease: the waits and clocks of theirs that
 // decide what these tests look at (the standby rounds, the holder's looks at
 // standby(), the lease's heartbeat and renewals, and the pauses between
 // pulls) are Node's setTimeout, setInterval, Date or the setTimeout of
-// node:timers/promises, looked up when the wait starts. One clock of the
-// runner is not among them: performance.now() decides when a pending outbox
-// row is tried again, and no row is pending in these tests. So:
+// node:timers/promises, looked up when the wait starts. performance.now(),
+// which decides when a pending outbox row is tried again, reads the same clock
+// (since 2027-01-01; no row is pending in these tests). So:
 // - a standby asks standby(), or tries the lease, once when it starts and
 //   then once every acquireEveryMs;
 // - a holder that was given standby asks it every acquireEveryMs, the first
@@ -43,13 +43,18 @@
 //   acquireEveryMs" is exact here: at most acquireEveryMs + emptyWaitMs.
 // Each "this happens" is "after the clock moved by X it has happened", and
 // each "this does not happen" is checked at every millisecond of a span, next
-// to something that did happen in that span. The only real time left is the
+// to something that did happen in that span. At the end of a test every runner
+// and server is stopped when none of its pulls is out, so that the stop has
+// nothing to wait for and must end with the clock standing still; after it, a
+// span is watched for a late call (2027-01-01). The only real time left is the
 // safety limit of each test, and a run that it stops has no result.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { startMailroom } from '../../core/mailroom.js';
 import { startToolServer, STORE_FILE } from '../../core/tool-server.js';
 import { openStore } from '../../core/store.js';
@@ -59,6 +64,7 @@ import { idText } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 import { makeHome } from '../plugins/codex/helpers.js';
+import { pullsOut } from './fixtures/held-watch.js';
 
 const INBOX = `inbox-${idText(A.id)}`;
 const DIR = `dir-${idText(A.id)}`;
@@ -72,9 +78,12 @@ const PULL_EVERY_MS = EMPTY_WAIT_MS + FAST.minEmptyGapMs;
 const YIELD_MS = FAST.acquireEveryMs + EMPTY_WAIT_MS;
 // Where each test's clock starts; the tests read it as milliseconds since then.
 const START = NOW;
-// How far the clean-up moves the test's clock at most, until every runner has
-// stopped: a safety limit, far above the emptyWaitMs that a stop needs.
+// How far the end of a test moves the clock at most to reach a moment with no
+// pull out: a limit far above the emptyWaitMs that a pull needs.
 const STOP_LIMIT_MS = 1000;
+// How long a stopped runner is watched for a call: above every pause that one
+// of these runners has between two calls.
+const AFTER_STOP_MS = 2 * FAST.takeoverMs;
 const T = { timeout: 30_000 };
 const TOKENS = {
   async idToken() {
@@ -90,10 +99,17 @@ const realSetImmediate = setImmediate;
 const turn = () => new Promise((resolve) => realSetImmediate(resolve));
 const TURNS = 4;
 
-// Puts Date, setTimeout and setInterval of this process on a clock that only
-// the test moves (put back when the test ends). Call it before a runner starts.
+// Puts Date, setTimeout, setInterval and performance.now of this process on a
+// clock that only the test moves (put back when the test ends). Call it before
+// a runner starts.
 function ownClock(t) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: START });
+  syncBuiltinESMExports(); // the named imports from node:timers/promises too
+  t.mock.method(performance, 'now', () => Date.now());
+  t.after(() => {
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
   const clock = {
     passed: 0, // milliseconds the test has moved the clock
     // Lets what is already due run, without moving the clock.
@@ -138,7 +154,9 @@ function assertHolds(store, holder, generation, when) {
 
 // A scratch store, a fake Google and a mailroom maker; every mailroom made is
 // stopped at the end, pass or fail. A stop waits for a pull in flight, which
-// ends on the test's clock, so the clock moves on until all have stopped.
+// ends on the test's clock: the clock first moves to a moment with no pull out,
+// and then every stop must end with no time passing. A stop that is late, or
+// never ends, is an assertion, and so is a call after it.
 async function withRooms(t, clock, fn) {
   const s = scratch(t, 'issue121-standby-');
   const file = path.join(s.dir, 'store.db');
@@ -154,6 +172,7 @@ async function withRooms(t, clock, fn) {
     const roomStore = openStore(file);
     s.onCleanup(() => roomStore.close());
     const pubsub = google.client(label);
+    const out = pullsOut(pubsub, EMPTY_WAIT_MS);
     const works = []; // when onWorks was told, on the test's clock
     const m = startMailroom({
       store: roomStore,
@@ -173,18 +192,35 @@ async function withRooms(t, clock, fn) {
       onWorks: () => works.push(clock.passed),
       ...rest,
     });
-    const room = { m, pubsub, works, store: roomStore };
+    const room = { m, pubsub, out, works, store: roomStore };
     rooms.push(room);
     return room;
   };
+  let failure = null;
   try {
     await fn({ s, file, store, google, make });
-  } finally {
-    let running = rooms.length;
-    const ended = () => { running -= 1; };
-    for (const r of rooms) Promise.resolve().then(() => r.m.stop()).then(ended, ended);
-    await clock.until(() => running === 0, STOP_LIMIT_MS);
+  } catch (error) {
+    failure = error;
   }
+  await clock.until(() => rooms.every((r) => r.out() === 0), STOP_LIMIT_MS);
+  let running = rooms.length;
+  const errors = [];
+  const ended = () => { running -= 1; };
+  for (const r of rooms) {
+    Promise.resolve().then(() => r.m.stop()).then(ended, (error) => {
+      errors.push(error);
+      ended();
+    });
+  }
+  await clock.settle();
+  if (failure) throw failure;
+  assert.equal(running, 0, 'every runner has stopped, with no pull out and the clock standing still');
+  assert.deepEqual(errors, [], 'every stop ends without an error');
+  const calls = rooms.map((r) => r.pubsub.calls.length);
+  await clock.advance(AFTER_STOP_MS, (ms) => {
+    assert.deepEqual(rooms.map((r) => r.pubsub.calls.length), calls, `${ms} ms after the stop: no stopped runner calls Google`);
+    assert.equal(holderOf(store), null, `${ms} ms after the stop: the lease stays free`);
+  });
 }
 
 test('while standby() is true the runner does not take a free lease, never pulls, and calls onWorks; once false it takes the lease', T, async (t) => {
@@ -364,6 +400,7 @@ test('core/tool-server.js passes mailroom.standby on as () => standby(store) wit
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
   const pubsub = google.client('tool-server');
+  const out = pullsOut(pubsub, EMPTY_WAIT_MS);
   let wait = true;
   const given = [];
   const { input, output } = mcpStreams();
@@ -385,8 +422,10 @@ test('core/tool-server.js passes mailroom.standby on as () => standby(store) wit
   };
   let failure = null;
   try {
-    await client.initialize();
-    await clock.settle();
+    let initialized = false;
+    const answered = () => { initialized = true; };
+    client.initialize().then(answered, () => {});
+    assert.ok(await clock.until(() => initialized, 0), 'initialize is answered with the clock standing still');
     assert.ok(given.length > 0, 'standby is asked when the tool server starts, before the clock has moved');
     withItsStore();
     await clock.advance(span, (ms) => {
@@ -407,16 +446,22 @@ test('core/tool-server.js passes mailroom.standby on as () => standby(store) wit
     failure = error;
   }
   // The tool server closes when its input ends; its mailroom's stop waits for
-  // a pull in flight, which ends on the test's clock.
+  // a pull in flight, so the input ends at a moment with no pull out, and the
+  // close must then end with the clock standing still.
+  await clock.until(() => out() === 0, STOP_LIMIT_MS);
   client.end();
   let settled = false;
   const end = () => { settled = true; };
   server.closed.then(end, end);
-  await clock.until(() => settled, STOP_LIMIT_MS);
+  await clock.settle();
   if (failure) throw failure;
-  assert.ok(settled, `the tool server's close ends after its input ended, within ${STOP_LIMIT_MS} ms of the test's clock`);
+  assert.ok(settled, "the tool server's close ends after its input ended, with no pull out and the clock standing still");
   // It has ended, so this waits for nothing; a close that failed rejects (2026-12-30).
   await assert.doesNotReject(server.closed, 'the tool server closes without an error');
+  const pulls = pubsub.pulls;
+  await clock.advance(AFTER_STOP_MS, (ms) => {
+    assert.equal(pubsub.pulls, pulls, `${ms} ms after the close: no pull`);
+  });
 });
 
 // Added 2026-12-29. The tests above can tell "the loops stopped" from "nothing
