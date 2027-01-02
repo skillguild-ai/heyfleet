@@ -26,6 +26,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setChat } from '../../../core/chats.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { T0, HOUR, MINUTE } from '../../core/helpers/messages.js';
@@ -497,8 +498,31 @@ test('bin/panel.js answerRequest: change open passes to panelChange with the def
   noHomeKey(seam.calls);
 });
 
+// Every SQLite handle used from here to the end of test t (2027-01-02).
+function sqliteInUse(t) {
+  const used = new Set();
+  for (const name of ['exec', 'prepare']) {
+    const real = DatabaseSync.prototype[name];
+    t.mock.method(DatabaseSync.prototype, name, function (...args) {
+      used.add(this);
+      return real.apply(this, args);
+    });
+  }
+  return used;
+}
+
 test('bin/panel.js answerRequest: state with the default switch gives the held rows press true and the rows that no chat holds press false', T, async (t) => {
-  const { seam, home } = await world(t);
+  // The panel reads Date.now: held inside the hour for which the waiting
+  // notice of the world lives (2027-01-02).
+  t.mock.timers.enable({ apis: ['Date'], now: CLOCK() });
+  const { s, seam, home } = await world(t);
+  // Only a failed run closes what the code under test left open, before the
+  // folder goes: on a passing run a missing close stays visible (2027-01-02).
+  const used = sqliteInUse(t);
+  let passed = false;
+  s.onCleanup(() => {
+    if (!passed) for (const db of used) if (db.isOpen) db.close();
+  });
   const { answerRequest } = await loadBin();
   const out = await answerRequest({ op: 'state' }, { home, orca: seam.orca });
   assert.equal(out.setup, true);
@@ -511,6 +535,7 @@ test('bin/panel.js answerRequest: state with the default switch gives the held r
   assert.equal(pressOf('main', 'home'), false, 'main/home, held by no chat');
   assert.equal(pressOf('qa', 'review'), false, 'qa/review, held by no chat');
   assert.deepEqual(seam.opens, [], 'drawing the state opens no chat');
+  passed = true;
 });
 
 // ------------------------------------------------------------ Orca's id shape (review of 2026-12-26)

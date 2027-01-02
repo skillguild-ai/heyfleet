@@ -24,7 +24,8 @@ import { wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
 import { startOrcaToolServer } from '../../../plugins/orca/bin/server.js';
 import { localTime } from '../../../core/sent.js';
 import { receiveBatch } from '../../../core/receive.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { A, B, T0, SECOND, MINUTE, DAY, ADDRESS, ACCOUNT_B, REPLY_TO, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
 import { jobFrom } from '../../core/helpers/ends.js';
@@ -41,13 +42,15 @@ const BODY = 'run the tests and send me the result';
 const jobFirst = (id, created) =>
   `[heyfleet notice — job ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 
-function world(t) {
+function world(t, { heldAt } = {}) {
   const s = scratch(t, 'orca-choice-');
+  // Held before the lease is made, which takes Date.now as it is then (2027-01-02).
+  const held = heldAt === undefined ? null : heldClock(t, heldAt);
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
   holdHome(ctx.store, 'kq');
   const bots = new Map([['kq', { name: 'kq', id: KQ_ID, path: path.join(s.dir, 'bots', 'kq') }]]);
   const mails = [];
-  const w = { s, ctx, store: ctx.store, bots, mails };
+  const w = { s, held, ctx, store: ctx.store, bots, mails };
   w.deliver = async (call) => {
     mails.push(call);
     return { outcome: 'delivered', messageId: `orca-mail-${mails.length}` };
@@ -108,16 +111,26 @@ for (const [what, extra, line] of [
   ['choice false', { choice: false }, JOB_WAITS_TOLD],
 ]) {
   test(`startWaker hands ${what} on to each round`, T, async (t) => {
-    const w = world(t);
+    // The waker reads Date.now and repeats its round on setInterval: the test
+    // holds both, at the time for which the job is seeded (2027-01-02).
+    const w = world(t, { heldAt: NOW });
     await w.arrive();
     const errors = [];
+    let rounds = 0; // every round asks for the bots once
     const running = startWaker({
-      store: w.store, lease: w.ctx.lease, deliver: w.deliver, getBots: async () => w.bots, everyMs: 10, log: () => {},
+      store: w.store, lease: w.ctx.lease, deliver: w.deliver, getBots: async () => { rounds += 1; return w.bots; }, everyMs: 10, log: () => {},
       onError: (e) => errors.push(e), address: OWN, kick: () => {}, ...extra,
     });
-    w.s.onCleanup(() => running.stop());
-    await waitFor(() => w.mails.length === 1, { timeoutMs: 5000, what: 'the mail of the job' });
-    await running.stop();
+    const stop = () => w.held.finish(running.stop(), 'stop()', 5000);
+    w.s.onCleanup(stop);
+    // Waited on the held clock, so that no real time decides: when no round
+    // mails it, the test fails at once by assertion (2027-01-02).
+    await w.held.until(() => w.mails.length === 1, 'the mail of the job', 5000);
+    await w.held.until(() => rounds > 1, 'a round after everyMs');
+    await stop();
+    const atStop = rounds;
+    await w.held.advance(100);
+    assert.equal(rounds, atStop, 'no round after stop()');
     assert.equal(w.mails[0].text.split('\n')[1], line);
     assert.deepEqual(errors, []);
   });
