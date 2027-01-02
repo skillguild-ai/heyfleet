@@ -13,18 +13,17 @@
 // waitForResult. So a lease ages, and a wait ends, when the test says, and a
 // wait is checked as an exact window on that clock, the 10 s default too.
 // The one test with a holder in another process waits for it as a real
-// event, with a safety bound only, and counts time on a clock of its own.
+// event (its reply to one drain, 2027-01-02), with no bound but the test's
+// own, and counts time on a clock of its own.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
 import { enqueue, waitForResult, submit, runOutbox, inCommit } from '../../core/outbox.js';
 import { heldClock } from './fixtures/held-clock.js';
-import { scratch, waitFor } from './helpers/procs.js';
+import { scratch } from './helpers/procs.js';
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const UNKNOWN = '0123456789abcdef0123456789abcdef';
@@ -63,48 +62,6 @@ function stalePair(s) {
   s.onCleanup(() => a.release());
   s.onCleanup(() => b.release());
   return { storeA, storeB, a, b };
-}
-
-// A holder in another process: helpers/worker.js, forked here and not with
-// scratch().worker, whose waits for the child end on real 10 s timers that a
-// run with every timer cut short fires at once. Each wait here is for an event
-// of the child (a message, the reply to a command), through waitFor, whose
-// bound is a safety net only: it counts its looks as well as the monotonic
-// clock. The child is killed when the test ends (2027-01-01).
-function holderProcess(t, cfg) {
-  const proc = fork(fileURLToPath(new URL('./helpers/worker.js', import.meta.url)), [JSON.stringify(cfg)], {
-    execArgv: [],
-    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-  });
-  let stderr = '';
-  proc.stderr.on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => proc.once('exit', resolve));
-  t.after(async () => {
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    await exited;
-  });
-  const messages = [];
-  const replies = new Map();
-  proc.on('message', (m) => {
-    if (m?.rid) replies.set(m.rid, m);
-    else messages.push(m);
-  });
-  const alive = () => {
-    if (proc.exitCode !== null || proc.signalCode !== null) {
-      throw new Error(`the holder process ended (${proc.exitCode ?? proc.signalCode}). stderr: ${stderr}`);
-    }
-  };
-  let rid = 0;
-  return {
-    messages,
-    ready: () => waitFor(() => { alive(); return messages.find((m) => m?.type === 'ready'); }, { timeoutMs: 20_000, what: 'the holder process to start' }),
-    request(cmd, args = {}) {
-      rid += 1;
-      const mine = rid;
-      proc.send({ rid: mine, cmd, ...args });
-      return waitFor(() => { alive(); return replies.get(mine); }, { timeoutMs: 20_000, what: `the reply of the holder process to ${cmd}` });
-    },
-  };
 }
 
 // Moves the test's clock until B has taken the lease over from A.
@@ -322,37 +279,37 @@ test('waitForResult and submit wait 10 s by default', async (t) => {
 
 // docs/design.md outbox bullet: a tool in another process writes to the outbox,
 // the holder handles it and writes back the result; send gets it.
-// The holder is a real process, so the test waits for it as a real event (its
-// result in the store), with a safety bound only. submit counts time on the
-// test's own clock, which stands still during that wait and then moves by the
-// pause that submit asked for. The holder starts only once submit has looked
-// and waits, so submit looks exactly twice (2027-01-01).
+// The holder is a real process (helpers/worker.js through scratch().worker),
+// so the test waits for it as a real event: its reply once it has drained the
+// outbox one time, on the test's command, with no bound but the test's own.
+// submit counts time on the test's own clock, which stands still during that
+// wait and then moves by the pause that submit asked for. The holder drains
+// only once submit has looked and waits, and its reply comes after the result
+// is written, so submit looks exactly twice (2027-01-02).
 test('submit from one process gets the result of the holder in another process', async (t) => {
   const s = scratch(t);
   const store = open(s);
-  const holder = holderProcess(t, { file: store.file, lease: true, holder: 'H', takeoverMs: 5000, renewMs: 1000 });
-  const { startError } = await holder.ready();
-  assert.equal(startError, null, `holder could not start: ${JSON.stringify(startError)}`);
+  const holder = await s.worker({ file: store.file, lease: true, holder: 'H', takeoverMs: 5000, renewMs: 1000 });
+  assert.equal(holder.startError, null, `holder could not start: ${JSON.stringify(holder.startError)}`);
   const got = await holder.request('tryAcquire');
   assert.equal(got.value, true, 'the holder takes the lease');
 
   let now = NOW;
   const pauses = [];
   let loop = null;
-  const resultWritten = store.db.prepare(`SELECT 1 FROM outbox WHERE status = 'done'`);
   const pause = async (ms) => {
     pauses.push(ms);
-    if (!loop) loop = await holder.request('runOutboxLoop', { intervalMs: 30 });
-    await waitFor(() => resultWritten.get(), { timeoutMs: 10_000, what: 'the holder in the other process to write the result' });
+    if (!loop) loop = await holder.request('runOutbox');
     now += ms;
   };
   const timeoutMs = 20_000;
   const out = await submit(store, { kind: 'notice', payload: { text: 'checked' } }, { timeoutMs, pollMs: 20, clock: () => now, sleep: pause });
   assert.ok(out && typeof out === 'object', 'submit returns an object');
   assert.match(String(out.requestId), HEX32);
-  assert.equal(out.status, 'done', `holder errors: ${JSON.stringify(holder.messages.filter((m) => m.type === 'outboxError'))}`);
+  assert.equal(out.status, 'done', `the holder's drain: ${JSON.stringify(loop)}`);
   assert.deepEqual(out.result, { handledBy: 'H', kind: 'notice', payload: { text: 'checked' } });
   assert.equal(loop?.ok, true, JSON.stringify(loop?.error));
+  assert.equal(loop?.completed, 1, 'the holder\'s one drain handled the one request');
   assert.deepEqual(pauses, [20], 'submit looked, paused once while the holder ran, and looked again');
   assert.equal(now - NOW, 20, `the result came well inside the timeout: after 20 ms of ${timeoutMs} ms on the test's clock`);
 });
