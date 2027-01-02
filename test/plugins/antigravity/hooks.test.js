@@ -12,24 +12,36 @@
 //     chat with no identity gets '{}' and claims nothing; routes via named chat,
 //     home, and dynamic core readFallback; only current unread unexpired
 //     from-friend notices; off or missing store creates and claims nothing.
+//
+// Time (2027-01-01): no real time decides a result here. A hook process is
+// waited for with no deadline of its own, and Date and the timers of this
+// process are on a clock that only the test moves (fixtures/held-clock.js),
+// held before any lease exists. In the test of the write lock a preload hands
+// the hook process to the test each time it takes the store's write lock, so
+// the test holds that lock, sees that the hook met it held, and lets it go,
+// however long the test takes. The only real time left is the safety limit of a
+// test.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { markRead } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
-import { scratch, sleep } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import {
   pluginDir, hooksDir, APP_TRANSCRIPT, CLI_TRANSCRIPT, IDE_TRANSCRIPT,
   loadSessionStart, loadPreInvocation,
-  antigravityStore, antigravityStoreFile, writeConfig, setIdentity,
+  antigravityStore, antigravityStoreFile, antigravityDir, writeConfig, setIdentity,
   sessionInput, preInvocationInput, hintEnvelope, unreadLine,
-  listTree, envWithoutOrca, within, hookCommands,
+  listTree, envWithoutOrca, hookCommands,
 } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
@@ -52,31 +64,117 @@ function chatsCount(store) {
   return store.db.prepare('SELECT count(*) AS n FROM chats').get().n;
 }
 
+// Holds the clock of test t once, before the first lease of the test exists.
+const heldTests = new WeakSet();
+function holdClock(t, now = NOW) {
+  if (heldTests.has(t)) return;
+  heldTests.add(t);
+  heldClock(t, now);
+}
+
 function hookWorld(t, opts) {
   const s = scratch(t, 'issue31-hooks-');
+  holdClock(t);
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home, opts);
   const take = (chat, name, chatName = 'home') => setIdentity(ctx.store, chat, name, chatName);
   return { s, home, ctx, take };
 }
 
-function runPluginHook(hookKey, eventName, { home, stdin, env = {} }) {
+// Resolves when child has ended and its output is read.
+function ending(child) {
+  let stdout = '';
+  let stderr = '';
+  let error;
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.once('error', (e) => { error = e; });
+  return new Promise((resolve) => {
+    child.once('close', (code, signal) => resolve({ error, status: code, code, signal, stdout, stderr }));
+  });
+}
+
+// Kills a child that still runs, and waits until it is gone.
+async function stopChild(child, done) {
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  child.stdio[3]?.resume();
+  await done;
+}
+
+// Runs a command of hooks.json through /bin/sh, as the app does. No deadline: a
+// hook that hangs is stopped by the limit of the test, and killed then.
+async function runPluginHook(t, hookKey, eventName, { home, stdin, env = {} }) {
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'));
   const cmds = hookCommands(hooks[hookKey]?.[eventName]);
   assert.equal(cmds.length, 1, `one ${hookKey}.${eventName} command`);
-  const res = spawnSync('/bin/sh', ['-c', cmds[0].command], {
+  const child = spawn('/bin/sh', ['-c', cmds[0].command], {
     cwd: pluginDir,
     env: envWithoutOrca({
       PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
       HOME: home,
       ...env,
     }),
-    input: stdin,
-    encoding: 'utf8',
-    timeout: 20_000,
   });
+  const done = ending(child);
+  t.after(() => stopChild(child, done));
+  child.stdin.on('error', () => {}); // a hook that ends without reading its input closes the pipe
+  child.stdin.end(stdin);
+  const res = await done;
   assert.equal(res.error, undefined, `spawn: ${res.error?.message}`);
   return res;
+}
+
+// The preload of the hook process in the test of the write lock (written to the
+// scratch folder and given with --import). It speaks with the test over two
+// extra pipes, one line each way, and waits for the test with a read that has
+// no deadline, so no time passes at a point where it waits:
+// - 'take': the hook is about to take the store's write lock (the test may
+//   take the lock first);
+// - 'held': a second connection that does not wait found the lock held, and
+//   busyTimeout is how long the hook's own connection would wait for it;
+// - 'read': the hook read config.json, and whether the write lock was held then.
+function lockGate() {
+  const fs = process.getBuiltinModule('node:fs');
+  const { syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const exec = DatabaseSync.prototype.exec;
+  const tell = (event) => fs.writeSync(3, `${JSON.stringify(event)}\n`);
+  const wait = () => {
+    const byte = Buffer.alloc(1);
+    while (fs.readSync(4, byte) > 0 && byte[0] !== 10);
+  };
+  const writeLocked = () => {
+    const probe = new DatabaseSync(process.env.LOCK_GATE_STORE, { timeout: 0 });
+    try {
+      exec.call(probe, 'BEGIN IMMEDIATE');
+      exec.call(probe, 'ROLLBACK');
+      return false;
+    } catch (error) {
+      if ((error.errcode & 0xff) !== 5) throw error; // 5: SQLITE_BUSY
+      return true;
+    } finally {
+      probe.close();
+    }
+  };
+  DatabaseSync.prototype.exec = function gatedExec(sql) {
+    if (/^\s*BEGIN\s+(IMMEDIATE|EXCLUSIVE)\b/i.test(sql)) {
+      tell({ event: 'take' });
+      wait();
+      if (writeLocked()) {
+        tell({ event: 'held', busyTimeout: this.prepare('PRAGMA busy_timeout').get().timeout });
+        wait();
+      }
+    }
+    return exec.call(this, sql);
+  };
+  const read = fs.readFileSync;
+  fs.readFileSync = function gatedRead(file, ...rest) {
+    if (file === process.env.LOCK_GATE_CONFIG) tell({ event: 'read', writeLocked: writeLocked() });
+    return read.call(fs, file, ...rest);
+  };
+  syncBuiltinESMExports();
 }
 
 // ============================================================ SessionStart
@@ -140,10 +238,10 @@ test('sessionStartFor when off, missing conversationId, desktop app, or missing 
   assert.deepEqual(listTree(bareHome), ['.heyfleet', '.heyfleet/antigravity', '.heyfleet/antigravity/config.json']);
 });
 
-test('real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, (t) => {
+test('real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, async (t) => {
   const w = hookWorld(t);
   const stateBefore = allStateRows(w.ctx.store);
-  const ok = runPluginHook('heyfleet-session', 'SessionStart', {
+  const ok = await runPluginHook(t, 'heyfleet-session', 'SessionStart', {
     home: w.home,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-cli-run' })),
   });
@@ -155,12 +253,12 @@ test('real SessionStart hook command prints {}, exits 0, writes no antigravity-c
   assert.equal(chatsCount(w.ctx.store), 0);
 
   for (const bad of ['{not json', '', 'null', '[]']) {
-    const r = runPluginHook('heyfleet-session', 'SessionStart', { home: w.home, stdin: bad });
+    const r = await runPluginHook(t, 'heyfleet-session', 'SessionStart', { home: w.home, stdin: bad });
     assert.equal(r.status, 0, `bad stdin ${JSON.stringify(bad)}: ${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), {});
   }
 
-  const orca = runPluginHook('heyfleet-session', 'SessionStart', {
+  const orca = await runPluginHook(t, 'heyfleet-session', 'SessionStart', {
     home: w.home,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-under-orca' })),
     env: { ORCA_PANE_KEY: 'pane-1' },
@@ -172,7 +270,7 @@ test('real SessionStart hook command prints {}, exits 0, writes no antigravity-c
   const s2 = scratch(t, 'issue31-ss-cmd-nostore-');
   const bareHome = path.join(s2.dir, 'home');
   fs.mkdirSync(bareHome);
-  const noStore = runPluginHook('heyfleet-session', 'SessionStart', {
+  const noStore = await runPluginHook(t, 'heyfleet-session', 'SessionStart', {
     home: bareHome,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-1' })),
   });
@@ -350,62 +448,87 @@ test('preInvocationFor reads fallback under SQLite write lock when config.json c
   assert.ok(fs.existsSync(path.join(hooksDir, 'pre-invocation.js')), 'hooks/pre-invocation.js exists');
   const s = scratch(t, 'issue31-preinv-lock-');
   const home = path.join(s.dir, 'home');
+  // The hook processes read the real clock: the notice is dated by it.
   const base = Date.now() - MINUTE;
+  holdClock(t, Date.now());
   const ctx = antigravityStore(s, home, { base });
   writeConfig(home, { fallback: 'ops' });
   setIdentity(ctx.store, 'conv-ops', 'ops');
   setIdentity(ctx.store, 'conv-triage', 'triage');
   await ctx.seed([{ n: 1, toBot: 'kx', wake: false }], { now: base + 1000 });
-
-  const runChild = (conversationId) => {
-    const child = spawn(process.execPath, [path.join(hooksDir, 'pre-invocation.js')], {
-      env: envWithoutOrca({ HOME: home, USERPROFILE: home }),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
-    const done = Promise.all([
-      exited,
-      new Promise((resolve) => child.stdout.once('close', resolve)),
-      new Promise((resolve) => child.stderr.once('close', resolve)),
-    ]).then(([exit]) => ({ ...exit, stdout, stderr }));
-    t.after(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      await exited;
-    });
-    child.stdin.end(JSON.stringify(preInvocationInput({ conversationId, invocationNum: 0 })));
-    return { child, done };
-  };
+  const gate = path.join(s.dir, 'lock-gate.mjs');
+  fs.writeFileSync(gate, `(${lockGate})();\n`);
 
   const locker = new DatabaseSync(ctx.file);
   let locked = false;
-  t.after(() => {
-    if (locked) {
-      try { locker.exec('ROLLBACK'); } catch {}
-    }
+  const lock = () => {
+    locker.exec('BEGIN IMMEDIATE');
+    locked = true;
+  };
+  const unlock = () => {
+    locker.exec('COMMIT');
+    locked = false;
+  };
+  s.onCleanup(() => {
+    if (locked) locker.exec('ROLLBACK');
     locker.close();
   });
 
-  locker.exec('BEGIN IMMEDIATE');
-  locked = true;
-  const opsProc = runChild('conv-ops');
-  await sleep(400);
-  assert.equal(opsProc.child.exitCode, null, 'set-up: pre-invocation hook is waiting on SQLite write lock');
+  const runChild = (conversationId, { gated = false } = {}) => {
+    const preload = gated ? ['--import', pathToFileURL(gate).href] : [];
+    const child = spawn(process.execPath, [...preload, path.join(hooksDir, 'pre-invocation.js')], {
+      env: envWithoutOrca({
+        HOME: home,
+        USERPROFILE: home,
+        LOCK_GATE_STORE: ctx.file,
+        LOCK_GATE_CONFIG: path.join(antigravityDir(home), 'config.json'),
+      }),
+      stdio: ['pipe', 'pipe', 'pipe', ...(gated ? ['pipe', 'pipe'] : [])],
+    });
+    const done = ending(child);
+    s.onCleanup(() => stopChild(child, done));
+    child.stdin.end(JSON.stringify(preInvocationInput({ conversationId, invocationNum: 0 })));
+    if (!gated) return { child, done };
+    child.stdio[4].on('error', () => {}); // a hook that has ended takes no more lines
+    return {
+      child,
+      done,
+      events: readline.createInterface({ input: child.stdio[3] }),
+      go: () => child.stdio[4].write('\n'),
+    };
+  };
 
-  writeConfig(home, { fallback: 'triage' });
-  locker.exec('COMMIT');
-  locked = false;
+  // The write lock is held each time conv-ops takes it. At the first such wait
+  // config.json changes, and only then is the lock let go.
+  lock();
+  const opsProc = runChild('conv-ops', { gated: true });
+  const waits = []; // the busy timeout at each wait for the held lock
+  const reads = []; // whether the write lock was held at each read of config.json
+  for await (const line of opsProc.events) {
+    const event = JSON.parse(line);
+    if (event.event === 'take') {
+      if (!locked) lock();
+      opsProc.go();
+    } else if (event.event === 'held') {
+      assert.equal(opsProc.child.exitCode, null, 'set-up: pre-invocation hook is waiting on SQLite write lock');
+      assert.ok(event.busyTimeout >= 400, `the hook waits for the write lock, and not only ${event.busyTimeout} ms`);
+      waits.push(event.busyTimeout);
+      writeConfig(home, { fallback: 'triage' });
+      unlock();
+      opsProc.go();
+    } else {
+      reads.push(event.writeLocked);
+    }
+  }
+  assert.ok(waits.length > 0, 'set-up: pre-invocation hook met the held SQLite write lock');
 
-  const opsOut = await within(opsProc.done, 10_000, 'conv-ops pre-invocation');
+  const opsOut = await opsProc.done;
   assert.equal(opsOut.code, 0, opsOut.stderr);
   assert.deepEqual(JSON.parse(opsOut.stdout), {}, 'conv-ops gets {} after fallback moved to triage');
+  assert.ok(reads.length > 0, 'set-up: the hook read config.json');
+  assert.deepEqual(reads.filter((held) => !held), [], 'the fallback is read only while the write lock is held');
 
-  const triageOut = await within(runChild('conv-triage').done, 10_000, 'conv-triage pre-invocation');
+  const triageOut = await runChild('conv-triage').done;
   assert.equal(triageOut.code, 0, triageOut.stderr);
   assert.deepEqual(JSON.parse(triageOut.stdout), hintEnvelope(unreadLine(1, 'triage')));
 });
@@ -478,7 +601,9 @@ test('preInvocationFor when off, missing conversationId, or no store returns {},
 test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {} on turn 2, invocationNum 1, off, bad stdin, and missing store', posixOnly, async (t) => {
   const s = scratch(t, 'issue31-pi-cmd-');
   const home = path.join(s.dir, 'home');
+  // The hook processes read the real clock: the notice is dated by it.
   const base = Date.now() - MINUTE;
+  holdClock(t, Date.now());
   const ctx = antigravityStore(s, home, { base });
   setIdentity(ctx.store, 'conv-1', 'kq');
   await ctx.seed([{ n: 1, toBot: 'kq', body: 'PRIVATE-BODY' }], { now: base + 1000 });
@@ -491,14 +616,14 @@ test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {}
     ['bad json', '{not json', {}],
     ['empty stdin', '', {}],
   ]) {
-    const r = runPluginHook('heyfleet-hint', 'PreInvocation', { home, stdin, env });
+    const r = await runPluginHook(t, 'heyfleet-hint', 'PreInvocation', { home, stdin, env });
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), {}, `${label}: prints {}`);
   }
 
   // Turn 1 (invocationNum 0): exact hint, no notice body, and no antigravity-chat:* row in state.
   assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 1 wrote no antigravity-chat:* row');
-  const t1 = runPluginHook('heyfleet-hint', 'PreInvocation', {
+  const t1 = await runPluginHook(t, 'heyfleet-hint', 'PreInvocation', {
     home,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });
@@ -508,7 +633,7 @@ test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {}
   assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 0 turn 1 writes no antigravity-chat:* row');
 
   // Turn 2 (invocationNum 0) without calling inbox: {}.
-  const t2 = runPluginHook('heyfleet-hint', 'PreInvocation', {
+  const t2 = await runPluginHook(t, 'heyfleet-hint', 'PreInvocation', {
     home,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });
@@ -519,7 +644,7 @@ test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {}
   // Missing store: exits 0, prints {}, creates nothing.
   const bareHome = path.join(s.dir, 'bare-home');
   fs.mkdirSync(bareHome);
-  const noStore = runPluginHook('heyfleet-hint', 'PreInvocation', {
+  const noStore = await runPluginHook(t, 'heyfleet-hint', 'PreInvocation', {
     home: bareHome,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });

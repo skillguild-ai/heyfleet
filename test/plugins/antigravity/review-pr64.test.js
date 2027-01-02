@@ -12,6 +12,13 @@
 //        while keeping definite failure releases (`waker.js`).
 //   - `conversationChecker` rejects HTTP 200 without recognizable
 //        conversation state (`waker.js`).
+//
+// Time (2027-01-01): no real time decides a result here. Date, setTimeout,
+// setInterval and performance.now are on a clock that only the test moves
+// (fixtures/held-clock.js), held before any lease, store or server exists, so
+// the call deadline of the tool server passes on it. A child has no deadline
+// (timeout 0). What must not happen is checked after each millisecond of a span
+// of that clock. The only real time left is the safety limit of each test.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +31,9 @@ import { attemptCount } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { open } from '../../../core/seal.js';
 import { decodeSigned } from '../../../core/wire.js';
-import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch } from '../../core/fixtures/held-watch.js';
 import {
   B, T0, MINUTE, HOUR, ADDRESS, certs, hex, mid, req, codeRaw,
 } from '../../core/helpers/messages.js';
@@ -35,7 +44,7 @@ import {
   loadServer, loadWaker, loadPreToolUse, loadPreInvocation,
   makeHome, antigravityStore, antigravityStoreFor, setIdentity,
   lazyToolInput, preInvocationInput, hintEnvelope, unreadLine,
-  sendRecorder, within,
+  sendRecorder,
 } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
@@ -72,8 +81,36 @@ function leaseRow(store) {
   return store.db.prepare('SELECT holder, generation, heartbeat FROM lease WHERE one = 1').get();
 }
 
+// A conversationChecker gives each request AbortSignal.timeout, a timer of
+// Node's own that the held clock does not reach and that would stay after the
+// test: here it gets a signal that never aborts. The stand-in for fetch answers
+// at once and reads no signal.
+function noRequestDeadline(t) {
+  t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+}
+
+// The close of a test's tool server. Gives the close that the test runs on its
+// way through: it ends the server's input and waits for its close, which needs
+// no time, as the server pulls nothing, and that is asserted. After a failed
+// assertion the cleanup closes it instead (2027-01-01): a call may still wait on
+// the clock then, so the cleanup moves the clock until the server has closed,
+// and says nothing that would take the place of that assertion.
+function closing(s, clock, client, server) {
+  const end = () => {
+    client.end();
+    return server.closed;
+  };
+  s.onCleanup(() => clock.finish(end(), 'tool server closed at the end').catch(() => {}));
+  return async () => {
+    const closed = end();
+    await clock.runDue();
+    await clock.finish(closed, 'tool server closed', 0);
+  };
+}
+
 function wakeWorld(t) {
   const s = scratch(t, 'pr64-wake-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home);
   const take = (chat, name, chatName = 'home') => setIdentity(ctx.store, chat, name, chatName);
@@ -104,6 +141,7 @@ test('runOutboxRequest drains only the matching requestId and leaves older and n
   const { runOutboxRequest } = outbox;
 
   const s = scratch(t, 'pr64-r1-req-');
+  const clock = heldClock(t, NOW);
   const store = openStore(path.join(s.dir, 'store.db'));
   s.onCleanup(() => store.close());
   const lease = new Lease(store, { holder: 'H', takeoverMs: 5000, renewMs: 60_000 });
@@ -111,9 +149,9 @@ test('runOutboxRequest drains only the matching requestId and leaves older and n
   assert.equal(lease.tryAcquire(), true);
 
   const olderHello = enqueue(store, { kind: 'hello', payload: { n: 1 } });
-  await sleep(5);
+  await clock.advance(5);
   const targetNotice = enqueue(store, { kind: 'notice', payload: { n: 2 } });
-  await sleep(5);
+  await clock.advance(5);
   const newerNotice = enqueue(store, { kind: 'notice', payload: { n: 3 } });
 
   const seen = [];
@@ -145,6 +183,7 @@ test('runOutboxRequest handles DEFER, inCommit (pending vs cancelled), and refus
   const { runOutboxRequest } = outbox;
 
   const s = scratch(t, 'pr64-r1-req-edge-');
+  heldClock(t, NOW);
   const file = path.join(s.dir, 'store.db');
   const storeA = openStore(file);
   const storeB = openStore(file);
@@ -225,6 +264,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
   const { ticketFor } = await loadPreToolUse();
 
   const s = scratch(t, 'pr64-r1-single-');
+  const clock = heldClock(t, NOW);
   const now = Date.now();
   const agy = makeHome(s, 'home-agy', 'antigravity', { machine: 'mac-b', account: 'b-msg@example.com' });
   const ctx = antigravityStoreFor(s, agy, { base: now });
@@ -243,7 +283,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
       receiverCode: hex(codeRaw(B)),
     },
   });
-  await sleep(5);
+  await clock.advance(5);
   const olderNoticeId = enqueue(ctx.store, {
     kind: 'notice',
     payload: {
@@ -263,7 +303,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
   const google = fakeGoogle({ emptyWaitMs: 20 });
   const toolPubSub = google.client('agy-tool-server');
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 10_000 });
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startAntigravityToolServer({
     home: agy.home,
     env: {},
@@ -279,36 +319,34 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
     renewMs: 15_000,
     leaseRetryMs: 20,
   });
-  try {
-    await client.initialize();
-    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'caller own notice' };
-    const decision = JSON.parse(
-      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
-    );
-    const res = await client.call('send', decision.overwrite.Arguments);
-    const text = res.content.map((c) => c.text).join('');
-    assert.equal(res.isError, false, text);
-    assert.ok(text.startsWith('published; '), text);
+  const close = closing(s, clock, client, server);
+  await clock.finish(client.initialize(), 'initialize', 0);
+  const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'caller own notice' };
+  const decision = JSON.parse(
+    ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
+  );
+  // Published at once, the send answers at its next look, one pollMs later.
+  const res = await clock.finish(client.call('send', decision.overwrite.Arguments), 'send to answer', 20);
+  const text = res.content.map((c) => c.text).join('');
+  assert.equal(res.isError, false, text);
+  assert.ok(text.startsWith('published; '), text);
 
-    // Immediately after send returns: lease is released (holder null, heartbeat 0).
-    const lease = leaseRow(ctx.store);
-    assert.equal(lease.holder, null, 'lease.holder is null immediately after send returns');
-    assert.equal(lease.heartbeat, 0, 'lease.heartbeat is 0 immediately after send returns');
+  // Immediately after send returns: lease is released (holder null, heartbeat 0).
+  const lease = leaseRow(ctx.store);
+  assert.equal(lease.holder, null, 'lease.holder is null immediately after send returns');
+  assert.equal(lease.heartbeat, 0, 'lease.heartbeat is 0 immediately after send returns');
 
-    // Fake Google received exactly 1 publish, and it is ONLY the caller's own notice.
-    assert.equal(toolPubSub.publishes.length, 1, `expected 1 publish, got ${toolPubSub.publishes.length}`);
-    assert.equal(toolPubSub.publishes[0].messages.length, 1);
-    const published = openPublished(B, toolPubSub.publishes[0].messages[0]);
-    assert.equal(published.kind, 'notice');
-    assert.equal(published.payload.body, 'caller own notice');
+  // Fake Google received exactly 1 publish, and it is ONLY the caller's own notice.
+  assert.equal(toolPubSub.publishes.length, 1, `expected 1 publish, got ${toolPubSub.publishes.length}`);
+  assert.equal(toolPubSub.publishes[0].messages.length, 1);
+  const published = openPublished(B, toolPubSub.publishes[0].messages[0]);
+  assert.equal(published.kind, 'notice');
+  assert.equal(published.payload.body, 'caller own notice');
 
-    // Both unrelated pending rows remain untouched in outbox.
-    assert.deepEqual(outboxRow(ctx.store, olderHelloId), { status: 'pending', result: null }, 'unrelated hello row stays pending');
-    assert.deepEqual(outboxRow(ctx.store, olderNoticeId), { status: 'pending', result: null }, 'unrelated older notice row stays pending');
-  } finally {
-    client.end();
-    await within(server.closed, 5000, 'tool server closed');
-  }
+  // Both unrelated pending rows remain untouched in outbox.
+  assert.deepEqual(outboxRow(ctx.store, olderHelloId), { status: 'pending', result: null }, 'unrelated hello row stays pending');
+  assert.deepEqual(outboxRow(ctx.store, olderNoticeId), { status: 'pending', result: null }, 'unrelated older notice row stays pending');
+  await close();
 });
 
 test('Antigravity tool server releases lease by submitTimeoutMs on slow publish, returns outcome unknown promptly, and late publish writes nothing', T, async (t) => {
@@ -316,6 +354,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
   const { ticketFor } = await loadPreToolUse();
 
   const s = scratch(t, 'pr64-r1-slow-');
+  const clock = heldClock(t, NOW);
   const now = Date.now();
   const agy = makeHome(s, 'home-agy', 'antigravity', { machine: 'mac-b', account: 'b-msg@example.com' });
   const ctx = antigravityStoreFor(s, agy, { base: now });
@@ -323,21 +362,19 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
   ctx.store.db.prepare('DELETE FROM outbox').run();
   setIdentity(ctx.store, 'conv-kq', 'kq');
 
+  // Only the test lets the publish go on, after the call has answered: a send
+  // that waits for it does not answer in time, and that is an assertion.
   let releaseSlow;
   const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
-  // Fallback release after 15 s so an unfixed implementation finishes and fails clearly instead of hanging.
-  const fallbackTimer = setTimeout(() => releaseSlow(), 15_000);
-  t.after(() => {
-    clearTimeout(fallbackTimer);
-    releaseSlow();
-  });
 
   const publishCalls = [];
+  let lateReturns = 0;
   const slowPubSub = {
     async publish(topic, messages, opts = {}) {
       opts?.guard?.();
       publishCalls.push({ topic, messages });
       await slowGate;
+      lateReturns += 1;
       return messages.map((_, i) => `slow-pubsub-${i}`);
     },
     async pull() {
@@ -349,7 +386,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
   };
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 20_000 });
+  const client = mcpClient(input, output, { timeoutMs: null });
   const server = await startAntigravityToolServer({
     home: agy.home,
     env: {},
@@ -365,58 +402,66 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
     renewMs: 15_000,
     leaseRetryMs: 20,
   });
+  const close = closing(s, clock, client, server);
+  // Registered after the close, so it runs before it: the close waits for a
+  // publish that is still held.
+  s.onCleanup(() => releaseSlow());
 
   const otherStore = openStore(ctx.file);
   s.onCleanup(() => otherStore.close());
   const sidecarLease = new Lease(otherStore, { holder: 'restarted-sidecar', takeoverMs: 45_000, renewMs: 60_000 });
   s.onCleanup(() => sidecarLease.release());
 
-  try {
-    await client.initialize();
-    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'slow publish notice' };
-    const decision = JSON.parse(
-      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
-    );
+  await clock.finish(client.initialize(), 'initialize', 0);
+  const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'slow publish notice' };
+  const decision = JSON.parse(
+    ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
+  );
 
-    const startedAt = Date.now();
-    const res = await client.call('send', decision.overwrite.Arguments);
-    const elapsed = Date.now() - startedAt;
-    const text = res.content.map((c) => c.text).join('');
+  const startedAt = Date.now();
+  let answered = false;
+  const sending = client.call('send', decision.overwrite.Arguments);
+  sending.then(() => { answered = true; }, () => { answered = true; });
+  await clock.until(() => publishCalls.length === 1, 'the publish attempt to start', 0);
 
-    // 1) Returns "outcome unknown" promptly by the 250 ms call deadline (well before 15 s).
-    assert.ok(elapsed < 5000, `send must return promptly by submitTimeoutMs (250 ms), took ${elapsed} ms`);
-    assert.match(text, /outcome unknown/i, `expected "outcome unknown", got: ${text}`);
-    assert.equal(publishCalls.length, 1, 'publish attempt was started');
+  // 1) Returns "outcome unknown" at the 250 ms call deadline: it waits until
+  //    then, and no longer.
+  await watch(clock, startedAt + 250 - 1 - Date.now(), () => {
+    assert.equal(answered, false, 'the send waits until submitTimeoutMs');
+  });
+  const res = await clock.finish(sending, 'send to answer by submitTimeoutMs (250 ms)', 1);
+  const elapsed = Date.now() - startedAt;
+  const text = res.content.map((c) => c.text).join('');
+  assert.ok(elapsed <= 250, `send must return by submitTimeoutMs (250 ms), took ${elapsed} ms`);
+  assert.match(text, /outcome unknown/i, `expected "outcome unknown", got: ${text}`);
+  assert.equal(publishCalls.length, 1, 'publish attempt was started');
+  assert.equal(lateReturns, 0, 'set-up: the publish is still unresolved');
 
-    // 2) Immediately after send returns (while slow publish is still unresolved), lease is already released.
-    const lease = leaseRow(ctx.store);
-    assert.equal(lease.holder, null, 'lease.holder must be null at call deadline');
-    assert.equal(lease.heartbeat, 0, 'lease.heartbeat must be 0 at call deadline');
+  // 2) Immediately after send returns (while slow publish is still unresolved), lease is already released.
+  const lease = leaseRow(ctx.store);
+  assert.equal(lease.holder, null, 'lease.holder must be null at call deadline');
+  assert.equal(lease.heartbeat, 0, 'lease.heartbeat must be 0 at call deadline');
 
-    // A restarted sidecar can take the lease immediately without waiting for takeoverMs.
-    assert.equal(sidecarLease.tryAcquire(), true, 'restarted sidecar can acquire lease immediately');
+  // A restarted sidecar can take the lease immediately without waiting for takeoverMs.
+  assert.equal(sidecarLease.tryAcquire(), true, 'restarted sidecar can acquire lease immediately');
 
-    // The outbox row is still pending.
-    const rows = ctx.store.db.prepare('SELECT request_id, status, result FROM outbox').all();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].status, 'pending', 'outbox row stays pending at call deadline');
-    assert.equal(rows[0].result, null);
+  // The outbox row is still pending.
+  const rows = ctx.store.db.prepare('SELECT request_id, status, result FROM outbox').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'pending', 'outbox row stays pending at call deadline');
+  assert.equal(rows[0].result, null);
 
-    // 3) When the slow publish eventually resolves after lease release/takeover, the old drain writes nothing.
-    const auditBeforeLateResolve = ctx.store.auditLog().length;
-    clearTimeout(fallbackTimer);
-    releaseSlow();
-    await sleep(120);
-
+  // 3) When the slow publish eventually resolves after lease release/takeover, the old drain writes nothing.
+  const auditBeforeLateResolve = ctx.store.auditLog().length;
+  releaseSlow();
+  await clock.runDue();
+  assert.equal(lateReturns, 1, 'set-up: the late publish has resolved');
+  await watch(clock, 120, () => {
     assert.deepEqual(outboxRow(ctx.store, rows[0].request_id), { status: 'pending', result: null }, 'late publish writes nothing to outbox');
     assert.equal(ctx.store.auditLog().length, auditBeforeLateResolve, 'late publish writes no extra audit row');
     assert.equal(sidecarLease.check(), true, 'sidecar lease remains intact');
-  } finally {
-    clearTimeout(fallbackTimer);
-    releaseSlow();
-    client.end();
-    await within(server.closed, 5000, 'tool server closed');
-  }
+  });
+  await close();
 });
 
 // ============================================================ Waker pins lease generation across lookup and send
@@ -598,6 +643,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
   const { agentapiSender, wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
 
+  // No deadline on the real children (timeout 0): each one ends at once.
   const makeScript = (dir, name, body) => {
     const file = path.join(dir, name);
     fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
@@ -612,7 +658,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
     const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SIGTERM-SECRET-BODY' }]);
 
     const sigtermExe = makeScript(w.s.dir, 'sigterm-exe', 'kill -TERM $$');
-    const sender = agentapiSender({ exe: sigtermExe, timeoutMs: 10_000 });
+    const sender = agentapiSender({ exe: sigtermExe, timeoutMs: 0 });
     assert.equal(await sender('conv-1', 'direct check'), 'unknown', 'SIGTERM without timeout must return "unknown"');
 
     const res = await wakeDue(w.ctx.store, {
@@ -647,7 +693,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
     const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const exit1Exe = makeScript(w.s.dir, 'exit1-exe', 'exit 1');
-    const sender = agentapiSender({ exe: exit1Exe, timeoutMs: 10_000 });
+    const sender = agentapiSender({ exe: exit1Exe, timeoutMs: 0 });
     assert.equal(await sender('conv-1', 'direct check'), false, 'exit 1 must return false');
 
     const res = await wakeDue(w.ctx.store, {
@@ -676,7 +722,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
     const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const missingExe = path.join(w.s.dir, 'does-not-exist-agentapi');
-    const sender = agentapiSender({ exe: missingExe, timeoutMs: 10_000 });
+    const sender = agentapiSender({ exe: missingExe, timeoutMs: 0 });
     assert.equal(await sender('conv-1', 'direct check'), false, 'ENOENT must return false');
 
     const res = await wakeDue(w.ctx.store, {
@@ -716,8 +762,9 @@ test('agentapiSender stand-in run returning/rejecting signal with null exit code
 
 // ============================================================ conversationChecker rejects HTTP 200 without recognizable state
 
-test('conversationChecker rejects HTTP 200 without recognizable conversation state as error, while valid open states stay open', T, async () => {
+test('conversationChecker rejects HTTP 200 without recognizable conversation state as error, while valid open states stay open', T, async (t) => {
   const { conversationChecker } = await loadWaker();
+  noRequestDeadline(t);
 
   const unrecognizable = [
     {},
@@ -766,6 +813,7 @@ test('wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, 
   const { conversationChecker, wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = wakeWorld(t);
+  noRequestDeadline(t);
   w.take('conv-1', 'kq');
   const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'EMPTY-200-BODY' }]);
 
