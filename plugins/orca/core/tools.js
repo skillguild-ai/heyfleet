@@ -798,7 +798,11 @@ export function createTools({
   // the calling chat, or the one with this id. With `start`, it records once
   // that this chat reports that its user said to start a job that waits.
   // Arguments never name the chat. A chat with no identity reads nothing.
-  async function inbox({ id, start } = {}, { chat, worker = false } = {}) {
+  // `drawsChoice` false: the plugin knows that the calling chat draws no
+  // choice, although the app's switch is on, so a job that waits there gets
+  // the words line (Orca, a chat of an agent that Orca draws no page for;
+  // owner, 2027-01-02).
+  async function inbox({ id, start } = {}, { chat, worker = false, drawsChoice = true } = {}) {
     const noInbox = 'this chat has no name, so it has no inbox';
     const noIdentity = {
       status: 'no-identity',
@@ -838,7 +842,7 @@ export function createTools({
         notice = { ...notice, senderTold: waitRequest !== null };
       }
       notice = withSenderJobs(store, notice);
-      if (notice?.job) notice = { ...notice, choice: choice === true };
+      if (notice?.job) notice = { ...notice, choice: choice === true && drawsChoice !== false };
       onInboxRead?.(store, chat);
       // The open jobs besides the message given, or the list when none is given.
       const openJobs = byId && !notice ? null : listOpenJobs(store, { chat, fallback: currentFallback(fallback), now, exclude: notice?.messageId ?? null });
@@ -969,9 +973,21 @@ export function createTools({
 
   const stateAnswer = (choice, extra = {}) => ({ status: 'ok', ...extra, choice, text: JSON.stringify(choice) });
 
-  async function showChoice({ id } = {}) {
+  // `drawsChoice` false, as for inbox: a job that waits gets no choice, and the
+  // agent asks in words; a job that does not wait keeps its answer, which says
+  // more (owner, 2027-01-02).
+  async function showChoice({ id } = {}, { drawsChoice = true } = {}) {
     const { choice: state, reason } = inTransaction(store, () => choiceOf(id));
     if (state.state !== 'waits') return { status: 'refused', id: state.id, text: `no choice: ${reason}` };
+    if (drawsChoice === false) {
+      return {
+        status: 'refused',
+        id: state.id,
+        text:
+          'no choice: the choice is not drawn in this chat, so none is shown. ' +
+          `Ask your user in words whether to start job ${state.id}. On a yes, call inbox with start set to this id, then do it; on no, end it as refused with send and ends.`,
+      };
+    }
     return {
       status: 'ok',
       id: state.id,

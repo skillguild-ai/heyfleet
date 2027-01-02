@@ -16,5 +16,5 @@ The owner decided on 2027-01-02 that such a chat counts as an app that does not 
 ## Impact
 
 - `core/tools.js` (`inbox` and `show_choice` take whether the calling chat draws the choice), `plugins/orca/bin/server.js` (asks Orca which agent runs the chat for `inbox` and `show_choice`, as it already does for the two page-only tools); `npm run build` copies `core/` into each plugin.
-- `docs/design.md` (the Orca row of the table of the choice and the decision of 2027-01-02, whose open question this settles).
+- `docs/design.md` (the Orca row of the table of the choice and the decision of 2027-01-02, whose open question this settles), `README.md` (the Orca row of its table of the choice) and `plugins/orca/README.md` (Jobs).
 - Nothing new is kept, sent or spent. No change to the wire format, the store, the log lines, the pages or the list of tools.

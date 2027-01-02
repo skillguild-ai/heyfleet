@@ -9,12 +9,11 @@
 
 ## 3. Implementation, build and checks
 
-- [ ] 3.1 `core/tools.js`: `inbox` and `show_choice` take whether the calling chat draws the choice; `plugins/orca/bin/server.js` asks Orca for the chat's agent for them
-- [ ] 3.2 `npm run build`, and the plugin copies
+- [x] 3.1 `core/tools.js`: `inbox` and `show_choice` take whether the calling chat draws the choice; `plugins/orca/bin/server.js` asks Orca for the chat's agent for them
+- [x] 3.2 `npm run build`, and the plugin copies
 - [ ] 3.3 `npm test`, `npm run spec:validate`, and deliberate breaks of the new logic in a scratch copy, each caught by a test
-- [ ] 3.4 `docs/design.md`: the Orca row of the table of the choice, and the decision of 2027-01-02, whose open question this settles
+- [x] 3.4 `docs/design.md`: the Orca row of the table of the choice, and the decision of 2027-01-02, whose open question this settles; the Orca row of the README's table of the choice, and the Jobs line of the Orca README
 
-## 4. Review and archive
+## 4. Archive
 
-- [ ] 4.1 Archive this change in the pull request that finishes it, before the review round
-- [ ] 4.2 Answer the review round
+- [ ] 4.1 Archive this change in the pull request that finishes it, before its review round
