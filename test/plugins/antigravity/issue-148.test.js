@@ -1139,6 +1139,7 @@ test('restarted sidecar takes the lease released on tool-server EOF and drains t
   }), 'tool server to start', 0);
 
   let sidecar = null;
+  let sidecarStop = null;
   let sidecarOut = () => 0;
   let sendPromise;
   const errors = [];
@@ -1191,14 +1192,14 @@ test('restarted sidecar takes the lease released on tool-server EOF and drains t
     assert.equal(published[0].client, 'sidecar-new', 'published by the restarted sidecar');
     assert.deepEqual(errors, [], 'no mailroom errors');
 
-    const stopping = sidecar.stop();
-    sidecar = null;
-    await clock.finish(stopping, 'sidecar stop', sidecarOut());
+    sidecarStop = sidecar.stop();
+    await clock.finish(sidecarStop, 'sidecar stop', sidecarOut());
   } finally {
     paused.release();
     sendPromise?.catch(() => {});
     client.end();
-    if (sidecar) await clock.finish(sidecar.stop(), 'sidecar cleanup', STOP_CAP_MS).catch(() => {});
+    // A stop() that a failed check left running still gets to close store.db.
+    if (sidecar) await clock.finish(sidecarStop ?? sidecar.stop(), 'sidecar cleanup', STOP_CAP_MS).catch(() => {});
     await clock.finish(server.closed, 'server cleanup', SUBMIT_MS).catch(() => {});
   }
 });
@@ -1633,7 +1634,7 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
     onError: (e) => errors.push(e),
   });
 
-  let stopped = false;
+  let stopPromise = null;
   try {
     const run = await clock.finish(rec.started, 'waker to spawn agentapi surrogate child', 0);
     const ready = await run.ready;
@@ -1641,8 +1642,7 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
     const childPid = run.pid;
     assert.equal(isAlive(childPid), true, 'set-up: child is alive before waker.stop()');
 
-    stopped = true;
-    const stopPromise = waker.stop();
+    stopPromise = waker.stop();
     assert.equal(typeof stopPromise?.then, 'function', 'waker.stop() returns a Promise');
     const stop = settleWatch(stopPromise, childPid, run);
     assert.deepEqual(run.kills, ['SIGKILL'], 'waker.stop() sends the SIGTERM-trapping child SIGKILL at once');
@@ -1677,10 +1677,9 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
     });
     assert.deepEqual(errors, [], 'no waker errors');
   } finally {
-    if (!stopped) {
-      for (const run of rec.runs) run.child.kill('SIGKILL');
-      await clock.finish(waker.stop(), 'waker cleanup', 0).catch(() => {});
-    }
+    // A stop() that a failed check left running still ends its round.
+    for (const run of rec.runs) if (run.exit === null && run.error === null) run.child.kill('SIGKILL');
+    await clock.finish(stopPromise ?? waker.stop(), 'waker cleanup', STOP_CAP_MS).catch(() => {});
   }
 });
 
@@ -1734,7 +1733,7 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
     mailroom: { ...FAST, onError: (e) => errors.push(e) },
   }), 'mailroom to start', 0);
 
-  let stopped = false;
+  let stopPromise = null;
   try {
     assert.equal(sc.on, true);
     assert.equal(sc.ready, true);
@@ -1745,8 +1744,11 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
     assert.equal(isAlive(childPid), true, 'set-up: surrogate child is alive before stop()');
     assert.ok(leaseHolder(ctx.store), 'set-up: sidecar holds the lease');
 
-    stopped = true;
-    const stopPromise = sc.stop();
+    // From stop() on, the sidecar calls Google no more: stop() makes no call
+    // of its own, and it releases the lease at once, which each loop and the
+    // card refresh check before their next call (2027-01-01).
+    const callsAtStop = pubsub.calls.length;
+    stopPromise = sc.stop();
     const stop = settleWatch(stopPromise, childPid, run);
 
     // 1 & 2: child sent SIGKILL at once, and reaped before stop() resolves.
@@ -1766,7 +1768,7 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
 
     // Identify which chat ran first (only 1 must have run).
     assert.equal(rec.runs.length, 1, 'second chat must NOT be woken when sidecar stops');
-    const callsAtStop = pubsub.calls.length;
+    assert.equal(pubsub.calls.length, callsAtStop, 'the sidecar called Google no more while it stopped');
     await watch(clock, AFTER_STOP_MS, (ms) => {
       assert.equal(rec.runs.length, 1, `${ms} ms after stop(): no chat is woken any more`);
       assert.equal(pubsub.calls.length, callsAtStop, `${ms} ms after stop(): the sidecar calls Google no more`);
@@ -1810,10 +1812,9 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
     assert.equal(leaseHolder(ctx.store), null, 'lease is released after stop() resolves');
     assert.deepEqual(errors, [], 'no mailroom errors');
   } finally {
-    if (!stopped) {
-      for (const run of rec.runs) run.child.kill('SIGKILL');
-      await clock.finish(sc.stop(), 'sidecar cleanup', STOP_CAP_MS).catch(() => {});
-    }
+    // A stop() that a failed check left running still gets to close store.db.
+    for (const run of rec.runs) if (run.exit === null && run.error === null) run.child.kill('SIGKILL');
+    await clock.finish(stopPromise ?? sc.stop(), 'sidecar cleanup', STOP_CAP_MS).catch(() => {});
   }
 });
 
@@ -1885,6 +1886,8 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
       const beforeStop = leaseRow(ctx.store);
       assert.ok(beforeStop.holder !== null && beforeStop.heartbeat > 0, `set-up: sidecar holds lease (${JSON.stringify(beforeStop)})`);
 
+      // From stop() on, the sidecar calls Google no more (see the test above).
+      const callsAtStop = pubsub.calls.length;
       const stopAt = Date.now();
       stopPromise = sc.stop();
       const stop = settleWatch(stopPromise);
@@ -1916,7 +1919,7 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
 
       assert.equal(checkedChats.length, 1, `no second chat checked (${what})`);
       assert.equal(sentChats.length, 1, `no second chat woken (${what})`);
-      const callsAtStop = pubsub.calls.length;
+      assert.equal(pubsub.calls.length, callsAtStop, `the sidecar called Google no more while it stopped (${what})`);
       await watch(clock, AFTER_STOP_MS, (ms) => {
         assert.equal(checkedChats.length + sentChats.length, 2, `${ms} ms after stop(): no chat is checked or woken any more (${what})`);
         assert.equal(pubsub.calls.length, callsAtStop, `${ms} ms after stop(): the sidecar calls Google no more (${what})`);
@@ -1995,7 +1998,8 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
       stopping = sc.stop();
       await clock.finish(stopping, 'contrast sidecar stop', out());
     } finally {
-      if (!stopping) await clock.finish(sc.stop(), 'contrast sidecar cleanup', STOP_CAP_MS).catch(() => {});
+      // A stop() that a failed check left running still gets to close store.db.
+      await clock.finish(stopping ?? sc.stop(), 'contrast sidecar cleanup', STOP_CAP_MS).catch(() => {});
     }
     assert.equal(leaseHolder(ctx.store), null, 'lease released on clean stop');
     assert.deepEqual(logs, [], 'still 0 error logs after clean stop');

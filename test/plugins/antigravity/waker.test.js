@@ -889,13 +889,15 @@ function countedLease(real) {
 // The rounds run on the held clock, and each look follows an explicit event: a
 // tick, a send that ends when the test says so, or the end of the round's
 // promise steps, one event-loop turn later. With three chats, a round that
-// finds nothing to send makes four commits. A notice for ops comes while the
-// send to kq is in flight: no round runs during either send, and ops is woken
-// once the send to kq has ended. stop() comes while the send to ops is in
-// flight: it aborts that send's signal, its promise waits for the round and
-// settles once the send has ended, and no wake comes after it, also not for a
-// notice that arrives after the stop, whether for zz, which that round still
-// had ahead of it, or for a chat set up after the stop (2027-01-01).
+// finds nothing to send makes four commits. The first round runs at once, at
+// 0 ms of the held clock, and the next ones every everyMs. A notice for ops
+// comes while the send to kq is in flight: no round runs during either send,
+// and ops is woken once the send to kq has ended. stop() comes while the send
+// to ops is in flight: it aborts that send's signal, its promise waits for the
+// round and settles once the send has ended, and no wake comes after it, also
+// not for a notice that arrives after the stop, whether for zz, which that
+// round still had ahead of it, or for a chat set up after the stop
+// (2027-01-01).
 test('startAntigravityWaker runs rounds every everyMs, never two at once, and stops on stop()', { timeout: 20_000 }, async (t) => {
   const { startAntigravityWaker } = await loadWaker();
   const w = world(t);
@@ -918,6 +920,7 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
     inFlight -= 1;
     return true;
   };
+  assert.equal(counted.commits, 0, 'set-up: no commit before the waker starts');
   const running = startAntigravityWaker({
     store: w.ctx.store,
     lease: counted.lease,
@@ -927,10 +930,17 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
     clock: () => NOW,
     log: () => {},
   });
-  let stopped = false;
-  t.after(() => {
+  // One stop(), its promise kept. The clean-up settles it before the store
+  // closes, also after an assertion has thrown: a scratch closer registered
+  // after the store's runs before it, while a t.after here would run only
+  // once the store had closed, and the round in flight would end its steps
+  // on a closed store. It ends every send still open (2027-01-01).
+  let stopping = null;
+  const stop = () => (stopping ??= running.stop());
+  w.s.onCleanup(async () => {
+    const done = stop();
     for (const end of ends) end();
-    if (!stopped) running.stop();
+    await settles(done, 'stop() in the clean-up');
   });
   // n steps of ms on the held clock, with an event-loop turn after each.
   const ticks = async (n, ms = 10) => {
@@ -939,7 +949,8 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
       await turn();
     }
   };
-  await turn(); // the first round, run at once, finds nothing to send
+  await turn();
+  assert.equal(counted.commits, 4, 'the first round runs at once, at 0 ms of the held clock, and finds nothing to send');
 
   for (let i = 1; i <= 3; i += 1) {
     const before = counted.commits;
@@ -972,8 +983,7 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
   assert.equal(maxInFlight, 1, 'never two rounds overlapping');
 
   // stop() while the send to ops is in flight.
-  const stopping = running.stop();
-  stopped = true;
+  stop();
   let stopSettled = false;
   stopping.then(() => { stopSettled = true; }, () => { stopSettled = true; });
   assert.equal(signals[1]?.aborted, true, 'stop() aborts the signal of the send in flight');
