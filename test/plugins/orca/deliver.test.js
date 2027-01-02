@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as deliver from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, listTree } from './helpers.js';
 
 const { deliverMail } = deliver;
 
@@ -44,6 +44,9 @@ const REFUSED = (code = 'runtime_error') =>
   JSON.stringify({ ok: false, error: { code, message: 'kq has no chat c0ffee00-0000-4000-8000-000000000002' } }) + '\n';
 
 function world(t, orcaOptions = {}, { failOpen = false } = {}) {
+  // Register terminal cleanup before scratch so any child is killed before its
+  // folder is removed (2027-01-01).
+  const term = eventTerminals(t, { fail: failOpen });
   const s = scratch(t, 'orca-deliver-');
   const home = path.join(s.dir, 'home');
   const botFolder = path.join(home, '.orca', 'bots', 'kq');
@@ -51,7 +54,7 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
-  const term = terminals(s, { fail: failOpen });
+  const clock = eventClock(term.latestExit);
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin,
@@ -64,15 +67,17 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
       closeTerminal: term.closeTerminal,
       timeoutMs: 10_000,
       pollMs: 20,
+      now: clock.now,
+      sleep: clock.sleep,
       ...opts,
     });
-  return { s, home, botFolder, dir, fake, term, send };
+  return { s, home, botFolder, dir, fake, term, clock, send };
 }
 
 // Runs the real /bin/sh -c command like helpers terminals, and exposes the
 // child's exit event so eventClock wakes deliverMail on shell completion
 // rather than elapsed real time (2026-12-31).
-function eventTerminals(t) {
+function eventTerminals(t, { fail = false } = {}) {
   const opened = [];
   const closed = [];
   const procs = new Map();
@@ -96,6 +101,7 @@ function eventTerminals(t) {
     closed,
     latestExit: () => latestExit,
     async openTerminal({ path: cwd, title, command } = {}) {
+      if (fail) throw new Error('terminal.create failed');
       n += 1;
       const terminalId = `term-${n}`;
       opened.push({ terminalId, path: cwd, title, command });
@@ -424,15 +430,187 @@ test('any other result is uncertain', posixOnly, async (t) => {
   }
 });
 
+// Deterministic test clock for deliverMail deadline tests: time moves only on
+// advance(), and every sleep (poll or ref: false race) stays pending until
+// due or aborted (2027-01-01).
+function fakeClock(start = 0) {
+  let time = start;
+  let registered = 0;
+  const pending = new Set();
+  const watchers = new Set();
+  const notify = () => {
+    for (const watch of [...watchers]) watch();
+  };
+  const sleep = (ms, { signal, ref } = {}) =>
+    new Promise((resolve, reject) => {
+      const abortError = () => signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      if (signal?.aborted) {
+        reject(abortError());
+        return;
+      }
+      if (!(ms > 0)) {
+        resolve();
+        return;
+      }
+      registered += 1;
+      const sleeper = { seq: registered, at: time, due: time + ms, ref, resolve };
+      pending.add(sleeper);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (pending.delete(sleeper)) reject(abortError());
+        },
+        { once: true },
+      );
+      notify();
+    });
+  const newestAfter = (seq, filter) => [...pending].filter((s) => s.seq > seq && filter(s)).sort((a, b) => b.seq - a.seq)[0];
+  return {
+    now: () => time,
+    sleep,
+    advance(to) {
+      time = to;
+      for (const s of [...pending]) {
+        if (s.due <= time) {
+          pending.delete(s);
+          s.resolve();
+        }
+      }
+    },
+    sleeperAfter(seq, filter = () => true) {
+      return new Promise((resolve) => {
+        const watch = () => {
+          const s = newestAfter(seq, filter);
+          if (s) {
+            watchers.delete(watch);
+            resolve(s);
+          }
+        };
+        watchers.add(watch);
+        watch();
+      });
+    },
+  };
+}
+
+const oneTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+// Reads one newline-terminated line from a child's extra pipe fd (2027-01-01).
+function readLine(stream, label) {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    const onData = (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf('\n');
+      if (idx >= 0) {
+        cleanup();
+        resolve(buf.slice(0, idx));
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      reject(new Error(`ended before ${label} line`));
+    };
+    const onError = (err) => {
+      cleanup();
+      reject(err);
+    };
+    const cleanup = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', onError);
+    };
+    stream.on('data', onData);
+    stream.once('end', onEnd);
+    stream.once('error', onError);
+  });
+}
+
 test('no exit code within timeoutMs: uncertain, and the terminal is closed', posixOnly, async (t) => {
-  const w = world(t, { stdout: OK('late'), code: 0, sleepSeconds: 30 });
-  const started = Date.now();
-  const r = await w.send({ timeoutMs: 500, pollMs: 20 });
-  const took = Date.now() - started;
+  const opened = [];
+  const closed = [];
+  let proc = null;
+  let exited = null;
+  const killGroup = async () => {
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+      await exited;
+    }
+    proc?.stdio?.[3]?.destroy();
+    proc?.stdio?.[4]?.destroy();
+  };
+  // Register cleanup before scratch so the blocked child stops before dir removal.
+  t.after(killGroup);
+  const w = world(t);
+  const blockedBin = path.join(w.s.dir, 'blocked-orca');
+  fs.writeFileSync(
+    blockedBin,
+    '#!/bin/sh\nprintf \'started\\n\' >&3\nexec /bin/cat <&4 >/dev/null\n',
+  );
+  fs.chmodSync(blockedBin, 0o755);
+
+  const clock = fakeClock(0);
+  const timeoutMs = 500;
+  let ready;
+  const pending = w.send({
+    orcaBin: blockedBin,
+    timeoutMs,
+    pollMs: 20,
+    now: clock.now,
+    sleep: clock.sleep,
+    openTerminal: async ({ path: cwd, title, command }) => {
+      opened.push({ terminalId: 'term-1', path: cwd, title, command });
+      proc = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        env: { PATH: '/usr/bin:/bin', HOME: cwd },
+        detached: true,
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+      });
+      exited = new Promise((resolve) => {
+        proc.once('exit', resolve);
+        proc.once('error', resolve);
+      });
+      ready = readLine(proc.stdio[3], 'started');
+      return { terminalId: 'term-1' };
+    },
+    closeTerminal: async (id) => {
+      closed.push(id);
+      await killGroup();
+    },
+  });
+  let settled = false;
+  pending.then(() => { settled = true; }, () => { settled = true; });
+
+  assert.equal(await ready, 'started', 'set-up: blocked orca started running');
+  let seq = 0;
+  for (;;) {
+    const poll = await Promise.race([
+      clock.sleeperAfter(seq, (s) => s.ref !== false),
+      pending.then((early) => {
+        throw new Error(`deliverMail settled early: ${JSON.stringify(pick(early))}`);
+      }),
+    ]);
+    seq = poll.seq;
+    if (poll.due >= timeoutMs) break;
+    clock.advance(poll.due);
+    await oneTurn();
+  }
+  clock.advance(timeoutMs - 1);
+  await oneTurn();
+  assert.equal(settled, false, `still waiting just before timeoutMs (${timeoutMs - 1} ms)`);
+
+  clock.advance(timeoutMs);
+  for (let i = 0; i < 8; i += 1) await oneTurn();
+  assert.equal(settled, true, `settled right at timeoutMs (${timeoutMs} ms)`);
+  const r = await pending;
   assert.deepEqual(pick(r), { outcome: 'uncertain' });
-  assert.ok(took >= 400, `it waited about timeoutMs (${took} ms)`);
-  assert.ok(took < 8000, `it gave up near timeoutMs (${took} ms)`);
-  assertClosedOwn(w);
+  assert.equal(opened.length, 1, 'one terminal opened');
+  assert.deepEqual(closed, [opened[0].terminalId], 'closed exactly the terminal it opened');
+  assert.deepEqual(listTree(w.dir), [], 'no file of its own left in dir');
 });
 
 test('openTerminal rejecting: failed, and nothing to close', posixOnly, async (t) => {

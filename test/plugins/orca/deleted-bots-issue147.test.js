@@ -26,6 +26,7 @@ process.env.TZ = 'UTC';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 // As namespaces, so a missing export fails its own tests and not the file.
@@ -36,12 +37,14 @@ import { setChat, chatIdentity } from '../../../core/chats.js';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
 import { LAST_MAIL, split } from '../../core/helpers/answers.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch, pullsOut } from '../../core/fixtures/held-watch.js';
 import {
-  A, HOUR, notice, KQ_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
-  makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, writeOrcaIdentity,
+  A, T0, HOUR, notice, KQ_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
+  makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, orcaStore, writeOrcaIdentity,
   messageState, leaseHolder,
 } from './helpers.js';
 
@@ -240,8 +243,9 @@ test('syncHomes with no gone, or one that says no, keeps every named chat', (t) 
 
 test('startWaker gives gone to its home sync: the chat of a deleted bot loses its name, and its waiting notice goes to the fallback\'s Home Chat', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue147-waker-');
+  const clock = heldClock(t, T0);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = T0 - MINUTE;
   const ctx = orcaStore(s, home, { base });
   const bots = new Map([
     ['kq', makeBotFolder(home, 'kq', KQ_ID)],
@@ -264,16 +268,111 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
     fallback: 'shop-helper',
     log: () => {},
   });
-  s.onCleanup(() => waker.stop());
-  await waitFor(() => messageState(ctx.store, made.id) === 'read', { timeoutMs: 8000, what: 'the notice for gone/review to be delivered' });
+  let stoppedCleanly = false;
+  s.onCleanup(async () => {
+    if (!stoppedCleanly) await clock.finish(waker.stop(), 'waker.stop()');
+  });
+  await clock.until(() => messageState(ctx.store, made.id) === 'read', 'the notice for gone/review to be delivered', 8000);
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
   assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kq', name: 'review' }, 'kq/review stays');
   assert.deepEqual(calls.map((c) => [c.botId, c.chatId]), [[HELPER_ID, null]], 'once, to the Home Chat of the fallback');
+
+  const callsBeforeStop = calls.length;
+  await clock.finish(waker.stop(), 'waker.stop()');
+  stoppedCleanly = true;
+  await clock.runDue();
+  await watch(clock, 10, () => {
+    assert.equal(calls.length, callsBeforeStop, 'no late wake after waker.stop()');
+  });
 });
 
 // ------------------------------------------------------------ the whole mailroom
 
 const THROWS = new Error('orca: not running');
+
+// Runs the real /bin/sh -c command and tracks in-flight child exit promises so
+// the held clock pauses while an OS shell child finishes writing mail.exit
+// (2027-01-01).
+function trackedTerminals() {
+  const opened = [];
+  const closed = [];
+  const procs = new Map();
+  const inFlight = new Set();
+  let n = 0;
+  const killGroup = async (proc) => {
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+    if (inFlight.has(proc.exited)) {
+      await proc.exited;
+    }
+  };
+  const drain = async () => {
+    for (;;) {
+      const active = [...procs.values()].filter(
+        (proc) => (proc.exitCode === null && proc.signalCode === null) || inFlight.has(proc.exited),
+      );
+      if (active.length === 0) break;
+      await Promise.all(active.map((proc) => killGroup(proc)));
+    }
+  };
+  return {
+    opened,
+    closed,
+    drain,
+    hasInFlight: () => inFlight.size > 0,
+    async waitInFlight() {
+      while (inFlight.size > 0) await Promise.all([...inFlight]);
+    },
+    async openTerminal({ path: cwd, title, command } = {}) {
+      n += 1;
+      const terminalId = `term-${n}`;
+      opened.push({ terminalId, path: cwd, title, command });
+      const proc = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        env: { PATH: '/usr/bin:/bin', HOME: cwd },
+        detached: true,
+        stdio: 'ignore',
+      });
+      const exited = new Promise((resolve) => {
+        const finish = () => {
+          inFlight.delete(exited);
+          resolve();
+        };
+        proc.once('exit', finish);
+        proc.once('error', finish);
+      });
+      proc.exited = exited;
+      inFlight.add(exited);
+      procs.set(terminalId, proc);
+      return { terminalId };
+    },
+    async closeTerminal(terminalId) {
+      closed.push(terminalId);
+      const proc = procs.get(terminalId);
+      if (proc) await killGroup(proc);
+    },
+  };
+}
+
+// Abortable wait on the held clock (never calls clock.advance re-entrantly).
+function clockDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 // A mailroom over a home whose folders are kq, shop-helper (the fallback) and
 // gone; the named chats kq/review, kq/old and gone/review hold their names since
@@ -281,11 +380,15 @@ const THROWS = new Error('orca: not running');
 // (0, 1, …); an Error is thrown. seen[i] is the set of chat ids in `chats` when
 // Orca was asked for the i-th time, so after the i answers before it.
 async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson } = {}) {
-  const term = terminals(t);
+  const term = trackedTerminals();
   const s = scratch(t, 'issue147-mailroom-');
+  const clock = heldClock(t, T0);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = T0 - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
+  // Drain terminals after running.stop(), post-stop assertions, and check.close(),
+  // but before ctx.lease.release(), ctx.store.close(), and scratch rmSync (2027-01-01).
+  s.onCleanup(() => term.drain());
   writeOrcaIdentity(home, { config: { fallback: 'shop-helper' } });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
@@ -311,24 +414,12 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     // From the second answer on the mailroom holds the lease, so its rounds write.
     // Honor abort so shutdown settles cleanly even when the lease is unavailable.
     if (i === 1) {
-      const deadline = performance.now() + 20_000;
       while (leaseHolder(check) === null) {
         signal?.throwIfAborted();
-        if (performance.now() > deadline) throw new Error('timed out after 20000 ms waiting for the mailroom to take the lease');
-        await new Promise((resolve, reject) => {
-          const onAbort = () => {
-            clearTimeout(timer);
-            reject(signal.reason ?? new Error('aborted'));
-          };
-          const timer = setTimeout(() => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve();
-          }, 20);
-          signal?.addEventListener('abort', onAbort, { once: true });
-        });
+        await clockDelay(20, signal);
       }
     }
-    const given = await answer(i, { store: check, lists });
+    const given = await answer(i, { store: check, lists, signal });
     if (given instanceof Error) throw given;
     return structuredClone(given);
   };
@@ -336,13 +427,75 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
+  const pubsub = google.client('orca');
+  const outPulls = pullsOut(pubsub, 20);
   const errors = [];
   const running = await startOrcaMailroom({
     home, orcaBin: orcaBin.bin, orca, openTerminal: term.openTerminal, closeTerminal: term.closeTerminal,
-    pubsub: google.client('orca'), tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
+    pubsub, tokens: TOKENS, certs, mailroom: { ...FAST, onError: (e) => errors.push(e.message) },
     wakeEveryMs: 10, botsEveryMs: 10, goneAfterLists, log: () => {},
   });
-  s.onCleanup(() => running.stop());
+  let stoppedCleanly = false;
+  // Failure-only cleanup: release and close the mailroom lease/store only if
+  // normal stop() failed, so clean passes never mask a product close bug.
+  s.onCleanup(() => {
+    if (stoppedCleanly) return;
+    try { running.mailroom?.lease?.release?.(); } catch {}
+    try { running.mailroom?.lease?.store?.close?.(); } catch {}
+  });
+  // Normal stop (runs before failure-only cleanup, check.close(), and rmSync).
+  s.onCleanup(async () => {
+    const openedBefore = term.opened.length;
+    const seenBefore = seen.length;
+    const pullsBefore = pubsub.calls.length;
+    const waitMs = Math.max(20, outPulls()) + 50;
+    const assertNoLateCalls = (cause) => {
+      try {
+        assert.equal(term.opened.length, openedBefore, 'no late terminal open after stop');
+        assert.equal(seen.length, seenBefore, 'no late Orca list lookup after stop');
+        assert.equal(pubsub.calls.length, pullsBefore, 'no late Pub/Sub call after stop');
+      } catch (assertionErr) {
+        if (cause === undefined) throw assertionErr;
+        Object.defineProperty(assertionErr, 'cause', {
+          value: cause,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+        throw assertionErr;
+      }
+    };
+    try {
+      await clock.finish(running.stop(), 'running.stop()', waitMs);
+    } catch (err) {
+      // Check recorded calls even when stop() rejects, preserving err as cause (2027-01-01).
+      assertNoLateCalls(err);
+      throw err;
+    }
+    stoppedCleanly = true;
+    await clock.runDue();
+    await watch(clock, 20, () => assertNoLateCalls());
+  });
+
+  // Drives the held clock until done() holds, pausing the clock whenever a
+  // real OS shell child spawned by openTerminal is finishing.
+  const waitUntil = async (done, what, limitMs = 20_000) => {
+    await clock.runDue();
+    for (let i = 0; i < limitMs && !done(); i += 1) {
+      if (term.hasInFlight()) {
+        await term.waitInFlight();
+        await clock.runDue();
+        if (done()) return;
+      }
+      await clock.advance(1);
+    }
+    if (term.hasInFlight()) {
+      await term.waitInFlight();
+      await clock.runDue();
+    }
+    assert.ok(done(), `${what}: not within ${limitMs} ms of the test's clock`);
+  };
+
   return {
     check,
     seen,
@@ -352,8 +505,9 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     errors,
     gonePath: gone.path,
     holds: (chat) => chatIdentity(check, chat) !== null,
-    asked: (n) => waitFor(() => seen.length >= n, { timeoutMs: 20_000, what: `Orca to be asked for its list ${n} times` }),
-    untilGone: () => waitFor(() => chatIdentity(check, GONE_S) === null, { timeoutMs: 8000, what: 'the row of gone/review to go' }),
+    waitUntil,
+    asked: (n) => waitUntil(() => seen.length >= n, `Orca to be asked for its list ${n} times`),
+    untilGone: () => waitUntil(() => chatIdentity(check, GONE_S) === null, 'the row of gone/review to go', 8000),
     async publish({ n, ...rest }) {
       const now = Date.now();
       const m = notice({ n, wake: true, created: now - 1000, expires: now + HOUR, ...rest });
@@ -374,7 +528,7 @@ test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice 
   // Lists 1, 2 and 3 were without it: before the third, the row was there.
   for (const i of [0, 1, 2, 3]) assert.ok(w.seen[i].has(GONE_S), `after ${i} answers the row is still there`);
   const id = await w.publish({ n: 1, toBot: 'gone', toChat: 'review', body: 'the build is done' });
-  await waitFor(() => messageState(w.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice for gone/review to be delivered' });
+  await w.waitUntil(() => messageState(w.check, id) === 'read', 'the notice for gone/review to be delivered', 15_000);
   assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
   assert.equal(split(w.orcaBin.body(), LAST_MAIL).text, 'the build is done', 'with the text of the notice');
   assert.ok(w.holds(OWN_S), 'the open chat kq/review keeps its name');
@@ -388,7 +542,7 @@ test('a notice that already waits for gone/review reaches the fallback once the 
     seed: [{ n: 1, toBot: 'gone', toChat: 'review', wake: true, body: 'it waited' }],
   });
   const [made] = w.made;
-  await waitFor(() => messageState(w.check, made.id) === 'read', { timeoutMs: 10_000, what: 'the waiting notice to be delivered' });
+  await w.waitUntil(() => messageState(w.check, made.id) === 'read', 'the waiting notice to be delivered', 10_000);
   assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
   assert.equal(split(w.orcaBin.body(), LAST_MAIL).text, 'it waited');
   assert.equal(w.holds(GONE_S), false);
@@ -439,10 +593,10 @@ test('a bot.json that cannot be read for many lists, while Orca lists the bot ho
 
 // The chat LATE_S takes gone/late while Orca is asked for list number TAKEN, so
 // after that list was asked for and before the next one is.
-const takesLateAt = (TAKEN, script = []) => async (i, { store, lists }) => {
+const takesLateAt = (TAKEN, script = []) => async (i, { store, lists, signal }) => {
   if (i === TAKEN) {
     setChat(store, { chat: LATE_S, bot: 'gone', name: 'late' });
-    await sleep(20); // so a time taken after the answer would be later
+    await clockDelay(20, signal); // so a time taken after the answer would be later
   }
   return lists[script[i - TAKEN] ?? 'without'];
 };
@@ -454,7 +608,7 @@ test('a chat that takes the name of a deleted bot while Orca is asked keeps it u
   assert.equal(w.seen[TAKEN].has(GONE_S), false, 'set-up: the older chat of the bot has lost its name already');
   // Lists TAKEN + 1, + 2 and + 3 were asked for after it; list TAKEN before.
   for (let i = TAKEN + 1; i <= TAKEN + 3; i += 1) assert.ok(w.seen[i].has(LATE_S), `after ${i - TAKEN - 1} lists asked for since, it keeps its name`);
-  await waitFor(() => !w.holds(LATE_S), { timeoutMs: 8000, what: 'the third of those lists to take the name' });
+  await w.waitUntil(() => !w.holds(LATE_S), 'the third of those lists to take the name', 8000);
 });
 
 test('the chat of a new bot takes its name after many lists without that bot: short lists do not take it, and once the bot is listed the count starts again', posix, async (t) => {
@@ -463,5 +617,5 @@ test('the chat of a new bot takes its name after many lists without that bot: sh
   await w.asked(TAKEN + script.length + 3);
   assert.equal(w.seen[TAKEN].has(GONE_S), false, 'set-up: a chat with an older name of that bot has lost it');
   for (let i = TAKEN + 1; i < TAKEN + script.length + 3; i += 1) assert.ok(w.seen[i].has(LATE_S), `after ${i} answers gone/late keeps its name`);
-  await waitFor(() => !w.holds(LATE_S), { timeoutMs: 8000, what: 'three lists in a row without the bot to take the name' });
+  await w.waitUntil(() => !w.holds(LATE_S), 'three lists in a row without the bot to take the name', 8000);
 });
