@@ -322,6 +322,8 @@ function sendLineValues(command) {
 // waits for the shell to end. Every terminal opened is recorded; every
 // terminal still running when the test ends is killed. Any other command line
 // is refused: openTerminal rejects, records nothing and runs nothing.
+// exited(terminalId) resolves with the exit code of that terminal's shell
+// once it has ended (null for an id that was never opened).
 // `fail`: openTerminal rejects. `noId`: the command runs, but openTerminal
 // resolves { terminalId: null } (noId true) or {} (noId 'missing'): no id
 // came back.
@@ -372,6 +374,9 @@ export function terminals(t, { fail = false, noId = false } = {}) {
       closed.push(terminalId);
       const proc = procs.get(terminalId);
       if (proc) await killGroup(proc);
+    },
+    exited(terminalId) {
+      return procs.get(terminalId)?.exited ?? Promise.resolve(null);
     },
   };
 }

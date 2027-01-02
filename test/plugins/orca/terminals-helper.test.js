@@ -13,13 +13,14 @@
 //   (a `;`, `$(...)`, backticks, a newline, a quote inside a path, a flag of
 //   its own) never runs.
 // The helper is POSIX-only, as the fake orca is a shell script. Each wait for
-// the line's result is for its exit file, with a safety bound only.
+// the line's result is for the end of its shell (exited), an event: no bound
+// but the test's own.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { fakeOrcaBin, terminals, KQ_ID, HOME_S } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
@@ -47,7 +48,8 @@ function world(t, orcaOptions = {}, termOptions = {}) {
   fs.writeFileSync(path.join(run, 'mail.body'), 'the body of the mail');
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
   const read = (name) => (fs.existsSync(path.join(run, name)) ? fs.readFileSync(path.join(run, name), 'utf8') : null);
-  const ended = () => waitFor(() => fs.existsSync(path.join(run, 'mail.exit')), { timeoutMs: 20_000, what: 'the send line to write its exit file' });
+  // The shell of the last terminal opened has ended: the files are final.
+  const ended = async () => assert.equal(await term.exited(term.opened.at(-1).terminalId), 0, 'the shell of the line ended with 0');
   return { s, term, where, run, fake, read, ended };
 }
 
