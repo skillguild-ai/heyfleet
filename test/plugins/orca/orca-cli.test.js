@@ -163,10 +163,18 @@ for (const what of ['ends 8 s later', 'would run for minutes']) {
     assert.equal(alive(pid), true, 'set-up: the child is alive before the deadline');
     assert.equal(settled, false, 'lookup is still pending before the deadline');
 
+    // Advance to the configured timeout before killing so the total window matches NEAR (2027-01-01).
+    await clock.advance(LIMIT);
+    assert.equal(settled, false, 'lookup is still pending at the timeout before kill');
+
     // Fire the simulated execFile timeout using the configured killSignal.
     call.child.kill(call.options.killSignal ?? 'SIGTERM');
     const closed = await call.closed;
-    await clock.until(() => settled, `lookup to reject within ${NEAR} ms after kill`, NEAR);
+    await clock.until(
+      () => settled,
+      `lookup to reject within ${NEAR} ms total (${NEAR - LIMIT} ms after kill)`,
+      NEAR - LIMIT,
+    );
     const outcome = await lookup;
 
     assert.equal(outcome, 'rejected', `the lookup rejects at the limit of ${LIMIT} ms`);

@@ -406,11 +406,14 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
     text: TEXT,
     path: w.botFolder,
     dir: w.dir,
-    openTerminal: w.term.openTerminal,
+    openTerminal: async (opts) => {
+      const opened = await w.term.openTerminal(opts);
+      // Advance 550 ms before returning so poll and close share the 600 ms deadline (2027-01-01).
+      clock.jump(timeoutMs - 50);
+      return opened;
+    },
     closeTerminal: (id) => {
       closed.push(id);
-      // Restore 550 ms elapsed before the close wait so 50 ms remain until timeoutMs (2027-01-01).
-      clock.jump(timeoutMs - 50);
       return close.promise;
     },
     timeoutMs,
@@ -471,11 +474,14 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
     text: TEXT,
     path: w.botFolder,
     dir: w.dir,
-    openTerminal: w.term.openTerminal,
+    openTerminal: async (opts) => {
+      const opened = await w.term.openTerminal(opts);
+      // Advance 550 ms before returning so poll and close share the 600 ms deadline (2027-01-01).
+      clock.jump(timeoutMs - 50);
+      return opened;
+    },
     closeTerminal: (id) => {
       closed.push(id);
-      // Restore 550 ms elapsed before the close wait so 50 ms remain until timeoutMs (2027-01-01).
-      clock.jump(timeoutMs - 50);
       return close.promise;
     },
     timeoutMs,

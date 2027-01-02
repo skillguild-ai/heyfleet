@@ -449,14 +449,32 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     const seenBefore = seen.length;
     const pullsBefore = pubsub.calls.length;
     const waitMs = Math.max(20, outPulls()) + 50;
-    await clock.finish(running.stop(), 'running.stop()', waitMs);
+    const assertNoLateCalls = (cause) => {
+      try {
+        assert.equal(term.opened.length, openedBefore, 'no late terminal open after stop');
+        assert.equal(seen.length, seenBefore, 'no late Orca list lookup after stop');
+        assert.equal(pubsub.calls.length, pullsBefore, 'no late Pub/Sub call after stop');
+      } catch (assertionErr) {
+        if (cause === undefined) throw assertionErr;
+        Object.defineProperty(assertionErr, 'cause', {
+          value: cause,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+        throw assertionErr;
+      }
+    };
+    try {
+      await clock.finish(running.stop(), 'running.stop()', waitMs);
+    } catch (err) {
+      // Check recorded calls even when stop() rejects, preserving err as cause (2027-01-01).
+      assertNoLateCalls(err);
+      throw err;
+    }
     stoppedCleanly = true;
     await clock.runDue();
-    await watch(clock, 20, () => {
-      assert.equal(term.opened.length, openedBefore, 'no late terminal open after stop');
-      assert.equal(seen.length, seenBefore, 'no late Orca list lookup after stop');
-      assert.equal(pubsub.calls.length, pullsBefore, 'no late Pub/Sub call after stop');
-    });
+    await watch(clock, 20, () => assertNoLateCalls());
   });
 
   // Drives the held clock until done() holds, pausing the clock whenever a
