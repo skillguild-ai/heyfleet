@@ -16,11 +16,8 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import util from 'node:util';
 import { readCard } from '../../core/directory.js';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
@@ -66,93 +63,6 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 const run = (w, opts = {}) => setup({ harness: 'codex', ...w.deps(), ...opts });
 const check = (h, name) => h.checks.find((c) => c.name === name);
-
-// Wraps world(t) so `<fakeNode> --version` answers in this process with no
-// child, so no deadline decides the result (2027-01-02). Answers only when
-// the launch path, cwd, and on-disk fixture still match; forwards original
-// arguments unchanged on pass-through. Reuses one wrapper and version map per
-// test `t` so repeated calls on the same `t` restore childProcess.execFile
-// (with its promisify.custom) cleanly on t.after.
-const fakeNodeVersionsByTest = new WeakMap();
-
-function fakeNodeWorld(t) {
-  const w = world(t);
-  let versions = fakeNodeVersionsByTest.get(t);
-  if (!versions) {
-    versions = new Map();
-    fakeNodeVersionsByTest.set(t, versions);
-    const realExecFile = childProcess.execFile;
-    const realCustom = realExecFile[util.promisify.custom];
-    const lookup = (file, args, options) => {
-      if (typeof file !== 'string' || file.length === 0 || file.includes('\0')) return undefined;
-      if (!Array.isArray(args) || args.length !== 1 || args[0] !== '--version') return undefined;
-      if (file.endsWith('/') || file.endsWith('\\') || file.endsWith(path.sep)) return undefined;
-      if (!file.includes('/') && !file.includes('\\') && !file.includes(path.sep)) return undefined;
-      if (options !== undefined && options !== null && typeof options !== 'object') return undefined;
-      if (options?.shell) return undefined;
-      const hasOpts = options && typeof options === 'object';
-      if (hasOpts && options.cwd !== undefined && options.cwd !== null) {
-        if (typeof options.cwd !== 'string') return undefined;
-        try {
-          if (!fs.statSync(options.cwd).isDirectory()) return undefined;
-        } catch {
-          return undefined;
-        }
-      }
-      const base = hasOpts && typeof options.cwd === 'string' ? options.cwd : process.cwd();
-      const entry = versions.get(path.resolve(base, file));
-      if (!entry) return undefined;
-      const targetPath = path.isAbsolute(file) ? file : path.join(base, file);
-      try {
-        if (!fs.statSync(targetPath).isFile()) return undefined;
-        fs.accessSync(targetPath, fs.constants.X_OK);
-        if (!fs.readFileSync(targetPath).equals(entry.content)) return undefined;
-      } catch {
-        return undefined;
-      }
-      return entry.version;
-    };
-    function wrappedExecFile(file, args, options, callback) {
-      if (typeof args === 'function') return Reflect.apply(realExecFile, this, arguments);
-      const cb = typeof options === 'function' ? options : callback;
-      const opts = typeof options === 'function' ? undefined : options;
-      const version = lookup(file, args, opts);
-      if (version !== undefined && typeof cb === 'function') {
-        process.nextTick(cb, null, `${version}\n`, '');
-        return undefined;
-      }
-      return Reflect.apply(realExecFile, this, arguments);
-    }
-    if (typeof realCustom === 'function') {
-      wrappedExecFile[util.promisify.custom] = function (file, args, options) {
-        const version = lookup(file, args, options);
-        if (version !== undefined) {
-          return new Promise((resolve) => {
-            process.nextTick(resolve, { stdout: `${version}\n`, stderr: '' });
-          });
-        }
-        return Reflect.apply(realCustom, this, arguments);
-      };
-    }
-    childProcess.execFile = wrappedExecFile;
-    syncBuiltinESMExports();
-    t.after(() => {
-      versions.clear();
-      fakeNodeVersionsByTest.delete(t);
-      childProcess.execFile = realExecFile;
-      syncBuiltinESMExports();
-    });
-  }
-  return {
-    ...w,
-    fakeNode(name, version) {
-      const folder = w.fakeNode(name, version);
-      const nodeFile = path.resolve(folder, 'node');
-      versions.set(nodeFile, { version, content: Buffer.from(`#!/bin/sh\necho ${version}\n`) });
-      return folder;
-    },
-  };
-}
 
 // A world with one finished setup of codex (no robot).
 async function setUp(t, opts = {}) {
@@ -900,7 +810,7 @@ describe('setup: a live mailroom holds the lease and no card was published', { s
 
 describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.md "Each plugin")', { skip: SKIP }, () => {
   test('node-path and gcloud-dir hold the paths found on PATH, skipping a Node 24 found first', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n24 = w.fakeNode('node24', 'v24.22.0');
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: [n24, n26, w.bin].join(path.delimiter) };
@@ -913,7 +823,7 @@ describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.
   });
 
   test('gcloud given as a path: gcloud-dir is its folder', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: n26 };
     const r = await run(w, { harness: 'antigravity', env, gcloud: path.join(w.bin, 'gcloud') });
@@ -922,7 +832,7 @@ describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.
   });
 
   test('a second run writes neither file again', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
     await run(w, { harness: 'antigravity', env });
@@ -933,7 +843,7 @@ describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.
   });
 
   test('no Node 26 on PATH: a problem naming Node 26, nothing written', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n24 = w.fakeNode('node24', 'v24.22.0');
     const env = { ...w.env, PATH: [n24, w.bin].join(path.delimiter) };
     const r = await run(w, { harness: 'antigravity', env });
@@ -942,7 +852,7 @@ describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.
   });
 
   test('another harness writes neither node-path nor gcloud-dir', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
     const r = await run(w, { harness: 'codex', env });
@@ -1051,7 +961,7 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
 
   // Antigravity also has the gcloud-dir check.
   test('antigravity adds the node-path and gcloud-dir checks, ok when both are right', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
     const r = await run(w, { harness: 'antigravity', env });
@@ -1584,7 +1494,7 @@ describe('antigravity saves absolute paths and doctor checks both', { skip: SKIP
   }
 
   test('relative PATH entries: node-path and gcloud-dir hold absolute paths', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: ['node26', 'bin'].join(path.delimiter) };
     const { r, cwd } = await inFolder(w.s.dir, async () => ({
@@ -1599,7 +1509,7 @@ describe('antigravity saves absolute paths and doctor checks both', { skip: SKIP
   });
 
   test('a relative gcloud option: gcloud-dir holds an absolute path', async (t) => {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: n26 };
     const { r, cwd } = await inFolder(w.s.dir, async () => ({
@@ -1613,7 +1523,7 @@ describe('antigravity saves absolute paths and doctor checks both', { skip: SKIP
 
   // A healthy antigravity setup, then the change; doctor must fail the check.
   async function antigravityDoctor(t, change) {
-    const w = fakeNodeWorld(t);
+    const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
     const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
     const r = await run(w, { harness: 'antigravity', env });

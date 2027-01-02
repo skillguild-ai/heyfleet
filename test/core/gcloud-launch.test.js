@@ -167,7 +167,9 @@ describe('createTokenHelper keeps the reason of a failure', { skip: SKIP }, () =
   test('gcloud ran and exited non-zero: reason exit', async (t) => {
     const w = world(t);
     w.setGcloud({ helper: 'fail' });
-    await expectReason(() => createTokenHelper({ command: 'gcloud', env: w.env }).accessToken({ account: OWNER }), 'exit');
+    // A bare name is looked up on PATH and run as a child: with no deadline
+    // (timeoutMs 0), so only its exit decides (2027-01-02).
+    await expectReason(() => createTokenHelper({ command: 'gcloud', env: w.env, timeoutMs: 0 }).accessToken({ account: OWNER }), 'exit');
   });
 
   test('gcloud not on PATH: reason start', async (t) => {

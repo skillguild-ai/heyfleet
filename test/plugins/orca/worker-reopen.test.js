@@ -16,8 +16,9 @@
 // startWorker, settles promise chains on real setImmediate turns, and bounds
 // worker.stop() on the mock clock. Fake child async close/finish/kill callbacks
 // use real setImmediate so they do not stall on mock timers. parseIdle runs in
-// a child process with a static script and process.argv inputs, bounded only by
-// a real-time OS safety limit.
+// a child process with a static script and process.argv inputs, waited for by
+// its 'close' or 'error' event with no bound but the test's own timeout
+// (2027-01-02: a real-time limit there failed the test when timers run short).
 //
 // Orca's host and spawn are stand-ins, as in worker.test.js: spawn hands back
 // a fake child, with a stream for each stdio entry given as 'pipe' and null
@@ -46,7 +47,7 @@ const T = { timeout: 30_000 };
 const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
 const STOP_LIMIT_MS = 5_000;
 const STOP_CLEANUP_LIMIT_MS = 15_000;
-const OS_LONG = 15_000; // real-time safety limit on child process exit
+const OS_LONG = 15_000; // real-time limit on the cleanup of fake children only
 
 // Real timers captured before any test enables Node's mock timers.
 const realSetImmediate = setImmediate;
@@ -549,12 +550,13 @@ const PARSE_IDLE_SCRIPT = [
 
 // Imports bin/reopen.js in a child with a scratch HOME and no PATH, calls
 // parseIdle on each sample, and prints the results as JSON on one line.
-async function parseInChild(t, samples) {
+// `node`: the program to start, by default this Node.
+async function parseInChild(t, samples, { node = process.execPath } = {}) {
   const s = scratch(t, 'issue65-parse-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const child = spawnReal(
-    process.execPath,
+    node,
     ['--input-type=module', '-e', PARSE_IDLE_SCRIPT, pathToFileURL(REOPEN_BIN).href, JSON.stringify(samples)],
     {
       cwd: s.dir,
@@ -566,12 +568,21 @@ async function parseInChild(t, samples) {
   let stderr = '';
   child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
   child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
-  const exited = new Promise((resolve) => child.once('close', (c, sig) => resolve({ code: c, signal: sig })));
-  s.onCleanup(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await realWithin(exited, OS_LONG, 'child cleanup');
+  // A child that cannot start gives 'error' and no 'close' (2027-01-02): that
+  // ends the wait at once, and the assertion below names the error.
+  const exited = new Promise((resolve) => {
+    child.once('error', (error) => resolve({ error }));
+    child.once('close', (c, sig) => resolve({ code: c, signal: sig }));
   });
-  const done = await realWithin(exited, OS_LONG, 'the child to exit');
+  // A child that never started (no pid) has nothing to end, and gives no
+  // 'close' to wait for; one that runs is killed, and then ends.
+  s.onCleanup(async () => {
+    if (child.pid === undefined) return;
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  });
+  const done = await exited;
+  assert.equal(done.error, undefined, `the child started (${done.error?.code}: ${done.error?.message})`);
   const line = stdout.split('\n').find((l) => l.startsWith('RESULT '));
   assert.ok(line, `the import ran nothing that ended the child first (code ${done.code}, stdout ${JSON.stringify(stdout)}, stderr ${JSON.stringify(stderr)})`);
   assert.ok(!stderr.includes('heyfleet reopen'), `importing bin/reopen.js runs no pass (stderr ${JSON.stringify(stderr)})`);
@@ -588,4 +599,27 @@ test('parseIdle: HIDIdleTime in ns from ioreg output, as whole milliseconds roun
     '    |   "HIDIdleTime" = 600000000000\n',
   ]);
   assert.deepEqual(out, [712345, null, null, 0, 0, 600000]);
+});
+
+// A child that cannot start (here: no such program, ENOENT) fails the test at
+// once by an assertion that names the error, with no uncaught exception and
+// no wait for a bound (2027-01-02). A spawn error that parseInChild left
+// unhandled would be uncaught: that ends the wait here too, so the test then
+// fails at once as well, and never waits for its timeout.
+test('parseInChild: a child that cannot start fails at once by an assertion naming its spawn error', T, async (t) => {
+  const missing = path.join(repoRoot, '.tmp', 'no-such-folder', 'node');
+  assert.equal(fs.existsSync(missing), false, 'set-up: no such program');
+  let onUncaught;
+  const uncaught = new Promise((resolve) => {
+    onUncaught = resolve;
+    process.once('uncaughtException', onUncaught);
+  });
+  t.after(() => process.off('uncaughtException', onUncaught));
+  const outcome = await Promise.race([
+    parseInChild(t, [IOREG], { node: missing }).then((value) => ({ value }), (error) => ({ error })),
+    uncaught.then((error) => ({ uncaught: error })),
+  ]);
+  assert.equal(outcome.uncaught, undefined, `no uncaught exception: ${outcome.uncaught?.stack}`);
+  assert.equal(outcome.error?.code, 'ERR_ASSERTION', `an assertion, not ${outcome.error?.stack ?? JSON.stringify(outcome.value)}`);
+  assert.match(outcome.error.message, /ENOENT/, 'it names the spawn error');
 });

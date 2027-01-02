@@ -90,7 +90,9 @@ const C2 = '019b2e3a-7c41-7d22-9e10-0000000000c2';
 // (the Codex plugin's server: codexPlugin true), submitTimeoutMs.
 async function serve(t, harness, home, { pubsub, tokens = TOKENS, codexPlugin = false, opener, panelPress, openChat, choice, submitTimeoutMs = 300 } = {}) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 30_000 });
+  // No reply deadline: the case's own bound (T) stops a server that hangs,
+  // and no timer decides a reply (2027-01-02).
+  const client = mcpClient(input, output, { timeoutMs: null });
   let server;
   const press = panelPress === undefined ? {} : { panelPress };
   const choiceOpt = choice === undefined ? {} : { choice };

@@ -95,6 +95,13 @@ export async function keepsLease(t, store, lease, takeoverMs, { waiting = [] } =
   }, { waiting });
 }
 
+// A child process on IPC. No timer bounds a wait for it (2027-01-02): a
+// request ends by its reply, waitMessage by the message it names, and both by
+// the child's end. Once the child has exited and its standard error and IPC
+// channel are closed ('close'), every request and every wait for a message
+// still pending rejects with the exit code or signal and that standard error,
+// and so does each one asked after that. A test's own timeout is the only
+// bound against a child that hangs.
 class Child {
   constructor(script, args) {
     this.stderr = '';
@@ -104,16 +111,16 @@ class Child {
     });
     this.proc.stderr.on('data', (d) => { this.stderr += d; });
     this.nextId = 1;
-    this.pending = new Map();
+    this.pending = new Map(); // rid -> { cmd, resolve, reject }
     this.messages = [];
     this.waiters = [];
+    this.ended = null; // once the child is gone: (what) => the Error a wait for `what` gets
     this.exited = new Promise((resolve) => {
-      this.proc.once('exit', (code, signal) => {
-        for (const { reject, timer } of this.pending.values()) {
-          clearTimeout(timer); // a child that is gone keeps no timer of its requests
-          reject(new Error(`child exited (code ${code}, signal ${signal}) before replying. stderr: ${this.stderr}`));
-        }
+      this.proc.once('close', (code, signal) => {
+        this.ended = (what) => new Error(`child exited (code ${code}, signal ${signal}) before ${what}. stderr: ${this.stderr}`);
+        for (const { cmd, reject } of this.pending.values()) reject(this.ended(`replying to '${cmd}'`));
         this.pending.clear();
+        for (const w of this.waiters.splice(0)) w.reject(this.ended(`sending a '${w.type}' message`));
         resolve({ code, signal });
       });
     });
@@ -121,16 +128,14 @@ class Child {
       if (m && m.rid && this.pending.has(m.rid)) {
         const p = this.pending.get(m.rid);
         this.pending.delete(m.rid);
-        clearTimeout(p.timer);
         p.resolve(m);
         return;
       }
       this.messages.push(m);
       this.onNote?.(m);
       for (const w of [...this.waiters]) {
-        if (w.match(m)) {
+        if (m && m.type === w.type) {
           this.waiters.splice(this.waiters.indexOf(w), 1);
-          clearTimeout(w.timer);
           w.resolve(m);
         }
       }
@@ -140,31 +145,26 @@ class Child {
   get pid() { return this.proc.pid; }
 
   // Resolve with the first message (past or future) of the given type.
-  waitMessage(type, timeoutMs = 10000) {
+  waitMessage(type) {
     const found = this.messages.find((m) => m && m.type === type);
     if (found) return Promise.resolve(found);
+    if (this.ended) return Promise.reject(this.ended(`sending a '${type}' message`));
     return new Promise((resolve, reject) => {
-      const w = { match: (m) => m && m.type === type, resolve };
-      w.timer = setTimeout(() => {
-        this.waiters.splice(this.waiters.indexOf(w), 1);
-        reject(new Error(`no '${type}' message from child within ${timeoutMs} ms. stderr: ${this.stderr}`));
-      }, timeoutMs);
-      this.waiters.push(w);
+      this.waiters.push({ type, resolve, reject });
     });
   }
 
   ready() { return this.waitMessage('ready'); }
 
   // Send a command; resolve with the child's reply object.
-  request(cmd, args = {}, { timeoutMs = 10000 } = {}) {
+  request(cmd, args = {}) {
+    if (this.ended) return Promise.reject(this.ended(`replying to '${cmd}'`));
     const rid = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(rid);
-        reject(new Error(`child gave no reply to '${cmd}' within ${timeoutMs} ms. stderr: ${this.stderr}`));
-      }, timeoutMs);
-      this.pending.set(rid, { resolve, reject, timer });
-      this.proc.send({ rid, cmd, ...args });
+      this.pending.set(rid, { cmd, resolve, reject });
+      // With a callback, a child that has just ended gives no 'error' event:
+      // its pending request fails when it is gone.
+      this.proc.send({ rid, cmd, ...args }, () => {});
     });
   }
 
@@ -193,9 +193,10 @@ class TogetherChild extends Child {
     this.held = new Map(); // rid -> its group, until the child has armed
   }
 
-  request(cmd, args = {}, options) {
+  request(cmd, args = {}) {
     const at = args.at;
-    if (at === undefined || at === null) return super.request(cmd, args, options);
+    // A child that is gone joins no group: its request rejects at once.
+    if (at === undefined || at === null || this.ended) return super.request(cmd, args);
     let group = this.groups.get(at);
     if (!group) {
       group = { members: [], armed: 0 };
@@ -207,7 +208,7 @@ class TogetherChild extends Child {
     const rid = this.nextId; // the rid that super.request gives this request
     group.members.push({ child: this, rid });
     this.held.set(rid, group);
-    return super.request(cmd, args, options);
+    return super.request(cmd, args);
   }
 
   onNote(m) {
