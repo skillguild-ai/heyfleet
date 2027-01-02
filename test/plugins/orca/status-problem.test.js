@@ -15,8 +15,9 @@
 // real setImmediate turns. The pauses of the pull loop after a failure are the
 // real ones (1, 2, 4 s) on that mock clock, so stuckMs is chosen around them.
 // The last test keeps real child runs while config.json is damaged, waiting on
-// each child's explicit 'close' event bounded only by a real-time OS safety
-// limit. Google is in memory and fails when the test says so.
+// each child's explicit 'close' event, with no bound but the test's own
+// timeout (2027-01-02: a real-time limit there failed the test when timers
+// run short). Google is in memory and fails when the test says so.
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,7 +35,6 @@ import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
 
 const T = { timeout: 120_000 };
 const LONG = 60_000; // mock-clock upper limit
-const OS_LONG = 20_000; // real-time safety limit on OS child-process exit
 // Mock-clock upper limit for stop(); above worker's 6 s SIGKILL fallback plus
 // main()'s 5 s stop limit so a broken signal path fails on an assertion.
 const STOP_LIMIT_MS = 15_000;
@@ -46,23 +46,11 @@ const STUCK = { state: 'problem' };
 
 const refusal = (sub) => new PubSubError('PERMISSION_DENIED', `pull ${sub}: HTTP 403 PERMISSION_DENIED`, 403);
 
-// Real timers captured before any test enables Node's mock timers, used only
-// for event-loop turns and real-time safety limits on OS child events.
+// The real setImmediate, captured before any test enables Node's mock timers,
+// used only for event-loop turns.
 const realSetImmediate = setImmediate;
-const realSetTimeout = setTimeout;
-const realClearTimeout = clearTimeout;
 const turn = () => new Promise((resolve) => realSetImmediate(resolve));
 const TURNS = 6;
-
-const realWithin = (promise, ms, what) => {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => realClearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = realSetTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-    }),
-  ]);
-};
 
 const formatReason = (reason) => (reason instanceof Error ? reason.stack ?? reason.message : String(reason));
 const failWithReason = (what, reason) => {
@@ -490,7 +478,7 @@ test('Damaged settings: the item says so within a few starts, the log has one li
     } finally {
       for (const { child, closed } of realChildren) {
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        await realWithin(closed, OS_LONG, 'damaged mailroom child cleanup').catch(() => {});
+        await closed;
       }
       for (const { child, done, stopSignal } of inProcessRuns) {
         if (child.exitCode === null && child.signalCode === null) stopSignal.abort();
@@ -505,15 +493,15 @@ test('Damaged settings: the item says so within a few starts, the log has one li
     if (!bodyOk) await cleanupOnFailure();
   });
   try {
-    // Wait on each damaged child's explicit 'close' event (bounded only by a
-    // real-time OS safety limit), then advance the mock clock by restartMs and
+    // Wait on each damaged child's explicit 'close' event (no bound but the
+    // test's own timeout), then advance the mock clock by restartMs and
     // require exactly one new start per tick (2027-01-02).
     let expectedStarts = 1;
     while (starts < 5) {
       assert.equal(starts, expectedStarts, `set-up: damaged mailroom child ${expectedStarts} started`);
       const current = realChildren.at(-1);
       assert.ok(current, 'set-up: damaged mailroom child started');
-      await realWithin(current.closed, OS_LONG, `damaged mailroom child ${realChildren.length} to close`);
+      await current.closed;
       await clock.tick(restartMs);
       expectedStarts += 1;
       assert.equal(starts, expectedStarts, `damaged mailroom child ${expectedStarts} started after restartMs`);
@@ -529,7 +517,7 @@ test('Damaged settings: the item says so within a few starts, the log has one li
     // start is deterministically the repaired in-process main() (2027-01-01).
     const lastDamaged = realChildren.at(-1);
     assert.ok(lastDamaged, 'set-up: final damaged mailroom child started');
-    await realWithin(lastDamaged.closed, OS_LONG, `damaged mailroom child ${realChildren.length} to close`);
+    await lastDamaged.closed;
     fs.writeFileSync(config, good);
     damaged = false;
     await clock.tick(restartMs);

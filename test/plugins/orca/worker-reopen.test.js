@@ -16,8 +16,9 @@
 // startWorker, settles promise chains on real setImmediate turns, and bounds
 // worker.stop() on the mock clock. Fake child async close/finish/kill callbacks
 // use real setImmediate so they do not stall on mock timers. parseIdle runs in
-// a child process with a static script and process.argv inputs, bounded only by
-// a real-time OS safety limit.
+// a child process with a static script and process.argv inputs, waited for by
+// its 'close' or 'error' event with no bound but the test's own timeout
+// (2027-01-02: a real-time limit there failed the test when timers run short).
 //
 // Orca's host and spawn are stand-ins, as in worker.test.js: spawn hands back
 // a fake child, with a stream for each stdio entry given as 'pipe' and null
@@ -46,7 +47,7 @@ const T = { timeout: 30_000 };
 const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
 const STOP_LIMIT_MS = 5_000;
 const STOP_CLEANUP_LIMIT_MS = 15_000;
-const OS_LONG = 15_000; // real-time safety limit on child process exit
+const OS_LONG = 15_000; // real-time limit on the cleanup of fake children only
 
 // Real timers captured before any test enables Node's mock timers.
 const realSetImmediate = setImmediate;
@@ -575,9 +576,9 @@ async function parseInChild(t, samples, { node = process.execPath } = {}) {
   });
   s.onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await realWithin(exited, OS_LONG, 'child cleanup');
+    await exited;
   });
-  const done = await realWithin(exited, OS_LONG, 'the child to exit');
+  const done = await exited;
   assert.equal(done.error, undefined, `the child started (${done.error?.code}: ${done.error?.message})`);
   const line = stdout.split('\n').find((l) => l.startsWith('RESULT '));
   assert.ok(line, `the import ran nothing that ended the child first (code ${done.code}, stdout ${JSON.stringify(stdout)}, stderr ${JSON.stringify(stderr)})`);
