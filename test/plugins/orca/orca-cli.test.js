@@ -17,11 +17,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { orcaRunner } from '../../../plugins/orca/lib/orca-cli.js';
 import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
 import { fakeOrcaBin } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
 const ENV = { PATH: '/usr/bin:/bin' };
 const LIMIT = 1000;
+const NEAR = 4000;
 
 const alive = (pid) => {
   try {
@@ -32,33 +34,43 @@ const alive = (pid) => {
   }
 };
 
-function readLine(stream, label) {
+function readLine(stream, label, child) {
   return new Promise((resolve, reject) => {
     let buf = '';
+    let done = false;
+    const finish = (fn, value) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      fn(value);
+    };
     const onData = (chunk) => {
       buf += chunk;
       const idx = buf.indexOf('\n');
-      if (idx >= 0) {
-        cleanup();
-        resolve(buf.slice(0, idx));
-      }
+      if (idx >= 0) finish(resolve, buf.slice(0, idx));
     };
-    const onEnd = () => {
-      cleanup();
-      reject(new Error(`ended before ${label} line`));
-    };
-    const onError = (err) => {
-      cleanup();
-      reject(err);
-    };
+    const onEnd = () => finish(reject, new Error(`ended before ${label} line`));
+    const onClose = () => finish(reject, new Error(`stderr closed before ${label} line`));
+    const onError = (err) => finish(reject, err);
+    const onChildError = (err) => finish(reject, new Error(`child failed to start before ${label} line: ${err.message}`, { cause: err }));
+    const onChildExit = (code, signal) => finish(reject, new Error(`child exited (code ${code}, signal ${signal}) before ${label} line`));
+    const onChildClose = (code, signal) => finish(reject, new Error(`child closed (code ${code}, signal ${signal}) before ${label} line`));
     const cleanup = () => {
       stream.off('data', onData);
       stream.off('end', onEnd);
       stream.off('error', onError);
+      stream.off('close', onClose);
+      child?.off('error', onChildError);
+      child?.off('exit', onChildExit);
+      child?.off('close', onChildClose);
     };
     stream.on('data', onData);
     stream.once('end', onEnd);
     stream.once('error', onError);
+    stream.once('close', onClose);
+    child?.once('error', onChildError);
+    child?.once('exit', onChildExit);
+    child?.once('close', onChildClose);
   });
 }
 
@@ -100,7 +112,7 @@ function controlExecFile(t) {
     cp.execFile = origExecFile;
     syncBuiltinESMExports();
     for (const entry of calls) {
-      if (entry.child.exitCode === null && entry.child.signalCode === null) {
+      if (entry.child.pid && entry.child.exitCode === null && entry.child.signalCode === null) {
         try {
           entry.child.kill('SIGKILL');
         } catch {
@@ -125,6 +137,7 @@ function stubbornBin(s) {
 for (const what of ['ends 8 s later', 'would run for minutes']) {
   test(`a child that does not stop on SIGTERM and ${what}: the lookup rejects near the time limit and the child is gone`, posixOnly, async (t) => {
     const s = scratch(t, 'orca-cli-');
+    const clock = heldClock(t, 0);
     const calls = controlExecFile(t);
     const child = stubbornBin(s);
     let settled = false;
@@ -145,7 +158,7 @@ for (const what of ['ends 8 s later', 'would run for minutes']) {
     assert.equal(call.options.killSignal, 'SIGKILL', 'execFile kills with SIGKILL on timeout');
     assert.equal(call.options.shell, false, 'execFile runs without a shell');
 
-    const pid = Number((await readLine(call.child.stderr, 'child pid')).trim());
+    const pid = Number((await readLine(call.child.stderr, 'child pid', call.child)).trim());
     assert.ok(pid > 0, 'set-up: the child ran and wrote its pid');
     assert.equal(alive(pid), true, 'set-up: the child is alive before the deadline');
     assert.equal(settled, false, 'lookup is still pending before the deadline');
@@ -153,6 +166,7 @@ for (const what of ['ends 8 s later', 'would run for minutes']) {
     // Fire the simulated execFile timeout using the configured killSignal.
     call.child.kill(call.options.killSignal ?? 'SIGTERM');
     const closed = await call.closed;
+    await clock.until(() => settled, `lookup to reject within ${NEAR} ms after kill`, NEAR);
     const outcome = await lookup;
 
     assert.equal(outcome, 'rejected', `the lookup rejects at the limit of ${LIMIT} ms`);

@@ -272,7 +272,7 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
   s.onCleanup(async () => {
     if (!stoppedCleanly) await clock.finish(waker.stop(), 'waker.stop()');
   });
-  await clock.until(() => messageState(ctx.store, made.id) === 'read', 'the notice for gone/review to be delivered');
+  await clock.until(() => messageState(ctx.store, made.id) === 'read', 'the notice for gone/review to be delivered', 8000);
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
   assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kq', name: 'review' }, 'kq/review stays');
   assert.deepEqual(calls.map((c) => [c.botId, c.chatId]), [[HELPER_ID, null]], 'once, to the Home Chat of the fallback');
@@ -293,28 +293,37 @@ const THROWS = new Error('orca: not running');
 // Runs the real /bin/sh -c command and tracks in-flight child exit promises so
 // the held clock pauses while an OS shell child finishes writing mail.exit
 // (2027-01-01).
-function trackedTerminals(t) {
+function trackedTerminals() {
   const opened = [];
   const closed = [];
   const procs = new Map();
   const inFlight = new Set();
   let n = 0;
   const killGroup = async (proc) => {
-    if (proc.exitCode === null && proc.signalCode === null) {
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
       try {
         process.kill(-proc.pid, 'SIGKILL');
       } catch {
         // already gone
       }
+    }
+    if (inFlight.has(proc.exited)) {
       await proc.exited;
     }
   };
-  t.after(async () => {
-    for (const proc of procs.values()) await killGroup(proc);
-  });
+  const drain = async () => {
+    for (;;) {
+      const active = [...procs.values()].filter(
+        (proc) => (proc.exitCode === null && proc.signalCode === null) || inFlight.has(proc.exited),
+      );
+      if (active.length === 0) break;
+      await Promise.all(active.map((proc) => killGroup(proc)));
+    }
+  };
   return {
     opened,
     closed,
+    drain,
     hasInFlight: () => inFlight.size > 0,
     async waitInFlight() {
       while (inFlight.size > 0) await Promise.all([...inFlight]);
@@ -371,12 +380,15 @@ function clockDelay(ms, signal) {
 // (0, 1, …); an Error is thrown. seen[i] is the set of chat ids in `chats` when
 // Orca was asked for the i-th time, so after the i answers before it.
 async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson } = {}) {
-  const term = trackedTerminals(t);
+  const term = trackedTerminals();
   const s = scratch(t, 'issue147-mailroom-');
   const clock = heldClock(t, T0);
   const home = path.join(s.dir, 'home');
   const base = T0 - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
+  // Drain terminals after running.stop(), post-stop assertions, and check.close(),
+  // but before ctx.lease.release(), ctx.store.close(), and scratch rmSync (2027-01-01).
+  s.onCleanup(() => term.drain());
   writeOrcaIdentity(home, { config: { fallback: 'shop-helper' } });
   const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
@@ -436,7 +448,7 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
     const openedBefore = term.opened.length;
     const seenBefore = seen.length;
     const pullsBefore = pubsub.calls.length;
-    const waitMs = Math.max(20, outPulls()) + 5000;
+    const waitMs = Math.max(20, outPulls()) + 50;
     await clock.finish(running.stop(), 'running.stop()', waitMs);
     stoppedCleanly = true;
     await clock.runDue();

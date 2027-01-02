@@ -151,6 +151,15 @@ function fakeClock(start = 0, waitForExit = null) {
   return {
     now: () => time,
     sleep,
+    jump(to) {
+      time = to;
+    },
+    hasPending(filter = () => true) {
+      for (const s of pending) {
+        if (filter(s)) return true;
+      }
+      return false;
+    },
     advance(to) {
       time = to;
       for (const s of [...pending]) {
@@ -234,6 +243,11 @@ function eventTerminals(t) {
     opened,
     closed,
     latestExit: () => latestExit,
+    async waitLatestExit() {
+      assert.ok(latestExit, 'set-up: a terminal was opened');
+      await latestExit.promise;
+      if (latestExit.error) throw latestExit.error;
+    },
     async openTerminal({ path: cwd, title, command } = {}) {
       n += 1;
       const terminalId = `term-${n}`;
@@ -244,14 +258,18 @@ function eventTerminals(t) {
         detached: true,
         stdio: 'ignore',
       });
-      const exit = { done: false, woke: false, promise: null };
+      const exit = { done: false, woke: false, code: null, signal: null, error: null, promise: null };
       exit.promise = new Promise((resolve) => {
-        const finish = () => {
+        const finish = (code, signal, error) => {
+          if (exit.done) return;
           exit.done = true;
+          exit.code = code ?? null;
+          exit.signal = signal ?? null;
+          exit.error = error ?? null;
           resolve();
         };
-        proc.once('exit', finish);
-        proc.once('error', finish);
+        proc.once('exit', (code, signal) => finish(code, signal, null));
+        proc.once('error', (err) => finish(null, null, err));
       });
       proc.exited = exit.promise;
       latestExit = exit;
@@ -376,7 +394,6 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
   const w = world(t, { stdout: OK('msg-close-delivered'), code: 0 });
   const unhandled = trackUnhandled(t);
   const close = deferred();
-  const closeCalled = deferred();
   const closed = [];
   const timeoutMs = 600;
   const clock = fakeClock(0, w.term.latestExit);
@@ -392,7 +409,8 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
     openTerminal: w.term.openTerminal,
     closeTerminal: (id) => {
       closed.push(id);
-      closeCalled.resolve(id);
+      // Restore 550 ms elapsed before the close wait so 50 ms remain until timeoutMs (2027-01-01).
+      clock.jump(timeoutMs - 50);
       return close.promise;
     },
     timeoutMs,
@@ -404,8 +422,17 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
     return r;
   });
 
-  await closeCalled.promise;
-  await clock.sleeperAfter(0, (s) => s.ref === false);
+  await flushTurns();
+  assert.equal(w.term.opened.length, 1, 'one terminal was opened');
+  await w.term.waitLatestExit();
+  await flushTurns();
+  assert.deepEqual(closed, [w.term.opened[0].terminalId], 'closeTerminal was called with the opened terminal id');
+  assert.equal(settled, false, 'still waiting while closeTerminal has not answered');
+  assert.equal(
+    clock.hasPending((s) => s.ref === false && s.due === timeoutMs),
+    true,
+    'closeTerminal wait is bounded by the original deadline',
+  );
   clock.advance(timeoutMs - 1);
   await flushTurns();
   assert.equal(settled, false, `still waiting just before deadline (${timeoutMs - 1} ms)`);
@@ -432,7 +459,6 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
   const w = world(t, { stdout: REFUSED('runtime_error'), stderr: 'error: no chat\n', code: 1 });
   const unhandled = trackUnhandled(t);
   const close = deferred();
-  const closeCalled = deferred();
   const closed = [];
   const timeoutMs = 600;
   const clock = fakeClock(0, w.term.latestExit);
@@ -448,7 +474,8 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
     openTerminal: w.term.openTerminal,
     closeTerminal: (id) => {
       closed.push(id);
-      closeCalled.resolve(id);
+      // Restore 550 ms elapsed before the close wait so 50 ms remain until timeoutMs (2027-01-01).
+      clock.jump(timeoutMs - 50);
       return close.promise;
     },
     timeoutMs,
@@ -460,8 +487,17 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
     return r;
   });
 
-  await closeCalled.promise;
-  await clock.sleeperAfter(0, (s) => s.ref === false);
+  await flushTurns();
+  assert.equal(w.term.opened.length, 1, 'one terminal was opened');
+  await w.term.waitLatestExit();
+  await flushTurns();
+  assert.deepEqual(closed, [w.term.opened[0].terminalId], 'closeTerminal was called with the opened terminal id');
+  assert.equal(settled, false, 'still waiting while closeTerminal has not answered');
+  assert.equal(
+    clock.hasPending((s) => s.ref === false && s.due === timeoutMs),
+    true,
+    'closeTerminal wait is bounded by the original deadline',
+  );
   clock.advance(timeoutMs - 1);
   await flushTurns();
   assert.equal(settled, false, `still waiting just before deadline (${timeoutMs - 1} ms)`);
@@ -1039,10 +1075,13 @@ test('shell starting after timeoutMs never runs the send and leaves nothing in d
     env: { PATH: '/usr/bin:/bin', HOME: captured.path },
     stdio: 'ignore',
   });
-  await new Promise((resolve) => {
-    proc.once('exit', resolve);
-    proc.once('error', resolve);
+  const exit = await new Promise((resolve, reject) => {
+    proc.once('exit', (code, signal) => resolve({ code, signal }));
+    proc.once('error', reject);
   });
+  assert.ok(proc.pid > 0, 'late-started shell actually spawned');
+  assert.equal(exit.signal, null, 'late-started shell exited without a signal');
+  assert.equal(typeof exit.code, 'number', 'late-started shell reported an exit code');
 
   assert.equal(w.fake.ran(), false, 'late-started shell must not execute the send');
   assert.deepEqual(listTree(w.dir), [], 'late-started shell must leave nothing in dir');
