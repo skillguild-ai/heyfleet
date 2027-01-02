@@ -34,6 +34,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import * as waker from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
@@ -43,13 +45,15 @@ import { setChat } from '../../../core/chats.js';
 import { markRead } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { B, C, DAY, HOUR, MINUTE, SECOND, T0, certs } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { pullsOut } from '../../core/fixtures/held-watch.js';
 import {
   APP_CODEX, FAST, TOKENS, codexChat, codexStore, hintObject, hookInput, makeHome, pluginDir, preToolCall,
-  queueRecorder, transcript, unreadLine, within,
+  queueRecorder, transcript, unreadLine,
 } from './helpers.js';
 
 const { wakeDue, wakeMessage, startWaker } = waker;
@@ -65,7 +69,11 @@ const LOST = HOUR;
 const AGAIN = 5 * MINUTE;
 const APART = 30 * SECOND; // between two opened chats
 const FRONT_APP = { app: 'com.apple.finder', askedAt: NOW }; // what `behind` gives for a yes
-const SOON = 2 * SECOND; // real time: how long a test waits for something that must come
+const EMPTY_WAIT_MS = 20;
+const HOOK_CLOCK_PRELOAD = [
+  "const now = Number(process.env.HEY_TEST_NOW);",
+  "if (Number.isFinite(now)) Date.now = () => now;",
+].join('\n');
 
 const CHAT = '019b3a51-7d10-7c21-9a01-0a1b2c3d4e5f';
 const OTHER = '019b3a52-1f00-7abc-8def-112233445566';
@@ -127,8 +135,9 @@ function takeName(store, chat, bot, name, now) {
   assert.equal(setChat(store, { chat, bot, name, now }).status, 'set', `set-up: ${chat} takes ${bot}/${name}`);
 }
 
-function world(t, { opener: answers } = {}) {
+function world(t, { opener: answers, holdClock = false } = {}) {
   const s = scratch(t, 'issue179-');
+  const clock = holdClock ? heldClock(t, NOW) : null;
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   const { store, lease } = ctx;
@@ -139,7 +148,7 @@ function world(t, { opener: answers } = {}) {
   const log = (...args) => logged.push(args.join(' '));
   let n = 0;
   return {
-    s, home, ctx, store, lease, desktop, q, o, logged, log,
+    s, clock, home, ctx, store, lease, desktop, q, o, logged, log,
     take: (chat, bot, name = 'home', now = T0 - DAY) => takeName(store, chat, bot, name, now),
     // One notice for kq, current for a day unless told otherwise. seedLease:
     // another held Lease on the store, for a test that gave the seed lease away.
@@ -198,12 +207,19 @@ const UNSURE_WAITING = { ...WAITING, ids: 0 };
 function otherServer(w) {
   const store = openStore(w.ctx.file);
   w.s.onCleanup(() => store.close());
-  const lease = new Lease(store, { holder: 'other', takeoverMs: 0, renewMs: 60_000 });
+  // takeoverMs: 0 still requires heartbeat < now strictly; read the stored
+  // heartbeat so takeover succeeds deterministically even on a frozen clock or
+  // within the same millisecond (2027-01-01).
+  const clock = () => {
+    const hb = store.db.prepare('SELECT heartbeat FROM lease WHERE one = 1').get()?.heartbeat ?? 0;
+    return Math.max(Date.now(), hb + 1);
+  };
+  const lease = new Lease(store, { holder: 'other', takeoverMs: 0, renewMs: 60_000, clock });
   w.s.onCleanup(() => lease.release());
   return {
     store,
     lease,
-    take: () => waitFor(() => lease.tryAcquire() === true, { timeoutMs: SOON, intervalMs: 2, what: 'the other server to take the lease' }),
+    take: () => assert.equal(lease.tryAcquire(), true, 'the other server to take the lease'),
   };
 }
 
@@ -1750,22 +1766,30 @@ test('with the gate off, no store or no session the hook says nothing to our lin
 // The real command of hooks/hooks.json, run as Codex runs it (hint.test.js).
 test('the real hook command prints the block JSON for our line with nothing unread, and exits 0', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue179-hook-');
+  heldClock(t, NOW);
   const home = path.join(s.dir, 'home');
-  const base = Date.now() - MINUTE;
+  const base = NOW - MINUTE;
   const ctx = codexStore(s, home, { base });
-  takeName(ctx.store, CHAT, 'kq', 'home', Date.now() - DAY);
+  takeName(ctx.store, CHAT, 'kq', 'home', NOW - DAY);
   const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + SECOND });
   const q = queueRecorder(true);
-  await wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, opens: true, log: () => {} });
+  await wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, now: NOW, opens: true, log: () => {} });
   assert.equal(q.calls.length, 1, 'set-up: the line is queued');
   markRead(ctx.store, [made.id]);
+  const preload = path.join(s.dir, 'hook-clock.mjs');
+  fs.writeFileSync(preload, HOOK_CLOCK_PRELOAD);
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), 'utf8'));
   const r = spawnSync('/bin/sh', ['-c', hooks.hooks.UserPromptSubmit[0].hooks[0].command], {
     cwd: s.dir,
-    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, PLUGIN_ROOT: pluginDir },
+    env: {
+      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+      HOME: home,
+      PLUGIN_ROOT: pluginDir,
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+      HEY_TEST_NOW: String(NOW),
+    },
     input: JSON.stringify(hookInput({ session: CHAT, transcriptPath: transcript(s.dir, 'Codex Desktop'), prompt: q.calls[0][1] })),
     encoding: 'utf8',
-    timeout: 20_000,
   });
   assert.equal(r.status, 0, `exit 0; stderr: ${r.stderr}`);
   assertStopped(r.stdout);
@@ -1929,28 +1953,61 @@ test('startWaker without an opener is as today: the line is kept as not to be op
 });
 
 test('stop() aborts an opener that asks or opens, and ends; nothing is opened after it', { timeout: 30_000 }, async (t) => {
-  // Settles only when its signal aborts, with the answer given.
-  const untilAbort = (answer) => ({ signal }) => new Promise((resolve) => {
-    if (signal.aborted) resolve(answer);
-    else signal.addEventListener('abort', () => resolve(answer), { once: true });
-  });
+  // Settles only when its signal aborts, with the answer given. release()
+  // unblocks the pending promise on failure cleanup only, so a missing abort
+  // fails fast without hanging cleanup (2027-01-01).
+  const untilAbort = (answer) => {
+    const pending = [];
+    const fn = ({ signal }) => new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve(answer);
+        return;
+      }
+      const finish = () => resolve(answer);
+      pending.push(finish);
+      signal.addEventListener('abort', finish, { once: true });
+    });
+    const release = () => {
+      for (const finish of pending.splice(0)) finish();
+    };
+    return { fn, release };
+  };
   await t.test('while the front app is asked', async (st) => {
-    const w = await waitingWorld(st);
-    w.o.say.behind = untilAbort(FRONT_APP); // a yes that comes too late
-    const { running } = startedWaker(st, w, { now: NOW + GIVEN, opener: w.o.opener });
-    await waitFor(() => w.o.asked.length === 1, { timeoutMs: SOON, what: 'the front app to be asked' });
-    await within(running.stop(), SOON, 'the waker to stop');
-    assert.deepEqual(w.o.opened, []);
-    assert.deepEqual(w.lines(), [WAITING], 'not marked: the next mailroom opens it');
+    const w = await waitingWorld(st, { holdClock: true });
+    const ask = untilAbort(FRONT_APP); // a yes that comes too late
+    w.o.say.behind = ask.fn;
+    const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => NOW + GIVEN, log: w.log, opener: w.o.opener });
+    let ok = false;
+    try {
+      await w.clock.until(() => w.o.asked.length === 1, 'the front app to be asked', 1000);
+      await w.clock.finish(running.stop(), 'the waker to stop', 1000);
+      assert.deepEqual(w.o.opened, []);
+      assert.deepEqual(w.lines(), [WAITING], 'not marked: the next mailroom opens it');
+      ok = true;
+    } finally {
+      if (!ok) {
+        ask.release();
+        await running.stop();
+      }
+    }
   });
   await t.test('while the chat is opened', async (st) => {
-    const w = await waitingWorld(st);
+    const w = await waitingWorld(st, { holdClock: true });
     const open = untilAbort(false);
-    w.o.say.open = (chat, options) => open(options);
-    const { running } = startedWaker(st, w, { now: NOW + GIVEN, opener: w.o.opener });
-    await waitFor(() => w.o.opened.length === 1, { timeoutMs: SOON, what: 'the open to run' });
-    await within(running.stop(), SOON, 'the waker to stop');
-    assert.deepEqual(w.o.opened, [CHAT]);
+    w.o.say.open = (chat, options) => open.fn(options);
+    const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => NOW + GIVEN, log: w.log, opener: w.o.opener });
+    let ok = false;
+    try {
+      await w.clock.until(() => w.o.opened.length === 1, 'the open to run', 1000);
+      await w.clock.finish(running.stop(), 'the waker to stop', 1000);
+      assert.deepEqual(w.o.opened, [CHAT]);
+      ok = true;
+    } finally {
+      if (!ok) {
+        open.release();
+        await running.stop();
+      }
+    }
   });
 });
 
@@ -1959,70 +2016,148 @@ test('stop() aborts an opener that asks or opens, and ends; nothing is opened af
 // The test keeps the lease, so the server's own waker never runs.
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 
-// A Codex home on the real clock, CHAT holding kq/home and one notice seeded.
-async function serverWorld(t) {
+// A Codex home on a held clock, CHAT holding kq/home and one notice seeded.
+// Tracks opened DatabaseSync handles so a failed body or close releases leases
+// and closes SQLite handles before scratch removes the folder; clean runs skip
+// forced closes so product close bugs stay visible (2027-01-01).
+async function withServerWorld(t, body) {
   const s = scratch(t, 'issue179-srv-');
-  const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
-  google.addSubscription(`inbox-${b.id}`);
-  google.addSubscription(`dir-${b.id}`);
-  const base = Date.now() - 10 * MINUTE;
-  const ctx = codexStore(s, b.home, { base });
-  takeName(ctx.store, CHAT, 'kq', 'home', Date.now() - DAY);
-  const notice = (n) => ctx.seed([{ n, from: B, toBot: 'kq', wake: true, expires: base + DAY }], { now: Date.now() });
-  await notice(1);
-  const q = queueRecorder(true);
-  const wake = (now, queue = q.queue) => wakeDue(ctx.store, { lease: ctx.lease, queue, now, opens: true, log: () => {} });
-  const start = async (options) => {
-    const { input, output } = mcpStreams();
-    const client = mcpClient(input, output, { timeoutMs: SOON });
-    const server = await startCodexToolServer({
-      home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
-      queue: q.queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST, ...options,
-    });
-    const end = () => {
-      client.end();
-      return within(server.closed, SOON, 'the server to close');
-    };
-    t.after(end);
-    assert.equal(server.on, true, 'set-up: the server is on');
-    await client.initialize();
-    return { client, end };
+  const clock = heldClock(t, NOW);
+  const dbs = new Set();
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.exec = function exec(...args) {
+    dbs.add(this);
+    return origExec.apply(this, args);
   };
-  return { s, b, ctx, q, wake, notice, start };
+  DatabaseSync.prototype.prepare = function prepare(...args) {
+    dbs.add(this);
+    return origPrepare.apply(this, args);
+  };
+
+  const opened = [];
+  let done = false;
+  try {
+    const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+    const google = fakeGoogle({ emptyWaitMs: EMPTY_WAIT_MS });
+    google.addSubscription(`inbox-${b.id}`);
+    google.addSubscription(`dir-${b.id}`);
+    const base = Date.now() - 10 * MINUTE;
+    const ctx = codexStore(s, b.home, { base });
+    takeName(ctx.store, CHAT, 'kq', 'home', Date.now() - DAY);
+    const notice = (n) => ctx.seed([{ n, from: B, toBot: 'kq', wake: true, expires: base + DAY }], { now: Date.now() });
+    await notice(1);
+    const q = queueRecorder(true);
+    const wake = (now, queue = q.queue) => wakeDue(ctx.store, { lease: ctx.lease, queue, now, opens: true, log: () => {} });
+    const start = async (options) => {
+      const { input, output } = mcpStreams();
+      const client = mcpClient(input, output, { timeoutMs: null });
+      const pubsub = google.client('codex');
+      const outMs = pullsOut(pubsub, EMPTY_WAIT_MS);
+      const server = await startCodexToolServer({
+        home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens: TOKENS, certs,
+        queue: q.queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST, ...options,
+      });
+      const entry = {
+        server,
+        client,
+        outMs,
+        closed: false,
+        attempted: false,
+        settled: false,
+        end: null,
+      };
+      const markClosed = () => { entry.closed = true; };
+      Promise.resolve(server.closed).then(markClosed, markClosed);
+      let ended = null;
+      const end = () => {
+        entry.attempted = true;
+        ended ??= (async () => {
+          client.end();
+          await clock.runDue();
+          await clock.finish(server.closed, 'the server to close', outMs());
+          entry.settled = true;
+        })();
+        return ended;
+      };
+      entry.end = end;
+      opened.push(entry);
+      assert.equal(server.on, true, 'set-up: the server is on');
+      await client.initialize();
+      return { client, end };
+    };
+    await body({ s, clock, b, ctx, q, wake, notice, start });
+    done = true;
+  } finally {
+    const problems = [];
+    try {
+      if (done) {
+        for (const entry of opened) await entry.end().catch((error) => problems.push(error));
+      }
+      // On a failed body or failed close, close any server lease and SQLite
+      // handle left open by a hung or delayed stop before scratch removes the
+      // folder; green runs skip this so the product itself must close them
+      // (2027-01-01).
+      if (!done || problems.length > 0) {
+        for (const entry of opened) {
+          if (entry.settled) continue;
+          try { entry.client.end(); } catch {}
+          if (!entry.attempted && !entry.closed) {
+            try {
+              await clock.runDue();
+              await clock.finish(entry.server.closed, 'the server to close (cleanup)', Math.min(200, Math.max(entry.outMs(), 200)));
+            } catch {}
+          }
+          if (!entry.closed) {
+            try { entry.server.mailroom?.lease?.release(); } catch {}
+            try { entry.server.mailroom?.lease?.store?.close(); } catch {}
+          }
+        }
+        for (const db of dbs) {
+          try { if (db.isOpen) db.close(); } catch {}
+        }
+      }
+    } finally {
+      DatabaseSync.prototype.exec = origExec;
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
+    if (done && problems.length > 0) throw problems[0];
+  }
 }
 
 test('startCodexToolServer passes its opener to the waker: a line that waits since a minute has its chat opened once, and closing aborts a running open', { timeout: 60_000 }, async (t) => {
-  const w = await serverWorld(t);
-  const at = Date.now() - MINUTE;
-  assert.deepEqual(await w.wake(at), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
-  w.ctx.lease.release();
-  let aborted = false;
-  const o = fakeOpener({
-    open: (chat, { signal }) => new Promise((resolve) => {
-      signal.addEventListener('abort', () => { aborted = true; resolve(false); }, { once: true });
-    }),
+  await withServerWorld(t, async (w) => {
+    const at = Date.now() - MINUTE;
+    assert.deepEqual(await w.wake(at), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
+    w.ctx.lease.release();
+    let aborted = false;
+    const o = fakeOpener({
+      open: (chat, { signal }) => new Promise((resolve) => {
+        signal.addEventListener('abort', () => { aborted = true; resolve(false); }, { once: true });
+      }),
+    });
+    const { end } = await w.start({ opener: o.opener });
+    await w.clock.until(() => o.opened.length > 0, 'the chat to be opened', 5000);
+    assert.equal(aborted, false);
+    await end();
+    assert.equal(aborted, true, 'closing the server aborted it');
+    assert.deepEqual(o.opened, [CHAT]);
+    assert.equal(w.q.calls.length, 1, 'no second line');
   });
-  const { end } = await w.start({ opener: o.opener });
-  await waitFor(() => o.opened.length > 0, { timeoutMs: SOON, what: 'the chat to be opened' });
-  assert.equal(aborted, false);
-  await end();
-  assert.equal(aborted, true, 'closing the server aborted it');
-  assert.deepEqual(o.opened, [CHAT]);
-  assert.equal(w.q.calls.length, 1, 'no second line');
 });
 
 // Today's behaviour, which must stay. Since 2026-12-28 the line is a record
 // in a list, with a retry of its own; until then it was a hold { chat, at }.
 test('startCodexToolServer without an opener is as today: the line is kept, with its retry, and not as one to be opened', { timeout: 60_000 }, async (t) => {
-  const w = await serverWorld(t);
-  w.ctx.lease.release();
-  await w.start({});
-  await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
-  const lines = wakeRecords(w.ctx.store, CHAT).map(lineView);
-  assert.equal(lines.length, 1, JSON.stringify(lines));
-  assert.ok(Number.isFinite(lines[0].at), 'the time its queue ended');
-  assert.deepEqual({ ...lines[0], at: 0 }, { at: 0, ids: 1 }, 'its retry is for notice 1; nothing opens its chat');
+  await withServerWorld(t, async (w) => {
+    w.ctx.lease.release();
+    await w.start({});
+    await w.clock.until(() => w.q.calls.length === 1, 'the line to be queued', 5000);
+    const lines = wakeRecords(w.ctx.store, CHAT).map(lineView);
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    assert.ok(Number.isFinite(lines[0].at), 'the time its queue ended');
+    assert.deepEqual({ ...lines[0], at: 0 }, { at: 0, ids: 1 }, 'its retry is for notice 1; nothing opens its chat');
+  });
 });
 
 // Until 2026-12-28 one prompt ended the one hold. For a day on 2026-12-28 a
@@ -2032,32 +2167,33 @@ test('startCodexToolServer without an opener is as today: the line is kept, with
 // ends once it started and the chat read. Two lines with the same text:
 // waker-own-retry.test.js.
 test('startCodexToolServer: an inbox call while the line waits leaves it waiting and counts as activity; a new notice is announced by that line, and once it started and the chat read, its record ends', { timeout: 60_000 }, async (t) => {
-  const w = await serverWorld(t);
-  const at = Date.now() - MINUTE;
-  await w.wake(at);
-  const { client } = await w.start({ mailroom: QUIET, opener: fakeOpener().opener });
-  const { chatFor } = await codexChat();
-  const desktop = transcript(w.s.dir, 'Codex Desktop');
-  const inbox = () => client.text('inbox', JSON.parse(chatFor({
-    input: preToolCall({ session: CHAT, transcriptPath: desktop, tool: 'inbox', args: {} }), env: {}, home: w.b.home,
-  })).hookSpecificOutput.updatedInput);
+  await withServerWorld(t, async (w) => {
+    const at = Date.now() - MINUTE;
+    await w.wake(at);
+    const { client } = await w.start({ mailroom: QUIET, opener: fakeOpener().opener });
+    const { chatFor } = await codexChat();
+    const desktop = transcript(w.s.dir, 'Codex Desktop');
+    const inbox = () => client.text('inbox', JSON.parse(chatFor({
+      input: preToolCall({ session: CHAT, transcriptPath: desktop, tool: 'inbox', args: {} }), env: {}, home: w.b.home,
+    })).hookSpecificOutput.updatedInput);
 
-  assert.ok((await inbox()).includes('notice 1 body'), 'set-up: read');
-  const readAt = Date.now();
-  const lines = () => wakeRecords(w.ctx.store, CHAT).map(lineView);
-  assert.deepEqual(lines(), [{ at, ids: 0, open: true }], 'it still waits, with no retry left');
-  await w.notice(2);
-  assert.deepEqual(await w.wake(Date.now()), [], 'no second line while the first one waits');
-  assert.equal(w.q.calls.length, 1);
-  assert.deepEqual(lines(), [{ at, ids: 1, open: true }], 'the waiting line announced notice 2, which owes its retry from it');
-  const o = fakeOpener();
-  const round = (now) => openWaiting(w.ctx.store, { lease: w.ctx.lease, opener: o.opener, now, log: () => {} });
-  assert.equal(await round(readAt + BUSY - MINUTE), null, 'busy since the inbox call');
-  assert.equal(await round(readAt + BUSY), CHAT);
+    assert.ok((await inbox()).includes('notice 1 body'), 'set-up: read');
+    const readAt = Date.now();
+    const lines = () => wakeRecords(w.ctx.store, CHAT).map(lineView);
+    assert.deepEqual(lines(), [{ at, ids: 0, open: true }], 'it still waits, with no retry left');
+    await w.notice(2);
+    assert.deepEqual(await w.wake(Date.now()), [], 'no second line while the first one waits');
+    assert.equal(w.q.calls.length, 1);
+    assert.deepEqual(lines(), [{ at, ids: 1, open: true }], 'the waiting line announced notice 2, which owes its retry from it');
+    const o = fakeOpener();
+    const round = (now) => openWaiting(w.ctx.store, { lease: w.ctx.lease, opener: o.opener, now, log: () => {} });
+    assert.equal(await round(readAt + BUSY - MINUTE), null, 'busy since the inbox call');
+    assert.equal(await round(readAt + BUSY), CHAT);
 
-  const start = (prompt) => hintFor({ input: hookInput({ session: CHAT, transcriptPath: desktop, prompt }), env: {}, home: w.b.home });
-  assert.equal(start(w.q.calls[0][1]), '', 'not stopped: notice 2 is unread');
-  assert.deepEqual(lines().map((line) => Number.isFinite(line.started)), [true], 'the line started, and keeps notice 2\'s retry');
-  assert.ok((await inbox()).includes('notice 2 body'), 'set-up: read again');
-  assert.deepEqual(lines(), [], 'the started line has nothing left, and goes');
+    const start = (prompt) => hintFor({ input: hookInput({ session: CHAT, transcriptPath: desktop, prompt }), env: {}, home: w.b.home });
+    assert.equal(start(w.q.calls[0][1]), '', 'not stopped: notice 2 is unread');
+    assert.deepEqual(lines().map((line) => Number.isFinite(line.started)), [true], 'the line started, and keeps notice 2\'s retry');
+    assert.ok((await inbox()).includes('notice 2 body'), 'set-up: read again');
+    assert.deepEqual(lines(), [], 'the started line has nothing left, and goes');
+  });
 });

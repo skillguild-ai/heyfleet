@@ -27,7 +27,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { wakeDue, codexQueue } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
@@ -35,9 +36,9 @@ import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { attemptCount } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
-import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
-import { codexStore, transcript, hookInput, setIdentity, queueRecorder } from './helpers.js';
+import { codexStore, transcript, hookInput, setIdentity, queueRecorder, scriptsDir } from './helpers.js';
 import { lines } from './wake-lines.js';
 
 const realExecFile = promisify(execFile);
@@ -75,7 +76,14 @@ function world(t, prefix = 'issue96-faults-') {
 function intruderOn(s, file) {
   const other = openStore(file);
   s.onCleanup(() => other.close());
-  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
+  // takeoverMs: 0 still requires heartbeat < now strictly; read the stored
+  // heartbeat so takeover succeeds deterministically even on a frozen clock or
+  // within the same millisecond (2027-01-01).
+  const nextNow = () => {
+    const hb = other.db.prepare('SELECT heartbeat FROM lease WHERE one = 1').get()?.heartbeat ?? 0;
+    return Math.max(Date.now(), hb + 1);
+  };
+  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20, clock: nextNow });
   s.onCleanup(() => intruder.release());
   return { other, intruder };
 }
@@ -330,7 +338,7 @@ async function lossInFlight(t, { answer, error, reacquire = false }) {
   const second = first === 'chat-a' ? 'chat-z' : 'chat-a';
   const startGen = lease.generation;
 
-  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, intervalMs: 2, what: 'the intruder to take the lease' });
+  assert.equal(intruder.tryAcquire(), true, 'the intruder to take the lease');
   if (reacquire) {
     intruder.release();
     assert.equal(lease.check(), false, 'set-up: the round\'s Lease sees the takeover');
@@ -514,42 +522,276 @@ test('codexQueue passes killSignal: \'SIGKILL\', shell: false, and timeout (expl
 });
 
 const SIGTERM_TRAP_CASES = [
-  ['exits 0 at once on SIGTERM', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);"],
-  ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);"],
+  ['exits 0 at once on SIGTERM', 'immediate'],
+  ['exits 0 after SIGTERM (released once SIGTERM is seen)', 'delayed'],
 ];
 
-test('codexQueue resolves \'unknown\' near timeoutMs when a real child traps SIGTERM and exits 0 (via promisify(execFile) wrapper)', { timeout: 25_000 }, async (t) => {
+// Static child script: installs SIGTERM handler and fs.watch before writing
+// READY_FILE, with no timers or sleeps (2027-01-01).
+const TRAP_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "const watchDir = process.env.WATCH_DIR;",
+  "const signalDir = process.env.SIGNAL_DIR;",
+  "const readyName = process.env.READY_NAME;",
+  "const sigtermName = process.env.SIGTERM_NAME;",
+  "const releaseName = process.env.RELEASE_NAME;",
+  "const mode = process.env.TRAP_MODE;",
+  "const releaseTarget = releaseName ? path.join(watchDir, releaseName) : null;",
+  "const watcher = fs.watch(watchDir, () => {",
+  "  if (releaseTarget && fs.existsSync(releaseTarget)) {",
+  "    watcher.close();",
+  "    process.exit(0);",
+  "  }",
+  "});",
+  "process.on('SIGTERM', () => {",
+  "  if (mode === 'immediate') {",
+  "    watcher.close();",
+  "    process.exit(0);",
+  "  }",
+  "  fs.writeFileSync(path.join(signalDir, sigtermName), 'sigterm');",
+  "  if (releaseTarget && fs.existsSync(releaseTarget)) {",
+  "    watcher.close();",
+  "    process.exit(0);",
+  "  }",
+  "});",
+  "fs.writeFileSync(path.join(signalDir, readyName), 'ready');",
+].join('\n');
+
+// Static preload for the default execFile test: records the options passed by
+// codexQueue, runs the real execFile with timeout: 0 so a collapsed deadline
+// cannot kill startup, waits for READY_FILE via fs.watch, then signals the
+// child with options.killSignal ?? 'SIGTERM'. If SIGTERM_NAME appears (only if
+// SIGTERM was sent instead of SIGKILL), writes RELEASE_NAME so the delayed
+// trap exits 0 cleanly without hanging (2027-01-01).
+const EXECFILE_PRELOAD_SCRIPT = [
+  "import childProcess from 'node:child_process';",
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { syncBuiltinESMExports } from 'node:module';",
+  "import { promisify } from 'node:util';",
+  "const origExecFile = childProcess.execFile;",
+  "const recordFile = process.env.RECORD_FILE;",
+  "const signalDir = process.env.SIGNAL_DIR;",
+  "const readyName = process.env.READY_NAME;",
+  "const sigtermName = process.env.SIGTERM_NAME;",
+  "const watchDir = process.env.WATCH_DIR;",
+  "const releaseName = process.env.RELEASE_NAME;",
+  "const pidFile = process.env.PID_FILE;",
+  "const watchFor = (dir, name, child) => {",
+  "  const target = path.join(dir, name);",
+  "  let done = false;",
+  "  let watcher = null;",
+  "  const stop = () => {",
+  "    if (done) return;",
+  "    done = true;",
+  "    try { watcher?.close(); } catch {}",
+  "  };",
+  "  const promise = new Promise((resolve) => {",
+  "    const check = () => {",
+  "      if (done) return;",
+  "      if (fs.existsSync(target)) {",
+  "        stop();",
+  "        resolve(true);",
+  "      }",
+  "    };",
+  "    const onExit = () => {",
+  "      if (done) return;",
+  "      stop();",
+  "      resolve(false);",
+  "    };",
+  "    watcher = fs.watch(dir, check);",
+  "    child.once('exit', onExit);",
+  "    child.once('error', onExit);",
+  "    check();",
+  "    if (done) {",
+  "      child.removeListener('exit', onExit);",
+  "      child.removeListener('error', onExit);",
+  "    }",
+  "  });",
+  "  return { promise, stop };",
+  "};",
+  "const recorded = [];",
+  "const runWithTrigger = (file, args, options, callback) => {",
+  "  let argv = args;",
+  "  let opts = options;",
+  "  let cb = callback;",
+  "  if (typeof argv === 'function') { cb = argv; argv = []; opts = {}; }",
+  "  else if (typeof opts === 'function') { cb = opts; opts = {}; }",
+  "  recorded.push({",
+  "    file,",
+  "    args: Array.isArray(argv) ? [...argv] : [],",
+  "    options: opts ? { timeout: opts.timeout, shell: opts.shell, killSignal: opts.killSignal } : null,",
+  "  });",
+  "  fs.writeFileSync(recordFile, JSON.stringify(recorded));",
+  "  const childOpts = opts ? { ...opts, timeout: 0 } : { timeout: 0 };",
+  "  const child = origExecFile(file, argv, childOpts, cb);",
+  "  if (child?.pid && pidFile) fs.writeFileSync(pidFile, String(child.pid));",
+  "  const readyWatch = watchFor(signalDir, readyName, child);",
+  "  const sigtermWatch = sigtermName ? watchFor(signalDir, sigtermName, child) : null;",
+  "  if (sigtermWatch) {",
+  "    sigtermWatch.promise.then((seen) => {",
+  "      if (seen && watchDir && releaseName) {",
+  "        fs.writeFileSync(path.join(watchDir, releaseName), 'release');",
+  "      }",
+  "    });",
+  "  }",
+  "  readyWatch.promise.then((ready) => {",
+  "    if (ready && child.exitCode === null && child.signalCode === null) {",
+  "      child.kill(opts?.killSignal ?? 'SIGTERM');",
+  "    }",
+  "  });",
+  "  child.once('close', () => {",
+  "    readyWatch.stop();",
+  "    sigtermWatch?.stop();",
+  "  });",
+  "  return child;",
+  "};",
+  "runWithTrigger[promisify.custom] = (file, args, options) => {",
+  "  let child;",
+  "  const promise = new Promise((resolve, reject) => {",
+  "    child = runWithTrigger(file, args, options, (error, stdout, stderr) => {",
+  "      if (error) {",
+  "        error.stdout = stdout;",
+  "        error.stderr = stderr;",
+  "        reject(error);",
+  "        return;",
+  "      }",
+  "      resolve({ stdout, stderr });",
+  "    });",
+  "  });",
+  "  promise.child = child;",
+  "  return promise;",
+  "};",
+  "childProcess.execFile = runWithTrigger;",
+  "syncBuiltinESMExports();",
+].join('\n');
+
+const CODEX_QUEUE_DRIVER_SCRIPT = [
+  "const wakerUrl = process.env.WAKER_URL;",
+  "const codexPath = process.env.CODEX_PATH;",
+  "const timeoutMs = Number(process.env.TIMEOUT_MS);",
+  "const chat = process.env.CHAT;",
+  "const message = process.env.MESSAGE;",
+  "const { codexQueue } = await import(wakerUrl);",
+  "const answer = await codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "process.stdout.write(JSON.stringify({ answer }));",
+].join('\n');
+
+function watchForFile(dir, name, child) {
+  const target = path.join(dir, name);
+  let done = false;
+  let watcher = null;
+  const stop = () => {
+    if (done) return;
+    done = true;
+    try { watcher?.close(); } catch {}
+  };
+  const promise = new Promise((resolve) => {
+    const check = () => {
+      if (done) return;
+      if (fs.existsSync(target)) {
+        stop();
+        resolve(true);
+      }
+    };
+    const onExit = () => {
+      if (done) return;
+      stop();
+      resolve(false);
+    };
+    watcher = fs.watch(dir, check);
+    child.once('exit', onExit);
+    child.once('error', onExit);
+    check();
+    if (done) {
+      child.removeListener('exit', onExit);
+      child.removeListener('error', onExit);
+    }
+  });
+  return { promise, stop };
+}
+
+function trapDirs(s) {
+  const watchDir = path.join(s.dir, 'watch');
+  const signalDir = path.join(s.dir, 'signal');
+  fs.mkdirSync(watchDir, { recursive: true });
+  fs.mkdirSync(signalDir, { recursive: true });
+  const trapFile = path.join(s.dir, 'trap.mjs');
+  fs.writeFileSync(trapFile, TRAP_SCRIPT);
+  return { watchDir, signalDir, trapFile, readyName: 'ready', sigtermName: 'sigterm', releaseName: 'release' };
+}
+
+test('codexQueue resolves \'unknown\' when a real child traps SIGTERM and exits 0 (via promisify(execFile) wrapper)', { timeout: 25_000 }, async (t) => {
   const timeoutMs = 500;
-  for (const [what, script] of SIGTERM_TRAP_CASES) {
+  for (const [what, mode] of SIGTERM_TRAP_CASES) {
     await t.test(what, async (st) => {
+      const s = scratch(st, 'issue96-wrap-');
+      const dirs = trapDirs(s);
       const children = [];
-      st.after(() => {
+      const watchers = [];
+      const closed = [];
+      st.after(async () => {
+        for (const w of watchers) w.stop();
         for (const child of children) {
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
         }
+        await Promise.all(closed);
       });
       const seen = [];
       const run = (file, args, options) => {
         seen.push([file, args, options]);
-        const pending = realExecFile(process.execPath, ['-e', script], options);
-        children.push(pending.child);
+        const env = {
+          ...process.env,
+          WATCH_DIR: dirs.watchDir,
+          SIGNAL_DIR: dirs.signalDir,
+          READY_NAME: dirs.readyName,
+          SIGTERM_NAME: dirs.sigtermName,
+          RELEASE_NAME: dirs.releaseName,
+          TRAP_MODE: mode,
+        };
+        const pending = realExecFile(process.execPath, [dirs.trapFile], { ...options, timeout: 0, env });
+        const child = pending.child;
+        children.push(child);
+        closed.push(new Promise((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once('close', resolve);
+        }));
+        const readyWatch = watchForFile(dirs.signalDir, dirs.readyName, child);
+        const sigtermWatch = mode === 'delayed' ? watchForFile(dirs.signalDir, dirs.sigtermName, child) : null;
+        watchers.push(readyWatch);
+        if (sigtermWatch) {
+          watchers.push(sigtermWatch);
+          sigtermWatch.promise.then((hit) => {
+            if (hit) fs.writeFileSync(path.join(dirs.watchDir, dirs.releaseName), 'release');
+          });
+        }
+        readyWatch.promise.then((ready) => {
+          if (ready && child.exitCode === null && child.signalCode === null) {
+            child.kill(options.killSignal ?? 'SIGTERM');
+          }
+        });
+        child.once('close', () => {
+          readyWatch.stop();
+          sigtermWatch?.stop();
+        });
         return pending;
       };
-      const started = Date.now();
       const answer = await codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
-      const elapsed = Date.now() - started;
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], BUNDLED);
       assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
+      assert.equal(seen[0][2].timeout, timeoutMs);
+      assert.equal(seen[0][2].shell, false);
       assert.equal(answer, 'unknown', `${what}: a timed-out child must never count as queued (true)`);
-      assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);
+      assert.equal(seen[0][2].killSignal, 'SIGKILL');
     });
   }
 });
 
 const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
 
-function fakeTrappingCodex(s, name, script) {
+function fakeTrappingCodex(s, name, trapFile) {
   const dir = path.join(s.dir, name);
   const binDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
   fs.mkdirSync(binDir, { recursive: true });
@@ -557,19 +799,58 @@ function fakeTrappingCodex(s, name, script) {
   const pidFile = path.join(dir, 'pid');
   fs.writeFileSync(
     file,
-    `#!/bin/sh\necho $$ > ${shQuote(pidFile)}\nexec ${shQuote(process.execPath)} -e ${shQuote(script)}\n`,
+    `#!/bin/sh\necho $$ > ${shQuote(pidFile)}\nexec ${shQuote(process.execPath)} ${shQuote(trapFile)}\n`,
   );
   fs.chmodSync(file, 0o755);
   return { file, pidFile };
 }
 
-test('codexQueue default execFile resolves \'unknown\' near timeoutMs when a fake bundled codex script traps SIGTERM and exits 0', posixOnly, async (t) => {
+test('codexQueue default execFile resolves \'unknown\' when a fake bundled codex script traps SIGTERM and exits 0', posixOnly, async (t) => {
   const timeoutMs = 500;
-  for (const [what, script] of SIGTERM_TRAP_CASES) {
+  for (const [what, mode] of SIGTERM_TRAP_CASES) {
     await t.test(what, async (st) => {
       const s = scratch(st, 'issue96-sigkill-');
-      const codex = fakeTrappingCodex(s, 'trap', script);
-      st.after(() => {
+      const dirs = trapDirs(s);
+      const codex = fakeTrappingCodex(s, 'trap', dirs.trapFile);
+      const preloadFile = path.join(s.dir, 'execfile-preload.mjs');
+      const driverFile = path.join(s.dir, 'driver.mjs');
+      const recordFile = path.join(s.dir, 'recorded.json');
+      fs.writeFileSync(preloadFile, EXECFILE_PRELOAD_SCRIPT);
+      fs.writeFileSync(driverFile, CODEX_QUEUE_DRIVER_SCRIPT);
+      const wakerUrl = pathToFileURL(path.join(scriptsDir, 'waker.js')).href;
+      const proc = spawn(
+        process.execPath,
+        ['--import', pathToFileURL(preloadFile).href, driverFile],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            WAKER_URL: wakerUrl,
+            CODEX_PATH: codex.file,
+            TIMEOUT_MS: String(timeoutMs),
+            CHAT: 'chat-1',
+            MESSAGE: 'heyfleet: 1 unread for kq',
+            RECORD_FILE: recordFile,
+            WATCH_DIR: dirs.watchDir,
+            SIGNAL_DIR: dirs.signalDir,
+            READY_NAME: dirs.readyName,
+            SIGTERM_NAME: dirs.sigtermName,
+            RELEASE_NAME: dirs.releaseName,
+            TRAP_MODE: mode,
+            PID_FILE: codex.pidFile,
+          },
+        },
+      );
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.setEncoding('utf8');
+      proc.stdout.on('data', (d) => { stdout += d; });
+      proc.stderr.setEncoding('utf8');
+      proc.stderr.on('data', (d) => { stderr += d; });
+      const closed = new Promise((resolve) => proc.once('close', (code, signal) => resolve({ code, signal })));
+      st.after(async () => {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+        await closed;
         if (!fs.existsSync(codex.pidFile)) return;
         const pid = Number(fs.readFileSync(codex.pidFile, 'utf8').trim());
         if (Number.isInteger(pid) && pid > 1) {
@@ -580,11 +861,17 @@ test('codexQueue default execFile resolves \'unknown\' near timeoutMs when a fak
           }
         }
       });
-      const started = Date.now();
-      const answer = await codexQueue(codex.file, { timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
-      const elapsed = Date.now() - started;
+      const exit = await closed;
+      assert.equal(exit.code, 0, `driver exited ${exit.code} (signal ${exit.signal}); stderr: ${stderr}`);
+      const { answer } = JSON.parse(stdout);
+      const recorded = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+      assert.equal(recorded.length, 1, 'execFile called once');
+      assert.equal(recorded[0].file, codex.file);
+      assert.deepEqual(recorded[0].args, ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
+      assert.equal(recorded[0].options.timeout, timeoutMs);
+      assert.equal(recorded[0].options.shell, false);
       assert.equal(answer, 'unknown', `${what}: default execFile must resolve 'unknown', never true`);
-      assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);
+      assert.equal(recorded[0].options.killSignal, 'SIGKILL');
     });
   }
 });

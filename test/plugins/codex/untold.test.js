@@ -26,7 +26,7 @@ import { openStore } from '../../../core/store.js';
 import { setChat } from '../../../core/chats.js';
 import { scratch, repoRoot } from '../../core/helpers/procs.js';
 import { T0, DAY } from '../../core/helpers/messages.js';
-import { codexStore, within, scriptsDir } from './helpers.js';
+import { codexStore, scriptsDir } from './helpers.js';
 
 const NOW = T0 + DAY;
 const M1 = 'a1'.repeat(16);
@@ -270,6 +270,25 @@ test('tellUntold from two connections, one after the other, writes each line onc
 });
 
 // Two processes on one store file call tellUntold at the same moment.
+const TELL_CHILD_SCRIPT = [
+  "const [untoldUrl, storeUrl, file, nowArg] = process.argv.slice(2);",
+  "const { tellUntold } = await import(untoldUrl);",
+  "const { openStore } = await import(storeUrl);",
+  "const now = Number(nowArg);",
+  "const store = openStore(file);",
+  "const lines = [];",
+  "await new Promise((resolve) => {",
+  "  process.once('message', (msg) => {",
+  "    if (msg?.cmd === 'go') resolve();",
+  "  });",
+  "  process.send({ type: 'ready' });",
+  "});",
+  "if (process.connected) process.disconnect();",
+  "const count = tellUntold(store, { write: (text) => lines.push(text), now });",
+  "store.close();",
+  "process.stdout.write(JSON.stringify({ count, lines }));",
+].join('\n');
+
 test('tellUntold from two processes at once writes each line once', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const w = world(t);
   w.take('chat-a', 'alpha');
@@ -278,32 +297,43 @@ test('tellUntold from two processes at once writes each line once', { skip: proc
   const script = path.join(w.s.dir, 'tell-child.mjs');
   const untoldUrl = pathToFileURL(path.join(scriptsDir, 'untold.js')).href;
   const storeUrl = pathToFileURL(path.join(repoRoot, 'core', 'store.js')).href;
-  fs.writeFileSync(script, [
-    `const { tellUntold } = await import(${JSON.stringify(untoldUrl)});`,
-    `const { openStore } = await import(${JSON.stringify(storeUrl)});`,
-    'const [file, goAt, now] = process.argv.slice(2).map((x, i) => (i === 0 ? x : Number(x)));',
-    'const store = openStore(file);',
-    'const lines = [];',
-    'while (Date.now() < goAt) await new Promise((r) => setTimeout(r, 1));',
-    'const count = tellUntold(store, { write: (text) => lines.push(text), now });',
-    'store.close();',
-    'process.stdout.write(JSON.stringify({ count, lines }));',
-  ].join('\n'));
-  const goAt = Date.now() + 1500;
+  fs.writeFileSync(script, TELL_CHILD_SCRIPT);
   const kids = [0, 1].map(() => {
-    const proc = spawn(process.execPath, [script, w.ctx.file, String(goAt), String(NOW + rows + 60)], { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: path.dirname(process.execPath) } });
+    const proc = spawn(
+      process.execPath,
+      [script, untoldUrl, storeUrl, w.ctx.file, String(NOW + rows + 60)],
+      { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { PATH: path.dirname(process.execPath) } },
+    );
     const kid = { proc, out: '', err: '' };
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (d) => { kid.out += d; });
     proc.stderr.setEncoding('utf8');
     proc.stderr.on('data', (d) => { kid.err += d; });
-    kid.exited = new Promise((resolve) => proc.once('exit', (code) => resolve(code)));
+    kid.exited = new Promise((resolve) => proc.once('close', (code) => resolve(code)));
+    kid.ready = new Promise((resolve, reject) => {
+      const onMessage = (msg) => {
+        if (msg?.type !== 'ready') return;
+        proc.removeListener('exit', onExit);
+        resolve();
+      };
+      const onExit = (code, signal) => {
+        proc.removeListener('message', onMessage);
+        reject(new Error(`child exited before ready (code ${code}, signal ${signal}). stderr: ${kid.err}`));
+      };
+      proc.on('message', onMessage);
+      proc.once('exit', onExit);
+    });
     return kid;
   });
-  w.s.onCleanup(() => {
-    for (const k of kids) if (k.proc.exitCode === null && k.proc.signalCode === null) k.proc.kill('SIGKILL');
+  w.s.onCleanup(async () => {
+    for (const k of kids) {
+      if (k.proc.exitCode === null && k.proc.signalCode === null) k.proc.kill('SIGKILL');
+    }
+    await Promise.all(kids.map((k) => k.exited));
   });
-  const codes = await within(Promise.all(kids.map((k) => k.exited)), 30_000, 'the two children to finish');
+  await Promise.all(kids.map((k) => k.ready));
+  for (const k of kids) k.proc.send({ cmd: 'go' });
+  const codes = await Promise.all(kids.map((k) => k.exited));
   for (const [i, k] of kids.entries()) assert.equal(codes[i], 0, `child ${i} exit code; stderr: ${k.err}`);
   const results = kids.map((k) => JSON.parse(k.out));
   const lines = results.flatMap((r) => r.lines);
