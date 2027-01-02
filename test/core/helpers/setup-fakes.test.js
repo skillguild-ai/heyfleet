@@ -582,12 +582,16 @@ describe('world(t) puts execFile back when its test ends', { skip: SKIP }, () =>
     const hooks = [];
     const t = { after: (fn) => hooks.push(fn) };
     const thrown = new Error('the body failed');
-    assert.throws(() => {
-      world(t);
-      assert.notEqual(childProcessNs.execFile, before, 'core sees the wrapper');
-      throw thrown;
-    }, thrown);
-    for (const hook of hooks) await hook();
+    try {
+      assert.throws(() => {
+        world(t);
+        assert.notEqual(childProcessNs.execFile, before, 'core sees the wrapper');
+        throw thrown;
+      }, thrown);
+    } finally {
+      // Also when the check above fails, so that no scratch folder is left.
+      for (const hook of hooks) await hook();
+    }
     assert.equal(childProcess.execFile, before);
     assert.equal(childProcessNs.execFile, before);
     assert.equal(childProcess.execFile[util.promisify.custom], beforeCustom);
