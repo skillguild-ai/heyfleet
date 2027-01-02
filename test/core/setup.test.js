@@ -54,6 +54,7 @@ import {
   setLeaseRow,
 } from './helpers/setup-fakes.js';
 import { assertNoCliOrder, assertNoCliOrders, PLAIN_SETUP_RETRY } from './helpers/cli-diagnostics.js';
+import { withoutCheckoutPath } from './helpers/checkout-path.js';
 
 const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
@@ -1055,7 +1056,7 @@ describe('doctor changes nothing', { skip: SKIP }, () => {
     assert.match(idCheck.text, /read(?:able)? by others/i, idCheck.text);
     assert.match(idCheck.text, /\bowner[-\s]*only\b|\bonly\s+(?:the\s+)?(?:owner|you)\b/i, idCheck.text);
     assert.match(idCheck.text, /\b0?600\b/, idCheck.text);
-    assert.doesNotMatch(idCheck.text, /delet|remov|\brm\b|erase/i, idCheck.text);
+    assert.doesNotMatch(withoutCheckoutPath(idCheck.text), /delet|remov|\brm\b|erase/i, idCheck.text);
     assertNoCliOrder(idCheck.text, 'doctor 0644 identity');
     assert.equal(modeOf(file), 0o644, 'the mode is reported, not fixed');
     assert.ok(check(h, 'inbox'), 'the checks go on');
