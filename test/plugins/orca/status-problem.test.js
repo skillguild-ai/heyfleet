@@ -9,47 +9,192 @@
 // The words of the item, and a mailroom that ends again and again, are in
 // status-worker.test.js; the order of the states is in status.test.js.
 //
-// Google is in memory and fails when the test says so. The pauses of the pull
-// loop after a failure are the real ones (1, 2, 4 s), so stuckMs is chosen
-// around them.
+// Time and cleanup (2027-01-01): no real time decides any result here. Every
+// test runs sequentially on its own mock clock (Date, setTimeout, setInterval
+// and performance.now synced into builtin ESM exports) and settles promises on
+// real setImmediate turns. The pauses of the pull loop after a failure are the
+// real ones (1, 2, 4 s) on that mock clock, so stuckMs is chosen around them.
+// The last test keeps real child runs while config.json is damaged, waiting on
+// each child's explicit 'close' event bounded only by a real-time OS safety
+// limit. Google is in memory and fails when the test says so.
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { spawn as spawnProgram } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
-import { main, startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
-import { PubSubError } from '../../../plugins/orca/core/pubsub.js';
 import { TokenError } from '../../../plugins/orca/core/gcloud-tokens.js';
-import { idText } from '../../../core/friends.js';
-import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
-import { MINUTE, certs } from '../../core/helpers/messages.js';
-import { NO_TOKENS, PROBLEM, STEADY, gated } from '../../core/helpers/login-issue173.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { FORBIDDEN_CLI } from '../../core/helpers/not-set-up.js';
-import { A, fakeOrca, orcaDir, orcaStore, writeOrcaIdentity } from './helpers.js';
-import { googleForA } from './copilot-helpers.js';
 
 const T = { timeout: 120_000 };
-const LONG = 60_000; // only an upper limit
+const LONG = 60_000; // mock-clock upper limit
+const OS_LONG = 20_000; // real-time safety limit on OS child-process exit
+// Mock-clock upper limit for stop(); above worker's 6 s SIGKILL fallback plus
+// main()'s 5 s stop limit so a broken signal path fails on an assertion.
+const STOP_LIMIT_MS = 15_000;
 const NEVER = 600_000;
-const INBOX = `inbox-${idText(A.id)}`;
-const DIRECTORY = `dir-${idText(A.id)}`;
+// Local midday, well away from midnight in every time zone.
+const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
 const WELL = { state: 'well', today: 0 };
 const STUCK = { state: 'problem' };
-const LOGIN = { state: 'login', problem: PROBLEM };
 
 const refusal = (sub) => new PubSubError('PERMISSION_DENIED', `pull ${sub}: HTTP 403 PERMISSION_DENIED`, 403);
+
+// Real timers captured before any test enables Node's mock timers, used only
+// for event-loop turns and real-time safety limits on OS child events.
+const realSetImmediate = setImmediate;
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+const TURNS = 6;
+
+const realWithin = (promise, ms, what) => {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => realClearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = realSetTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
+    }),
+  ]);
+};
+
+// Puts Date, setTimeout, setInterval and performance.now on a clock that only
+// the test moves, restored after the test and any cleanups registered after it.
+function ownClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: START });
+  const perfNow = t.mock.method(performance, 'now', () => Date.now() - START);
+  syncBuiltinESMExports();
+  t.after(() => {
+    perfNow.mock.restore();
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
+  const clock = {
+    async settle() {
+      for (let i = 0; i < TURNS; i += 1) await turn();
+    },
+    async tick(ms) {
+      t.mock.timers.tick(ms);
+      await clock.settle();
+    },
+    async advance(totalMs, { stepMs = 20 } = {}) {
+      await clock.settle();
+      let moved = 0;
+      while (moved < totalMs) {
+        const step = Math.min(stepMs, totalMs - moved);
+        moved += step;
+        await clock.tick(step);
+      }
+    },
+    async until(done, limitMs, { stepMs = 20, afterSettle = null } = {}) {
+      await clock.settle();
+      if (afterSettle) await afterSettle();
+      await clock.settle();
+      let moved = 0;
+      while (!done() && moved < limitMs) {
+        const step = Math.min(stepMs, limitMs - moved);
+        moved += step;
+        await clock.tick(step);
+        if (afterSettle) {
+          await afterSettle();
+          await clock.settle();
+        }
+      }
+      return Boolean(done());
+    },
+    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
+      let done = false;
+      let err = null;
+      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
+      const finished = await clock.until(() => done, limitMs, { stepMs: 20 });
+      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      if (err) throw err;
+    },
+  };
+  return clock;
+}
+
+const sqlite = createRequire(import.meta.url)('node:sqlite');
+const sqliteTrackers = new Set(); // { root, prefix, open }
+const BaseDatabaseSync = sqlite.DatabaseSync;
+class TrackedDatabaseSync extends BaseDatabaseSync {
+  constructor(file, options) {
+    super(file, options);
+    const target = typeof file === 'string' && file !== ':memory:' ? path.resolve(file) : null;
+    if (target) {
+      for (const tracker of sqliteTrackers) {
+        if (target === tracker.root || target.startsWith(tracker.prefix)) tracker.open.add(this);
+      }
+    }
+  }
+  close() {
+    const result = super.close();
+    for (const tracker of sqliteTrackers) tracker.open.delete(this);
+    return result;
+  }
+}
+sqlite.DatabaseSync = TrackedDatabaseSync;
+syncBuiltinESMExports();
+
+// Dynamically imported after wrapping node:sqlite (before any module in the
+// graph imports node:sqlite) so plugins/orca/core/store.js and
+// plugins/orca/core/lease.js bind the wrapped DatabaseSync (2027-01-01).
+const { main, startOrcaMailroom } = await import('../../../plugins/orca/bin/mailroom.js');
+const { PubSubError } = await import('../../../plugins/orca/core/pubsub.js');
+const { idText } = await import('../../../core/friends.js');
+const { MINUTE, certs } = await import('../../core/helpers/messages.js');
+const { NO_TOKENS, PROBLEM, STEADY, gated } = await import('../../core/helpers/login-issue173.js');
+const { A, fakeOrca, orcaDir, orcaStore, writeOrcaIdentity } = await import('./helpers.js');
+const { googleForA } = await import('./copilot-helpers.js');
+
+const INBOX = `inbox-${idText(A.id)}`;
+const DIRECTORY = `dir-${idText(A.id)}`;
+const LOGIN = { state: 'login', problem: PROBLEM };
+
+// Tracks node:sqlite DatabaseSync handles opened under `home` after this call
+// (chaining over any previously installed wrapper, e.g. an external probe) so
+// failure/hang cleanups can close leaked handles before scratch() removes the
+// directory. Clean passing runs never call closeOpen(), so an omitted product
+// store.close() stays visible to external probes (2027-01-01).
+function trackSqlite(home) {
+  const root = path.resolve(home);
+  const tracker = { root, prefix: root.endsWith(path.sep) ? root : `${root}${path.sep}`, open: new Set() };
+  sqliteTrackers.add(tracker);
+  return {
+    closeOpen() {
+      for (const db of [...tracker.open]) {
+        tracker.open.delete(db);
+        try {
+          db.close();
+        } catch {
+          // already closed
+        }
+      }
+    },
+    restore() {
+      sqliteTrackers.delete(tracker);
+    },
+  };
+}
 
 // leaseHeld: another process holds the lease of the store, for the whole test.
 function setUpHome(t, { leaseHeld = false } = {}) {
   const s = scratch(t, 'orca-problem-');
+  const clock = ownClock(t);
   const home = path.join(s.dir, 'home');
   const { lease } = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
   if (!leaseHeld) lease.release();
-  return { s, home, google: googleForA() };
+  // Installed after orcaStore so only product DB handles (startOrcaMailroom /
+  // main) are tracked here; orcaStore's own fixture handles close via scratch.
+  const dbTracker = trackSqlite(home);
+  s.onCleanup(() => dbTracker.restore());
+  return { s, clock, home, dbTracker, google: googleForA() };
 }
 
 // A running mailroom. pull(sub, n): the error of the n-th pull of that
@@ -58,6 +203,7 @@ function setUpHome(t, { leaseHeld = false } = {}) {
 // whether Google answered it.
 async function start(t, { pull = () => {}, noToken = () => false, stuckMs, leaseHeld }) {
   const w = setUpHome(t, { leaseHeld });
+  const { clock } = w;
   const counts = new Map();
   Object.assign(w, { shown: [], times: [], pulls: [] });
   const client = w.google.client('orca', {
@@ -69,29 +215,55 @@ async function start(t, { pull = () => {}, noToken = () => false, stuckMs, lease
       return error;
     },
   });
-  const running = await startOrcaMailroom({
-    home: w.home, orcaBin: '/nonexistent/orca', orca: fakeOrca().orca,
-    openTerminal: async () => { throw new Error('no terminal in this test'); }, closeTerminal: async () => {},
-    pubsub: gated(client, (op, sub, n) => op === 'pull' && noToken(sub, n), { TokenError }), tokens: NO_TOKENS, certs, mailroom: { ...STEADY, loginTries: 2 }, wakeEveryMs: 50, statusEveryMs: 20, stuckMs, log: () => {},
-    showStatus(status) {
-      w.shown.push(status);
-      w.times.push(performance.now());
-    },
+  let running;
+  try {
+    running = await startOrcaMailroom({
+      home: w.home, orcaBin: '/nonexistent/orca', orca: fakeOrca().orca,
+      openTerminal: async () => { throw new Error('no terminal in this test'); }, closeTerminal: async () => {},
+      pubsub: gated(client, (op, sub, n) => op === 'pull' && noToken(sub, n), { TokenError }), tokens: NO_TOKENS, certs, mailroom: { ...STEADY, loginTries: 2 }, wakeEveryMs: 50, statusEveryMs: 20, stuckMs, log: () => {},
+      showStatus(status) {
+        w.shown.push(status);
+        w.times.push(performance.now());
+      },
+    });
+  } catch (error) {
+    w.dbTracker.closeOpen();
+    throw error;
+  }
+  let stoppedOnce = null;
+  w.stop = () => {
+    stoppedOnce ??= clock.runDue(running.stop(), 'running.stop()');
+    return stoppedOnce;
+  };
+  w.s.onCleanup(async () => {
+    let stopError = null;
+    try {
+      await w.stop();
+    } catch (error) {
+      stopError = error;
+    }
+    if (stopError) {
+      await clock.runDue(running.mailroom.stop(), 'running.mailroom.stop()').catch(() => {});
+      w.dbTracker.closeOpen();
+      throw stopError;
+    }
   });
-  w.s.onCleanup(() => running.stop());
-  w.shows = (n, what) => waitFor(() => w.shown.length >= n, { timeoutMs: LONG, what });
+  w.shows = async (n, what) => {
+    assert.equal(await clock.until(() => w.shown.length >= n, LONG, { stepMs: 20 }), true, `${what} did not happen within ${LONG} ms`);
+  };
   return w;
 }
 
-describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
+describe('a mailroom that runs and cannot work', () => {
   test('Google refuses every pull of the inbox: a problem after stuckMs, not before, for as long as that lasts; the first answered pull ends it', T, async (t) => {
     let refuses = true;
     const w = await start(t, { stuckMs: 2000, pull: (sub) => (refuses && sub === INBOX ? refusal(sub) : undefined) });
     await w.shows(2, 'the problem');
     assert.ok(w.times[1] - w.pulls[0].at >= 1990, `after ${w.times[1] - w.pulls[0].at} ms`);
+    assert.ok(w.times[1] - w.pulls[0].at >= 2000, `not before stuckMs: after ${w.times[1] - w.pulls[0].at} ms`);
     const before = w.pulls.length;
-    await waitFor(() => w.pulls.length > before, { timeoutMs: LONG, what: 'another refused pull' });
-    await sleep(100); // an absence: five looks
+    assert.equal(await w.clock.until(() => w.pulls.length > before, LONG, { stepMs: 20 }), true, 'another refused pull');
+    await w.clock.advance(100, { stepMs: 20 }); // an absence: five looks
     assert.deepEqual(w.shown, [WELL, STUCK]);
     refuses = false;
     await w.shows(3, 'the end of the problem');
@@ -102,20 +274,20 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
   test('a problem and then pulls that Google answers: all is well, also when another part goes on failing', T, async (t) => {
     // The first pull of the inbox fails; the directory never works.
     const w = await start(t, { stuckMs: 2500, pull: (sub, n) => (sub === DIRECTORY || n === 1 ? refusal(sub) : undefined) });
-    await waitFor(() => w.pulls.some((p) => p.answered), { timeoutMs: LONG, what: 'an answered pull' });
-    await sleep(3500); // longer than stuckMs since the last problem of the inbox
+    assert.equal(await w.clock.until(() => w.pulls.some((p) => p.answered), LONG, { stepMs: 20 }), true, 'an answered pull');
+    await w.clock.advance(3500, { stepMs: 20 }); // longer than stuckMs since the last problem of the inbox
     assert.deepEqual(w.shown, [WELL]);
   });
 
   test('Settings changed under a running mailroom: a problem after stuckMs, until they are as before', T, async (t) => {
     const w = await start(t, { stuckMs: 300 });
-    await waitFor(() => w.pulls.filter((p) => p.answered).length > 2, { timeoutMs: LONG, what: 'the mailroom to pull' });
+    assert.equal(await w.clock.until(() => w.pulls.filter((p) => p.answered).length > 2, LONG, { stepMs: 20 }), true, 'the mailroom to pull');
     assert.deepEqual(w.shown, [WELL]);
     const file = path.join(orcaDir(w.home), 'config.json');
     const good = fs.readFileSync(file, 'utf8');
     writeOrcaIdentity(w.home, { config: { machine: 'mac-z' } });
     await w.shows(2, 'the problem');
-    await sleep(200); // an absence: ten looks
+    await w.clock.advance(200, { stepMs: 20 }); // an absence: ten looks
     assert.deepEqual(w.shown, [WELL, STUCK]);
     fs.writeFileSync(file, good);
     await w.shows(3, 'the end of the problem');
@@ -125,17 +297,17 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
   // It never pulls, so no answered pull can end the problem.
   test('a mailroom that waits because another process holds the lease: damaged settings are a problem for as long as they last, and then all is well', T, async (t) => {
     const w = await start(t, { stuckMs: 300, leaseHeld: true });
-    await sleep(600); // an absence: to wait for the lease is no problem
+    await w.clock.advance(600, { stepMs: 20 }); // an absence: to wait for the lease is no problem
     assert.deepEqual(w.shown, [WELL]);
     const file = path.join(orcaDir(w.home), 'config.json');
     const good = fs.readFileSync(file, 'utf8');
     fs.writeFileSync(file, good.slice(0, -5));
     await w.shows(2, 'the problem');
-    await sleep(600); // an absence: 30 looks
+    await w.clock.advance(600, { stepMs: 20 }); // an absence: 30 looks
     assert.deepEqual(w.shown, [WELL, STUCK]);
     fs.writeFileSync(file, good);
     await w.shows(3, 'the end of the problem');
-    await sleep(600);
+    await w.clock.advance(600, { stepMs: 20 });
     assert.deepEqual(w.shown, [WELL, STUCK, WELL]);
     assert.equal(w.pulls.length, 0, 'set-up: it never had the lease');
   });
@@ -143,10 +315,10 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
   test('a login that failed is no problem of this kind, also when Google refused a pull before', T, async (t) => {
     for (const refusedFirst of [false, true]) {
       await t.test(`refused first: ${refusedFirst}`, async (sub) => {
-        const began = performance.now();
         const w = await start(sub, { stuckMs: 5000, pull: refusal, noToken: (_sub, n) => !refusedFirst || n > 1 });
+        const began = performance.now();
         await w.shows(2, 'the failed login');
-        await sleep(Math.max(200, began + 6000 - performance.now())); // past stuckMs since the first pull
+        await w.clock.advance(Math.max(200, began + 6000 - performance.now()), { stepMs: 20 }); // past stuckMs since the first pull
         assert.deepEqual(w.shown, [WELL, LOGIN], `refused first: ${refusedFirst}`);
       });
     }
@@ -158,17 +330,22 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
 // this process, with the Google of this test.
 test('Damaged settings: the item says so within a few starts, the log has one line, and after the repair all is well by itself', T, async (t) => {
   const w = setUpHome(t);
+  const { clock } = w;
   const config = path.join(orcaDir(w.home), 'config.json');
   const good = fs.readFileSync(config, 'utf8');
   fs.writeFileSync(config, good.replace('"account": "', '"account": '));
   fs.writeFileSync(path.join(orcaDir(w.home), 'node-path'), `${process.execPath}\n`);
+  const restartMs = 50;
   let damaged = true;
   let starts = 0;
   const updates = [];
   const logs = [];
+  const realChildren = [];
+  const inProcessRuns = [];
   const worker = startWorker({
     home: w.home,
-    restartMs: 50, checkEveryMs: NEVER, reopenEveryMs: NEVER, copilotEveryMs: NEVER,
+    restartMs, checkEveryMs: NEVER, reopenEveryMs: NEVER, copilotEveryMs: NEVER,
+    now: () => Date.now() - START,
     log: (line) => logs.push(line),
     host: {
       async call(method, params) {
@@ -179,33 +356,77 @@ test('Damaged settings: the item says so within a few starts, the log has one li
     },
     spawn(command, args, options) {
       starts += 1;
-      if (damaged) return spawnProgram(command, args, { ...options, env: { HOME: w.home, USERPROFILE: w.home, PATH: '' } });
+      if (damaged) {
+        const child = spawnProgram(command, args, { ...options, env: { HOME: w.home, USERPROFILE: w.home, PATH: '' } });
+        const closed = new Promise((resolve) => child.once('close', resolve));
+        realChildren.push({ child, closed });
+        return child;
+      }
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: 40175, exitCode: null, signalCode: null,
-        kill: () => child.stdin.end(),
+        kill: () => {
+          child.stdin.end();
+          return true;
+        },
       });
       const end = (code) => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
         child.exitCode = code;
         child.emit('exit', code, null);
         child.emit('close', code, null);
       };
-      main({
+      const done = main({
         home: w.home, input: child.stdin, output: child.stdout, orca: fakeOrca().orca, orcaBin: '/nonexistent/orca', tokens: NO_TOKENS, certs,
         makePubSub: () => w.google.client('orca'),
       }).then(() => end(0), () => end(1));
+      inProcessRuns.push({ child, done });
       return child;
     },
   });
-  w.s.onCleanup(() => worker.stop());
-  await waitFor(() => starts >= 5, { timeoutMs: LONG, what: 'four ends of the mailroom' });
-  assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
-  assert.equal(logs.length, 1, JSON.stringify(logs));
-  assert.match(logs[0], /config\.json/);
-  assert.match(logs[0], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, logs[0]);
-  assert.ok(logs[0].includes('Orca'), logs[0]);
-  assert.doesNotMatch(logs[0], FORBIDDEN_CLI, logs[0]);
-  fs.writeFileSync(config, good);
-  damaged = false;
-  await waitFor(() => updates.length > 1, { timeoutMs: LONG, what: 'the item after the repair' });
-  assert.equal(updates.at(-1).text, 'Heyfleet');
+  let stoppedOnce = null;
+  const stopWorker = () => {
+    stoppedOnce ??= clock.runDue(worker.stop(), 'worker.stop()');
+    return stoppedOnce;
+  };
+  let bodyOk = false;
+  try {
+    // Wait on each damaged child's explicit 'close' event (bounded only by a
+    // real-time OS safety limit), then advance the mock clock by restartMs.
+    while (starts < 5) {
+      const current = realChildren.at(-1);
+      assert.ok(current, 'set-up: damaged mailroom child started');
+      await realWithin(current.closed, OS_LONG, `damaged mailroom child ${realChildren.length} to close`);
+      await clock.tick(restartMs);
+    }
+    assert.deepEqual(updates.map((p) => p.text), ['Heyfleet problem']);
+    assert.equal(logs.length, 1, JSON.stringify(logs));
+    assert.match(logs[0], /config\.json/);
+    assert.match(logs[0], /\bask\s+(?:your|their)\s+agent\b.*\bcheck\s+Heyfleet'?s?\s+status\b/i, logs[0]);
+    assert.ok(logs[0].includes('Orca'), logs[0]);
+    assert.doesNotMatch(logs[0], FORBIDDEN_CLI, logs[0]);
+    fs.writeFileSync(config, good);
+    damaged = false;
+    assert.equal(await clock.until(() => updates.length > 1, LONG, { stepMs: 20 }), true, 'the item after the repair');
+    assert.equal(updates.at(-1).text, 'Heyfleet');
+    bodyOk = true;
+  } finally {
+    let stopError = null;
+    try {
+      await stopWorker();
+    } catch (error) {
+      stopError = error;
+    }
+    if (!bodyOk || stopError) {
+      for (const { child, closed } of realChildren) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await realWithin(closed, OS_LONG, 'damaged mailroom child cleanup').catch(() => {});
+      }
+      for (const { child, done } of inProcessRuns) {
+        if (child.exitCode === null && child.signalCode === null) child.stdin.end();
+        await clock.runDue(done, 'in-process mailroom cleanup').catch(() => {});
+      }
+      w.dbTracker.closeOpen();
+    }
+    if (stopError && bodyOk) throw stopError;
+  }
 });

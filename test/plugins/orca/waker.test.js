@@ -19,6 +19,11 @@
 //   "Routing on the receiving side"; docs/design.md the normative rules under the
 //   wake table.
 //
+// Time (2027-01-01): the startWaker test runs on its own mock clock (Date,
+// setTimeout, setInterval and performance.now synced into builtin ESM exports)
+// and holds the first delivery open with an explicit gate promise instead of
+// sleeping, so overlap and post-stop absence are checked deterministically.
+//
 // Notices are stored through receiveBatch in a real store (helpers
 // orcaStore); home rows are written with core setChat (helpers holdHome), as
 // syncHomes leaves them; deliver is a stand-in that records its calls. The
@@ -30,6 +35,8 @@ process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { CHANNEL, wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
 import { wrapNotice } from '../../../core/tools.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
@@ -38,7 +45,7 @@ import { readAll } from '../../core/helpers/read-all.js';
 import { LAST_MAIL, CLOSE, split } from '../../core/helpers/answers.js';
 import { removeFriend } from '../../../core/friends.js';
 import { Lease } from '../../../core/lease.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import {
   KQ_ID, HELPER_ID, OPS_ID, KX_ID, OWN_S, OWN2_S, WRAP,
@@ -48,6 +55,60 @@ import {
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
 const REVIEW = OWN_S; // the Orca chat id that holds kq/review
 const GONE = OWN2_S; // the Orca chat id that holds gone/review (no Orca bot "gone")
+const START = new Date(2026, 11, 31, 12, 0, 0, 0).getTime();
+const STOP_LIMIT_MS = 15_000;
+
+const realSetImmediate = setImmediate;
+const turn = () => new Promise((resolve) => realSetImmediate(resolve));
+const TURNS = 6;
+
+function ownClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: START });
+  const perfNow = t.mock.method(performance, 'now', () => Date.now() - START);
+  syncBuiltinESMExports();
+  t.after(() => {
+    perfNow.mock.restore();
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
+  const clock = {
+    async settle() {
+      for (let i = 0; i < TURNS; i += 1) await turn();
+    },
+    async tick(ms) {
+      t.mock.timers.tick(ms);
+      await clock.settle();
+    },
+    async advance(totalMs, { stepMs = 10 } = {}) {
+      await clock.settle();
+      let moved = 0;
+      while (moved < totalMs) {
+        const step = Math.min(stepMs, totalMs - moved);
+        moved += step;
+        await clock.tick(step);
+      }
+    },
+    async until(done, limitMs, { stepMs = 10 } = {}) {
+      await clock.settle();
+      let moved = 0;
+      while (!done() && moved < limitMs) {
+        const step = Math.min(stepMs, limitMs - moved);
+        moved += step;
+        await clock.tick(step);
+      }
+      return Boolean(done());
+    },
+    async runDue(promise, what, limitMs = STOP_LIMIT_MS) {
+      let done = false;
+      let err = null;
+      Promise.resolve(promise).then(() => { done = true; }, (e) => { err = e; done = true; });
+      const finished = await clock.until(() => done, limitMs, { stepMs: 10 });
+      assert.equal(finished, true, `${what} did not finish within ${limitMs} ms`);
+      if (err) throw err;
+    },
+  };
+  return clock;
+}
 
 const bot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}` });
 const KQ = bot('kq', KQ_ID);
@@ -374,42 +435,67 @@ test('a notice for a named chat whose bot is no Orca bot is not delivered: faile
 
 test('startWaker syncs the homes of the bots getBots gives and delivers each round, never two rounds at once, until stop()', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'orca-wake-');
-  const base = Date.now() - MINUTE; // startWaker reads the real clock
+  const clock = ownClock(t);
+  const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, path.join(s.dir, 'home'), { base });
   // No home rows yet: startWaker's own syncHomes must make orca-home:kq.
   const [first] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
   const calls = [];
   let inFlight = 0;
   let maxInFlight = 0;
+  let releaseFirst;
+  let firstReleased = false;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = () => {
+      firstReleased = true;
+      resolve();
+    };
+  });
   const deliver = async (args) => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
     calls.push(args);
-    await sleep(150); // a slow send: rounds every 10 ms would overlap it
+    if (calls.length === 1) await firstGate; // hold the first send open while intervals tick
     inFlight -= 1;
     return { outcome: 'delivered', messageId: `orca-${calls.length}` };
   };
   const bots = new Map([['kq', KQ], ['ops', OPS]]);
   const errors = [];
   const running = startWaker({ store: ctx.store, lease: ctx.lease, deliver, getBots: async () => bots, everyMs: 10, log: () => {}, onError: (e) => errors.push(e) });
-  s.onCleanup(() => running.stop());
-  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the mail for kq' });
+  let stoppedOnce = null;
+  const stopRunning = () => {
+    stoppedOnce ??= clock.runDue(running.stop(), 'running.stop()');
+    return stoppedOnce;
+  };
+  s.onCleanup(() => {
+    if (!firstReleased) releaseFirst();
+    return stopRunning();
+  });
+  assert.equal(await clock.until(() => calls.length >= 1, 5000, { stepMs: 10 }), true, 'the mail for kq');
+  assert.equal(inFlight, 1, 'set-up: first send is still in flight');
+  // Seed a second due notice while the first send is held open at firstGate,
+  // so an overlapping round would find unclaimed work and run deliver concurrently.
+  await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now() });
+  // Advance across 15 overlapping everyMs: 10 intervals while the first send is held open.
+  await clock.advance(150, { stepMs: 10 });
+  assert.equal(maxInFlight, 1, 'never two rounds at once');
+  assert.equal(calls.length, 1, 'no second send started while the first was in flight');
+  releaseFirst();
+  await clock.settle();
   assert.deepEqual(calls[0].botId, KQ_ID);
   assert.equal(calls[0].chatId, null);
   assert.deepEqual(chatIdentity(ctx.store, 'orca-home:kq'), { bot: 'kq', name: 'home' }, 'syncHomes ran');
-  await waitFor(() => messageState(ctx.store, first.id) === 'read', { timeoutMs: 5000, what: 'the notice to read as read' });
+  assert.equal(await clock.until(() => messageState(ctx.store, first.id) === 'read', 5000, { stepMs: 10 }), true, 'the notice to read as read');
 
-  await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now() });
-  await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'the mail for ops' });
+  assert.equal(await clock.until(() => calls.length >= 2, 5000, { stepMs: 10 }), true, 'the mail for ops');
   assert.equal(calls[1].botId, OPS_ID);
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
-  running.stop();
-  await sleep(200); // let a round already started finish
   const count = calls.length;
+  await stopRunning();
   await ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
   // An absence after stop(): many rounds' worth of time (40 x everyMs).
-  await sleep(400);
+  await clock.advance(400, { stepMs: 10 });
   assert.equal(calls.length, count, 'nothing after stop()');
   assert.deepEqual(errors, []);
 });
