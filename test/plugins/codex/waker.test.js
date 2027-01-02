@@ -31,9 +31,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { wakeMessage, wakeDue, startWaker, codexQueue, isBundledCodex } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { heldClock } from '../../core/fixtures/held-clock.js';
+import { watch } from '../../core/fixtures/held-watch.js';
 import { attemptCount, markRead } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
@@ -48,15 +51,16 @@ const BIG_HOLD = 600_000;
 // waker.js, loaded per test for the export clearWake.
 const waker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
 
-function world(t) {
+function world(t, { holdClock = false } = {}) {
   const s = scratch(t, 'issue43-wake-');
+  const clock = holdClock ? heldClock(t, NOW) : null;
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   const desktop = transcript(s.dir, 'Codex Desktop');
   const take = (chat, bot, name = 'home') => setIdentity(ctx.store, chat, bot, name);
   const wake = (queue, opts = {}) => wakeDue(ctx.store, { lease: ctx.lease, queue, now: NOW, log: () => {}, ...opts });
   const hint = (chat, now = NOW) => hintFor({ input: hookInput({ session: chat, transcriptPath: desktop }), env: {}, home, now });
-  return { s, home, ctx, desktop, take, wake, hint };
+  return { s, clock, home, ctx, desktop, take, wake, hint };
 }
 
 function assertWakeText(message, n, bot, bodies = []) {
@@ -488,40 +492,57 @@ test("an 'unknown' outcome keeps the chat's claims and logs one line; its line c
 // ------------------------------------------------------------ startWaker
 
 test('startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
-  const w = world(t);
+  const w = world(t, { holdClock: true });
   await w.take('chat-kq', 'kq');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   let inFlight = 0;
   let maxInFlight = 0;
   const calls = [];
+  const gates = [];
   const queue = async (chat, message) => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
     calls.push([chat, message]);
-    await sleep(300); // a slow queue: rounds every 10 ms would overlap it
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    gates.push(release);
+    await gate;
     inFlight -= 1;
     return true;
   };
   const running = startWaker({ store: w.ctx.store, lease: w.ctx.lease, queue, everyMs: 10, clock: () => NOW });
   let stopped = false;
   t.after(() => {
+    for (const release of gates) release();
     if (!stopped) running.stop();
   });
-  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the wake of kq' });
+  await w.clock.until(() => calls.length === 1, 'the wake of kq', 1000);
   await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
-  await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'the wake of ops' });
+  await watch(w.clock, 300, () => {
+    assert.equal(maxInFlight, 1, 'never two rounds at once');
+    assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq'], 'no overlapping round while kq is in flight');
+  });
+  gates[0]();
+  await w.clock.until(() => calls.length === 2, 'the wake of ops', 1000);
+  await watch(w.clock, 300, () => {
+    assert.equal(maxInFlight, 1, 'never two rounds at once');
+    assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'no overlapping round while ops is in flight');
+  });
+  gates[1]();
+  await w.clock.runDue();
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops']);
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
-  running.stop();
+  const callsBeforeStop = calls.map(([chat]) => chat);
+  await w.clock.finish(running.stop(), 'startWaker to stop', 1000);
   stopped = true;
+  assert.deepEqual(calls.map(([chat]) => chat), callsBeforeStop, 'nothing added during stop()');
   await w.take('chat-late', 'late');
   await w.ctx.seed([{ n: 3, toBot: 'late', wake: true }], { now: NOW });
-  // An absence after stop(): wait many rounds' worth (50 x everyMs) plus the
-  // slow queue's 300 ms; the timing is what is tested here.
-  await sleep(800);
-  assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'nothing after stop()');
+  await watch(w.clock, 800, () => {
+    assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'nothing after stop()');
+  });
 });
 
 // ------------------------------------------------------------ isBundledCodex
@@ -605,19 +626,309 @@ test('codexQueue with no codex path or a path that is not the bundled codex give
 
 // ------------------------------------------------------------ codexQueue with a fake codex
 
+const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
+
+// Static Node script for the fake codex hang case: writes args, signals ready,
+// and waits on fs.watch with no timers or shell sleeps (2027-01-01).
+const HANG_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "const argsFile = process.env.ARGS_FILE;",
+  "const watchDir = process.env.WATCH_DIR;",
+  "const signalDir = process.env.SIGNAL_DIR;",
+  "const readyName = process.env.READY_NAME;",
+  "const args = process.argv.slice(2);",
+  "fs.writeFileSync(argsFile, args.map((a) => `${a}\\n`).join(''));",
+  "fs.watch(watchDir, () => {});",
+  "fs.writeFileSync(path.join(signalDir, readyName), 'ready');",
+].join('\n');
+
+// Static preload wrapping child_process.execFile (and promisify.custom) so
+// codexQueue tests run with timeout: 0 on the real child while verifying the
+// exact options passed. When READY_NAME is set, waits for it via fs.watch,
+// tracks ready/killAttempted/killSucceeded/childClosed in RECORD_FILE, and
+// signals the child with options.killSignal ?? 'SIGTERM' to simulate a timeout
+// deterministically. When SETTLE_LIMIT_MS is set, holds JS timers while real
+// child I/O and fs.watch stay live (2027-01-01).
+const EXECFILE_PRELOAD_SCRIPT = [
+  "import assert from 'node:assert/strict';",
+  "import childProcess from 'node:child_process';",
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { syncBuiltinESMExports } from 'node:module';",
+  "import { performance } from 'node:perf_hooks';",
+  "import { mock } from 'node:test';",
+  "import { promisify } from 'node:util';",
+  "const realSetImmediate = setImmediate;",
+  "const turn = () => new Promise((resolve) => realSetImmediate(resolve));",
+  "const origExecFile = childProcess.execFile;",
+  "const recordFile = process.env.RECORD_FILE;",
+  "const signalDir = process.env.SIGNAL_DIR;",
+  "const readyName = process.env.READY_NAME;",
+  "const pidFile = process.env.PID_FILE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "if (settleLimitMs !== null) {",
+  "  const startNow = Number(process.env.CLOCK_NOW) || Date.now();",
+  "  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startNow });",
+  "  syncBuiltinESMExports();",
+  "  mock.method(performance, 'now', () => Date.now());",
+  "}",
+  "const settle = async (turns) => {",
+  "  for (let i = 0; i < turns; i += 1) await turn();",
+  "};",
+  "const finish = async (promise, what, limitMs) => {",
+  "  let done = false;",
+  "  const result = Promise.resolve(promise);",
+  "  const mark = () => { done = true; };",
+  "  result.then(mark, mark);",
+  "  await settle(4);",
+  "  for (let i = 0; i < limitMs && !done; i += 1) {",
+  "    mock.timers.tick(1);",
+  "    await settle(2);",
+  "  }",
+  "  assert.ok(done, `${what}: not within ${limitMs} ms of the test's clock`);",
+  "  return result;",
+  "};",
+  "const watchForReady = (dir, name, child) => {",
+  "  const target = path.join(dir, name);",
+  "  let done = false;",
+  "  let watcher = null;",
+  "  const stop = () => {",
+  "    if (done) return;",
+  "    done = true;",
+  "    try { watcher?.close(); } catch {}",
+  "  };",
+  "  const promise = new Promise((resolve) => {",
+  "    const check = () => {",
+  "      if (done) return;",
+  "      if (fs.existsSync(target)) {",
+  "        stop();",
+  "        resolve(true);",
+  "      }",
+  "    };",
+  "    const onExit = () => {",
+  "      if (done) return;",
+  "      stop();",
+  "      resolve(false);",
+  "    };",
+  "    watcher = fs.watch(dir, check);",
+  "    child.once('exit', onExit);",
+  "    child.once('error', onExit);",
+  "    check();",
+  "    if (done) {",
+  "      child.removeListener('exit', onExit);",
+  "      child.removeListener('error', onExit);",
+  "    }",
+  "  });",
+  "  return { promise, stop };",
+  "};",
+  "const recorded = [];",
+  "const children = [];",
+  "const watchers = [];",
+  "const closedPromises = [];",
+  "const persist = () => fs.writeFileSync(recordFile, JSON.stringify(recorded));",
+  "const wrapped = (file, args, options, callback) => {",
+  "  let argv = args;",
+  "  let opts = options;",
+  "  let cb = callback;",
+  "  if (typeof argv === 'function') { cb = argv; argv = []; opts = {}; }",
+  "  else if (typeof opts === 'function') { cb = opts; opts = {}; }",
+  "  const entry = {",
+  "    file,",
+  "    args: Array.isArray(argv) ? [...argv] : [],",
+  "    options: opts ? { timeout: opts.timeout, shell: opts.shell, killSignal: opts.killSignal } : null,",
+  "    ready: false,",
+  "    killAttempted: false,",
+  "    killSucceeded: false,",
+  "    childClosed: false,",
+  "  };",
+  "  recorded.push(entry);",
+  "  persist();",
+  "  const childOpts = opts ? { ...opts, timeout: 0 } : { timeout: 0 };",
+  "  const child = origExecFile(file, argv, childOpts, cb);",
+  "  if (child?.pid && pidFile) fs.writeFileSync(pidFile, String(child.pid));",
+  "  children.push(child);",
+  "  const closed = new Promise((resolve) => {",
+  "    if (child.exitCode !== null || child.signalCode !== null) {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "      return;",
+  "    }",
+  "    child.once('close', () => {",
+  "      entry.childClosed = true;",
+  "      persist();",
+  "      resolve();",
+  "    });",
+  "  });",
+  "  closedPromises.push(closed);",
+  "  if (signalDir && readyName) {",
+  "    const readyWatch = watchForReady(signalDir, readyName, child);",
+  "    watchers.push(readyWatch);",
+  "    readyWatch.promise.then((ready) => {",
+  "      if (!ready) return;",
+  "      entry.ready = true;",
+  "      if (child.exitCode === null && child.signalCode === null) {",
+  "        entry.killAttempted = true;",
+  "        entry.killSucceeded = child.kill(opts?.killSignal ?? 'SIGTERM') === true;",
+  "      }",
+  "      persist();",
+  "    });",
+  "    child.once('close', () => readyWatch.stop());",
+  "  }",
+  "  return child;",
+  "};",
+  "wrapped[promisify.custom] = (file, args, options) => {",
+  "  let child;",
+  "  const promise = new Promise((resolve, reject) => {",
+  "    child = wrapped(file, args, options, (error, stdout, stderr) => {",
+  "      if (error) {",
+  "        error.stdout = stdout;",
+  "        error.stderr = stderr;",
+  "        reject(error);",
+  "        return;",
+  "      }",
+  "      resolve({ stdout, stderr });",
+  "    });",
+  "  });",
+  "  promise.child = child;",
+  "  return promise;",
+  "};",
+  "childProcess.execFile = wrapped;",
+  "syncBuiltinESMExports();",
+  "globalThis[Symbol.for('heyfleet.testExecFile')] = {",
+  "  hasChild: () => closedPromises.length > 0,",
+  "  waitForChildrenClosed: () => Promise.all(closedPromises),",
+  "  finish,",
+  "  cleanup: async () => {",
+  "    for (const w of watchers) w.stop();",
+  "    for (const child of children) {",
+  "      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');",
+  "    }",
+  "    await Promise.all(closedPromises);",
+  "    if (settleLimitMs !== null) {",
+  "      mock.timers.reset();",
+  "      mock.restoreAll();",
+  "      syncBuiltinESMExports();",
+  "    }",
+  "  },",
+  "};",
+].join('\n');
+
+const CODEX_QUEUE_DRIVER_SCRIPT = [
+  "const wakerUrl = process.env.WAKER_URL;",
+  "const codexPath = process.env.CODEX_PATH;",
+  "const timeoutMs = Number(process.env.TIMEOUT_MS);",
+  "const chat = process.env.CHAT;",
+  "const message = process.env.MESSAGE;",
+  "const settleLimitMs = process.env.SETTLE_LIMIT_MS ? Number(process.env.SETTLE_LIMIT_MS) : null;",
+  "const hook = globalThis[Symbol.for('heyfleet.testExecFile')];",
+  "const { codexQueue } = await import(wakerUrl);",
+  "let answer;",
+  "try {",
+  "  const answerPromise = codexQueue(codexPath, { timeoutMs })(chat, message);",
+  "  answerPromise.catch(() => {});",
+  "  if (settleLimitMs !== null && hook) {",
+  "    if (hook.hasChild()) await hook.waitForChildrenClosed();",
+  "    answer = await hook.finish(answerPromise, 'codexQueue to settle after kill', settleLimitMs);",
+  "  } else {",
+  "    answer = await answerPromise;",
+  "  }",
+  "} finally {",
+  "  await hook?.cleanup();",
+  "}",
+  "process.stdout.write(JSON.stringify({ answer }));",
+].join('\n');
+
 // A fake bundled `codex` at <dir>/ChatGPT.app/Contents/Resources/codex-cli/codex:
-// a shell script that writes each argument on its own line to <dir>/args,
-// then exits `code` (or, with sleep, waits far past the timeout).
-function fakeCodex(s, name, { code = 0, sleepSeconds = 0 } = {}) {
+// writes each argument on its own line to <dir>/args, then exits `code` (or,
+// with hang, waits on fs.watch until signalled).
+function fakeCodex(s, name, { code = 0, hang = false } = {}) {
   const dir = path.join(s.dir, name);
   const binDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
   fs.mkdirSync(binDir, { recursive: true });
   const file = path.join(binDir, 'codex');
   const argsFile = path.join(dir, 'args');
-  const tail = sleepSeconds ? `exec sleep ${sleepSeconds}` : `exit ${code}`;
-  fs.writeFileSync(file, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${argsFile}"\n${tail}\n`);
+  const pidFile = path.join(dir, 'pid');
+  if (hang) {
+    const hangFile = path.join(dir, 'hang.mjs');
+    fs.writeFileSync(hangFile, HANG_SCRIPT);
+    fs.writeFileSync(
+      file,
+      `#!/bin/sh\necho $$ > ${shQuote(pidFile)}\nexec ${shQuote(process.execPath)} ${shQuote(hangFile)} "$@"\n`,
+    );
+  } else {
+    fs.writeFileSync(file, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${argsFile}"\nexit ${code}\n`);
+  }
   fs.chmodSync(file, 0o755);
-  return { file, argsFile };
+  return { file, argsFile, pidFile };
+}
+
+async function runCodexQueueDriver(t, s, { codexPath, timeoutMs, chat = 'chat-1', message, argsFile, pidFile, hang = false }) {
+  const preloadFile = path.join(s.dir, 'execfile-preload.mjs');
+  const driverFile = path.join(s.dir, 'driver.mjs');
+  const recordFile = path.join(s.dir, 'recorded.json');
+  fs.writeFileSync(preloadFile, EXECFILE_PRELOAD_SCRIPT);
+  fs.writeFileSync(driverFile, CODEX_QUEUE_DRIVER_SCRIPT);
+  const env = {
+    ...process.env,
+    WAKER_URL: pathToFileURL(path.join(scriptsDir, 'waker.js')).href,
+    CODEX_PATH: codexPath,
+    TIMEOUT_MS: String(timeoutMs),
+    CHAT: chat,
+    MESSAGE: message,
+    RECORD_FILE: recordFile,
+  };
+  if (argsFile) env.ARGS_FILE = argsFile;
+  if (pidFile) env.PID_FILE = pidFile;
+  if (hang) {
+    const watchDir = path.join(s.dir, 'watch');
+    const signalDir = path.join(s.dir, 'signal');
+    fs.mkdirSync(watchDir, { recursive: true });
+    fs.mkdirSync(signalDir, { recursive: true });
+    env.WATCH_DIR = watchDir;
+    env.SIGNAL_DIR = signalDir;
+    env.READY_NAME = 'ready';
+    env.CLOCK_NOW = String(NOW);
+    // Count the simulated timeout once against the original < 10_000 ms total limit (2027-01-01).
+    env.SETTLE_LIMIT_MS = String(10_000 - 1 - timeoutMs);
+  }
+  const proc = spawn(
+    process.execPath,
+    ['--import', pathToFileURL(preloadFile).href, driverFile],
+    { stdio: ['ignore', 'pipe', 'pipe'], env },
+  );
+  let stdout = '';
+  let stderr = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (d) => { stdout += d; });
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', (d) => { stderr += d; });
+  const closed = new Promise((resolve) => proc.once('close', (code, signal) => resolve({ code, signal })));
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    await closed;
+    if (!pidFile || !fs.existsSync(pidFile)) return;
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    if (Number.isInteger(pid) && pid > 1) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
+    }
+  });
+  const exit = await closed;
+  assert.equal(exit.code, 0, `driver exited ${exit.code} (signal ${exit.signal}); stderr: ${stderr}`);
+  const { answer } = JSON.parse(stdout);
+  const recorded = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+  assert.equal(recorded.length, 1, 'execFile called once');
+  assert.equal(recorded[0].file, codexPath);
+  assert.deepEqual(recorded[0].args, ['queue', '--thread', chat, '--message', message]);
+  assert.equal(recorded[0].options.timeout, timeoutMs);
+  assert.equal(recorded[0].options.shell, false);
+  assert.equal(recorded[0].options.killSignal, 'SIGKILL');
+  return { answer, recorded: recorded[0] };
 }
 
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
@@ -626,27 +937,36 @@ test('codexQueue runs a real codex program: exit 0 gives true with the exact arg
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'ok', { code: 0 });
   const message = 'heyfleet: 1 unread for kq. "quoted" $HOME `x` *';
-  assert.equal(await codexQueue(codex.file, { timeoutMs: 10_000 })('chat-1', message), true);
+  const { answer } = await runCodexQueueDriver(t, s, { codexPath: codex.file, timeoutMs: 10_000, message, argsFile: codex.argsFile });
+  assert.equal(answer, true);
   assert.equal(fs.readFileSync(codex.argsFile, 'utf8'), ['queue', '--thread', 'chat-1', '--message', message].join('\n') + '\n');
 });
 
 test('codexQueue runs a real codex program: exit 3 gives false', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'fail', { code: 3 });
-  assert.equal(await codexQueue(codex.file, { timeoutMs: 10_000 })('chat-1', 'm'), false);
+  const { answer } = await runCodexQueueDriver(t, s, { codexPath: codex.file, timeoutMs: 10_000, message: 'm', argsFile: codex.argsFile });
+  assert.equal(answer, false);
   assert.ok(fs.existsSync(codex.argsFile), 'it did run');
 });
 
 test('codexQueue gives \'unknown\' when a real codex program runs past timeoutMs', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
-  const codex = fakeCodex(s, 'slow', { sleepSeconds: 20 });
-  const started = Date.now();
-  assert.equal(await codexQueue(codex.file, { timeoutMs: 300 })('chat-1', 'm'), 'unknown');
-  assert.ok(Date.now() - started < 10_000, `gave up near the timeout (${Date.now() - started} ms)`);
+  const codex = fakeCodex(s, 'slow', { hang: true });
+  const { answer, recorded } = await runCodexQueueDriver(t, s, {
+    codexPath: codex.file, timeoutMs: 300, message: 'm', argsFile: codex.argsFile, pidFile: codex.pidFile, hang: true,
+  });
+  assert.equal(recorded.childClosed, true, 'child must close');
+  assert.equal(recorded.ready, true, 'stand-in must report ready before exit');
+  assert.equal(recorded.killAttempted, true, 'test must trigger the kill itself');
+  assert.equal(recorded.killSucceeded, true, 'test-triggered kill must succeed');
+  assert.equal(answer, 'unknown');
+  assert.equal(fs.readFileSync(codex.argsFile, 'utf8'), ['queue', '--thread', 'chat-1', '--message', 'm'].join('\n') + '\n');
 });
 
 test('codexQueue gives false for a bundled codex path that does not exist', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const missing = path.join(s.dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'codex');
-  assert.equal(await codexQueue(missing, { timeoutMs: 10_000 })('chat-1', 'm'), false);
+  const { answer } = await runCodexQueueDriver(t, s, { codexPath: missing, timeoutMs: 10_000, message: 'm' });
+  assert.equal(answer, false);
 });
